@@ -383,8 +383,38 @@ def fallback_models(db: Database, user_id: int, rows) -> dict[str, str]:
     return {r["request_id"][:-n]: r["model"] for r in found}
 
 
-def usage_out(r, retried_on: dict[str, str] | None = None) -> dict:
+# Internal layer of the source that answered (admin only; owner's names, 2026-11-28).
+TIER_OF_PROVIDER = {"local": "T1", "cluster": "T2", "omni": "T3", "pool": "T3", "canned": "T0", "external": "EXT"}
+# What a client may see of a request's attribution: its own labels and timings. Which internal
+# source answered (provider, hidden stand-in rows, load-sharing reasons) never leaves the admin view.
+_CLIENT_ATTRIBUTION = ("client", "project", "purpose", "called_tools", "requested_tools", "queue_ms",
+                       "cache_hit", "tool_protocol", "reasoning_tokens")
+_CLIENT_FALLBACK_REASONS = ("upstream_failure", "provider_capacity")
+
+
+_CLIENT_SIZE_REASONS = ("input_size", "tool_speed", "local_speed")
+
+
+def public_model_ids(db) -> set[str]:
+    return {r["id"] for r in db.all("SELECT id FROM models WHERE listed=1")}
+
+
+def _client_attribution(meta: dict, public: set[str]) -> dict:
+    out = {k: meta[k] for k in _CLIENT_ATTRIBUTION if k in meta}
+    routed, reason = meta.get("route_model"), meta.get("route_reason")
+    if routed and routed in public:
+        # Another catalog model answered (size routing, a catalog fallback): that name is public
+        out["route_model"] = routed
+        out["route_reason"] = reason if reason in _CLIENT_SIZE_REASONS else "fallback"
+    elif reason in _CLIENT_FALLBACK_REASONS:
+        out["route_reason"] = "fallback"        # a hidden stand-in answered: said, not named
+    return out
+
+
+def usage_out(r, retried_on: dict[str, str] | None = None, admin: bool = False,
+              public: set[str] | None = None) -> dict:
     meta = attribution.unpack(r["attribution"]) if "attribution" in r.keys() else {}
+    tier = TIER_OF_PROVIDER.get(str(meta.get("provider") or ""))
     return {
         # The answer the client actually got, when the first model was down.
         "retried_on": (retried_on or {}).get(r["request_id"]),
@@ -394,7 +424,8 @@ def usage_out(r, retried_on: dict[str, str] | None = None) -> dict:
         "status_code": r["status_code"], "stream": bool(r["stream"]), "estimated": bool(r["estimated"]) or meta.get("provider") == "cluster",
         "latency_ms": r["latency_ms"], "ttfb_ms": r["ttfb_ms"], "error": r["error"], "category": r["category"],
         "reasoning": r["reasoning"],
-        "attribution": meta,
+        "attribution": meta if admin else _client_attribution(meta, public or set()),
+        **({"tier": tier} if admin else {}),
         "reason": error_label(r["error"], r["status_code"]) if r["category"] else None,
     }
 
@@ -409,15 +440,18 @@ def usage(user=Depends(require_user), db: Database = Depends(get_db), limit: int
     if failed:
         where.append("(u.status_code>=400 OR u.error IS NOT NULL)")
     if q.strip():
-        where.append("(u.request_id ILIKE ? OR u.model ILIKE ? OR u.attribution ILIKE ? OR k.name ILIKE ?)")
-        args.extend(["%" + q.strip()[:100] + "%"] * 4)
+        # Only the client's own labels are searched, not the internal routing fields
+        where.append("(u.request_id ILIKE ? OR u.model ILIKE ? OR u.attribution::json->>'client' ILIKE ?"
+                     " OR u.attribution::json->>'project' ILIKE ? OR k.name ILIKE ?)")
+        args.extend(["%" + q.strip()[:100] + "%"] * 5)
     w = " AND ".join(where)
     total = db.scalar(f"SELECT COUNT(*) FROM usage_logs u LEFT JOIN api_keys k ON k.id=u.key_id WHERE {w}", args)
     rows = db.all(
         f"""SELECT u.*, k.name AS key_name FROM usage_logs u LEFT JOIN api_keys k ON k.id=u.key_id
             WHERE {w} ORDER BY u.id DESC LIMIT ? OFFSET ?""", args + [limit, offset])
     retried = fallback_models(db, user["id"], rows)
-    return {"total": total, "items": [usage_out(r, retried) for r in rows]}
+    public = public_model_ids(db)
+    return {"total": total, "items": [usage_out(r, retried, public=public) for r in rows]}
 
 
 def daily_series(db: Database, where: str, args: list, days: int) -> list[dict]:

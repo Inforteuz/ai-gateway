@@ -105,13 +105,31 @@ def omni_balance_turn(settings) -> bool:
     return False
 
 
-async def omni_balance_target(db, settings, model, body) -> dict | None:
-    """OmniRoute's row when this browser-model request is OmniRoute's turn, else None."""
+def omni_big_prompt(settings, prompt_tokens: int) -> bool:
+    """A large chat prompt (agent/coding turns, measured 2026-11-29: BK p50 29 s on 10k+ tokens,
+    OR 4.5 s) goes to OR first instead of waiting for its round-robin turn; a failure there
+    still falls back to the browser model."""
+    try:
+        limit = int(settings.get("omni_big_prompt_tokens") or 0)
+    except ValueError:
+        limit = 0
+    return limit > 0 and prompt_tokens >= limit and omni_ready(settings)
+
+
+async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0) -> tuple[dict, str] | None:
+    """(OR's row, reason) when this browser-model request goes to OR: a large prompt ("speed")
+    or OR's round-robin turn ("balance"); else None."""
     name = (settings.get("omni_spill_model") or "").strip()
-    if not name or not omni_balance_turn(settings):
+    if not name:
+        return None
+    if omni_big_prompt(settings, prompt_tokens):
+        reason = "speed"
+    elif omni_balance_turn(settings):
+        reason = "balance"
+    else:
         return None
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    return dict(row) if row else None
+    return (dict(row), reason) if row else None
 
 
 _image_balance = {"acc": 0}

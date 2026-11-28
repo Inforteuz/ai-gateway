@@ -180,7 +180,7 @@ def user_detail(user_id: int, db: Database = Depends(get_db)):
     return {
         "item": user_row_out(row),
         "keys": keys_with_spend(db, "user_id=?", (user_id,)),
-        "usage": [usage_out(r) for r in usage],
+        "usage": [usage_out(r, admin=True) for r in usage],
         "ledger": [{"id": r["id"], "kind": r["kind"], "amount": r["amount"], "balance_after": r["balance_after"],
                     "note": r["note"], "created_at": r["created_at"]} for r in ledger],
     }
@@ -803,7 +803,7 @@ def all_usage(db: Database = Depends(get_db), limit: int = 50, offset: int = 0,
     rows = db.all(f"SELECT u.*, k.name AS key_name, us.email AS email {joins} WHERE {w} ORDER BY u.id DESC LIMIT ? OFFSET ?",
                   args + [limit, offset])
     return {"total": totals["requests"], "totals": totals,
-            "items": [usage_out(r) | {"email": r["email"], "user_id": r["user_id"]} for r in rows]}
+            "items": [usage_out(r, admin=True) | {"email": r["email"], "user_id": r["user_id"]} for r in rows]}
 
 
 @router.get("/usage/analytics")

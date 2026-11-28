@@ -3591,3 +3591,9 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 .vs-seg--grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
 .vs-seg--grid button { padding: 8px 6px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 .vs-seg--grid button:nth-child(4n) { border-right: 0; }
+
+/* admin: which tier answered */
+.tier-tag { font-variant-numeric: tabular-nums; font-weight: 700; letter-spacing: 0.02em; }
+.tier-t1 { background: color-mix(in oklab, var(--primary) 14%, transparent); color: var(--primary); }
+.tier-t2 { background: var(--warn-wash); color: var(--warn); }
+.tier-t3 { background: var(--ok-wash); color: var(--ok); }

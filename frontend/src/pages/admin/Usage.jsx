@@ -8,6 +8,9 @@ import { fmtDateTime, fmtInt, fmtSom } from '../../format.js'
 import { translateText as tr, useLang } from '../../i18n/index.jsx'
 
 const LIMIT = 50
+// Which internal layer answered (codes only; see tiers.py)
+const TIER_HINT = { T0: 'Tayyor javob', T1: 'GPU', T2: 'BK', T3: 'OR / GP', EXT: 'Tashqi' }
+
 export default function AdminUsage() {
   useLang()
   const [days, setDays] = useState(7)
@@ -55,10 +58,11 @@ export default function AdminUsage() {
     <p className="hint">{tr('Loyiha va maqsad X-SF-Project hamda X-SF-Purpose sarlavhalarida beriladi. Vosita yonidagi tokenlar butun so‘rovga tegishli; alohida vosita narxi emas.')}</p>
     {loading && !data && <Loading rows={5} />}
     {data && <section className="panel"><div className="table-wrap"><table className="table table--requests">
-      <thead><tr>{[tr("Sana"), tr("Foydalanuvchi"), tr("Model"), tr("Tokenlar"), tr("Sarf"), tr("Holat"), tr("Tafsilotlar")].map(s => <th key={s}>{tr(s)}</th>)}</tr></thead>
+      <thead><tr>{[tr("Sana"), tr("Foydalanuvchi"), tr("Model"), tr("Tier"), tr("Tokenlar"), tr("Sarf"), tr("Holat"), tr("Tafsilotlar")].map(s => <th key={s}>{tr(s)}</th>)}</tr></thead>
       <tbody>{data.items.map(r => <tr key={r.id}>
         <td data-label={tr("Sana")} className="nowrap">{fmtDateTime(r.created_at)}</td><td data-label={tr("Foydalanuvchi")}>{r.email}<small className="stack dim">{r.key_name}</small></td>
-        <td data-label={tr("Model")}><code>{r.model}</code></td><td data-label={tr("Tokenlar")}>{fmtInt(r.prompt_tokens)} ↑ / {fmtInt(r.completion_tokens)} ↓{r.estimated && <small className="stack dim">{tr('Taxminiy')}</small>}</td>
+        <td data-label={tr("Model")}><code>{r.model}</code></td>
+        <td data-label={tr("Tier")}>{r.tier ? <span className={`tag tier-tag tier-${r.tier.toLowerCase()}`} title={tr(TIER_HINT[r.tier] || '')}>{r.tier}</span> : <span className="dim">—</span>}</td><td data-label={tr("Tokenlar")}>{fmtInt(r.prompt_tokens)} ↑ / {fmtInt(r.completion_tokens)} ↓{r.estimated && <small className="stack dim">{tr('Taxminiy')}</small>}</td>
         <td data-label={tr("Sarf")}>{fmtSom(r.cost)}</td><td data-label={tr("Holat")}><span className={`tag ${r.status_code >= 400 || r.error ? 'tag--bad' : 'tag--ok'}`}>{r.status_code}</span><small className="stack dim">{r.error}</small></td>
         <td className="request-details-cell"><RequestAttribution item={r} admin /></td>
       </tr>)}</tbody>

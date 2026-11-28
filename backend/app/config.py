@@ -108,6 +108,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "omni_share": "50",              # % of browser-model chat requests OmniRoute answers (round-robin); 0 = none
     "omni_manage_key": "",           # OR key with `manage` scope: admin status only (write-only, never returned)
     "omni_cover_local": "1",
+    "omni_big_prompt_tokens": "6000",  # chat prompts at least this big go to OR first (BK takes ~30 s on them); 0 = off
     "omni_image_model": "omni-rasm",   # hidden OR row for pictures (its upstream is OR's image model); "" = off
     "omni_image_share": "50",          # % of 1K picture requests OR draws (round-robin); 0 = only overflow/failures         # 1 = a failed local (private) model answers from OmniRoute; 0 = the error passes
     "pool_spill_model": "gemini-zaxira",   # pool model that takes requests when the browser model has no free tab; "" = off

@@ -103,6 +103,8 @@ def receipt(request_id: str, request: Request, user=Depends(require_user)):
         routed = json.loads(last["attribution"] or "{}").get("route_model")
     except ValueError:
         routed = None
+    if routed and not db.one("SELECT 1 FROM models WHERE id=? AND listed=1", (routed,)):
+        routed = None   # a hidden stand-in (OR, the key pool, *-zaxira) is never named to the client
     wallet = db.one("SELECT balance FROM wallets WHERE user_id=?", (user["id"],))
     return {
         "ready": True, "model": last["model"], "routed_model": routed, "status_code": last["status_code"],

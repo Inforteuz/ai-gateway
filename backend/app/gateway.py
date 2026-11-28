@@ -479,8 +479,11 @@ async def proxy(request: Request, endpoint: str):
         # One hop only: the stand-in answers or the request fails.
         response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
                                   max_out2, stream2)
-        response.headers["X-Fallback-Model"] = stand_in
-        response.headers["X-SF-Routed-Model"] = stand_in
+        # A catalog stand-in is named; a hidden one (OR, key pool, *-zaxira) only announced
+        named = bool(model2.get("listed"))
+        response.headers["X-Fallback-Model"] = stand_in if named else "reserve"
+        if named:
+            response.headers["X-SF-Routed-Model"] = stand_in
         if covers_private:
             response.headers["X-SF-Data-Processing"] = "third_party"
         response.headers["X-SF-Route-Reason"] = ticket2.attribution["route_reason"]
@@ -646,14 +649,15 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Attachments and web search stay on the cluster: OmniRoute is not given either.
     if (endpoint == "chat/completions" and not force_model and model["provider"] == "cluster"
             and not count_attachments(body) and body.get("web_search") is None):
-        omni = await capacity.omni_balance_target(db, settings, model, body)
-        if omni:
+        picked = await capacity.omni_balance_target(db, settings, model, body, estimate_prompt_tokens(body))
+        if picked:
+            omni, reason = picked
             source = price_source or model
-            log.info("balance route: %s -> %s (%s)", source["id"], omni["id"], request_id)
+            log.info("%s route: %s -> %s (%s)", reason, source["id"], omni["id"], request_id)
             price_source = source
             model = {**omni, "public_id": public_id, "fallback_to": source["id"],
                      "price_in_per_1m": source["price_in_per_1m"], "price_out_per_1m": source["price_out_per_1m"]}
-            route_meta = {**route_meta, "route_reason": "balance", "source_model": source["id"]}
+            route_meta = {**route_meta, "route_reason": reason, "source_model": source["id"]}
     # Load spill (app/capacity.py): the browser model about to take this request has
     # no free tab, so a background layer (key pool, else OmniRoute) answers now instead of queueing.
     # Attachments and web search stay on the cluster: the pool passes neither.

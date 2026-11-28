@@ -102,7 +102,7 @@ def test_failed_model_without_fallback_retries_on_omniroute(env):
     r = _ask(env, key)
     assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "from-omni"
     assert calls["cluster"] >= 1 and calls["omni"] == 1
-    assert r.headers.get("x-fallback-model") == "omni-zaxira"
+    assert r.headers.get("x-fallback-model") == "reserve"
 
 
 def test_without_omniroute_the_error_passes_through(env):
@@ -164,7 +164,7 @@ def test_failed_local_model_answers_from_omniroute(env):
     r = _local(env, key)
     assert r.status_code == 200, r.text
     assert r.json()["choices"][0]["message"]["content"] == "from-omni" and r.json()["model"] == "sable-1.0"
-    assert r.headers["x-fallback-model"] == "omni-zaxira"
+    assert r.headers["x-fallback-model"] == "reserve"
     assert r.headers["x-sf-data-processing"] == "third_party"            # the client is told the text left
     assert calls["omni"] == 1 and calls["cluster"] == 0                  # OmniRoute replaces the own fallback
 
@@ -404,7 +404,7 @@ def test_busy_picture_model_draws_on_or(env):
 def test_failed_cluster_picture_retries_on_or(env):
     calls, key = _img_env(env, share="0", cluster_status=503)
     r = _draw(env, key)
-    assert r.status_code == 200 and r.headers.get("x-fallback-model") == "omni-rasm"
+    assert r.status_code == 200 and r.headers.get("x-fallback-model") == "reserve"
     assert calls["cluster"] >= 1 and calls["omni"] == 1
 
 
@@ -449,4 +449,60 @@ def test_failed_picture_skips_a_text_fallback_and_draws_on_or(env):
         c.execute("UPDATE models SET fallback_to='deepseek-zaxira' WHERE id='sable-3.1'")
     r = _draw(env, key)
     assert r.status_code == 200, r.text
-    assert r.headers.get("x-fallback-model") == "omni-rasm" and calls["omni"] == 1
+    assert r.headers.get("x-fallback-model") == "reserve" and calls["omni"] == 1
+
+
+# --- Large prompts go to OR first (BK is ~6x slower on them; measured 2026-11-29) ----------------------------------
+def _ask_big(env, key, chars=60_000):
+    return env.client.post("/v1/chat/completions", headers=bearer(key),
+                           json={"model": "slow-agent", "messages": [{"role": "user", "content": "x " * (chars // 2)}]})
+
+
+def test_big_prompt_goes_to_or_even_with_share_zero(env):
+    calls, key = _env(env, share="0")
+    r = _ask_big(env, key)
+    assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "from-omni"
+    assert calls["omni"] == 1 and calls["cluster"] == 0
+    assert json.loads(env.db.one("SELECT attribution FROM usage_logs")["attribution"])["route_reason"] == "speed"
+
+
+def test_big_prompt_or_failure_falls_back_to_the_cluster(env):
+    calls, key = _env(env, share="0", omni_status=503)
+    r = _ask_big(env, key)
+    assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "from-cluster"
+
+
+def test_big_prompt_rule_can_be_turned_off(env):
+    calls, key = _env(env, share="0")
+    env.db.set_setting("omni_big_prompt_tokens", "0")
+    _ask_big(env, key)
+    assert calls["omni"] == 0 and calls["cluster"] == 1
+
+
+def test_small_prompts_keep_round_robin(env):
+    calls, key = _env(env, share="0")
+    for _ in range(3):
+        _ask(env, key)
+    assert calls["omni"] == 0 and calls["cluster"] == 3
+
+
+# --- The client never sees which internal source answered (owner's rule, 2026-11-28) -------------------------------
+def test_client_usage_and_headers_do_not_name_hidden_sources(env):
+    calls, key = _env(env, share="100")
+    r = _ask(env, key)
+    assert r.status_code == 200 and calls["omni"] == 1
+    assert "omni" not in json.dumps(dict(r.headers)).lower()
+    env.client.post("/portal/auth/login", json={"email": "a@test.uz", "password": "parol-12345"}, headers={"X-SF-CSRF": "1"})
+    items = env.client.get("/portal/usage").json()["items"]
+    text = json.dumps(items).lower()
+    assert items and "omni" not in text and "provider" not in text and "tier" not in text
+    login_admin(env)
+    admin_items = env.client.get("/portal/admin/usage").json()["items"]
+    assert admin_items[0]["tier"] == "T3"                                  # the admin sees the layer
+
+
+def test_failed_model_answered_by_hidden_stand_in_is_announced_not_named(env):
+    calls, key = _env(env, cluster_status=503)
+    r = _ask(env, key)
+    assert r.status_code == 200 and r.headers.get("x-fallback-model") == "reserve"
+    assert "x-sf-routed-model" not in r.headers
