@@ -31,9 +31,9 @@ export default {
   'time.seconds': '{n} с',
 
   'theme.title': 'Тема: {mode} (нажмите, чтобы сменить)',
-  'theme.auto': 'системная',
-  'theme.light': 'светлая',
-  'theme.dark': 'тёмная',
+  'theme.auto': 'Системная',
+  'theme.light': 'Светлая',
+  'theme.dark': 'Тёмная',
 
   'lang.label': 'Язык',
   'lang.name.uz': "O'zbekcha",

@@ -27,10 +27,12 @@ FAIL_THRESHOLD = 2          # consecutive failed probes before an outage is decl
 RETENTION_DAYS = 45
 FRESH_SECONDS_FACTOR = 3    # a probe older than this many intervals is considered stale
 
+# Admin texts (translated in the frontend). Short codes only, no infrastructure names:
+# the strings reach the browser (owner's rule, 2026-11-28).
 STATE_TEXT = {
     "up": "Ishlayapti",
-    "tunnel_down": "Kompyuter yoki internet aloqasi yo'q",
-    "ollama_down": "Kompyuter ulangan, lekin Ollama javob bermayapti",
+    "tunnel_down": "Tier 1 (GPU) bilan aloqa yo'q",
+    "ollama_down": "Tier 1 (GPU) ulangan, lekin model xizmati javob bermayapti",
     "unknown": "Noma'lum",
 }
 # For public pages: the internal setup (host, tunnel, Ollama) is not disclosed.

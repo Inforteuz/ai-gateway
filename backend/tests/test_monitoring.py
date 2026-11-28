@@ -195,7 +195,7 @@ def test_incident_alerts_and_test_message(env):
     monitor.record(env.app, "tunnel_down", None, "x", 1000)
     events = monitor.record(env.app, "tunnel_down", None, "x", 1030)
     asyncio.run(monitor.announce(env.app, events[0]))
-    assert "Model ulanmagan" in sent[-1][1]["text"] and "Kompyuter yoki internet" in sent[-1][1]["text"]
+    assert "Model ulanmagan" in sent[-1][1]["text"] and "Tier 1 (GPU) bilan aloqa yo'q" in sent[-1][1]["text"]
     events = monitor.record(env.app, "up", 5, None, 1930)
     asyncio.run(monitor.announce(env.app, events[0]))
     assert "Model qayta ishladi" in sent[-1][1]["text"] and "15 daqiqa" in sent[-1][1]["text"]

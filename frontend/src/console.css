@@ -843,3 +843,32 @@
   .console .lang-switch { padding: 3px; }
   .console .lang-switch button { padding: 0 6px; }
 }
+
+/* ---------- UI review fixes (2026-11-29) ---------- */
+/* Tables inside a bordered wrapper: the legacy "no right padding on the last column" rule
+   glued the last header/cell (e.g. "Остаток") to the border. */
+.console .table th, .console .table td { padding-right: 14px; }
+.console .table th:first-child, .console .table td:first-child { padding-left: 16px; }
+.console .table th:last-child, .console .table td:last-child { padding-right: 16px; }
+.console .table th.num, .console .table td.num { padding-left: 14px; }
+
+/* Stat/metric rows: auto-fit (no empty tracks, so 3 cards never leave a hole) and a smaller
+   minimum, so 5 figures sit 5 or 3+2 across instead of 2+2+1. Mobile keeps 2 columns. */
+.console .metric-grid, .console .stat-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.console .metric b.is-bad { color: var(--danger); }
+@media (max-width: 560px) {
+  .console .metric-grid, .console .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Playground: the chat column never grows past its track (it pushed the composer 70 px
+   off-screen at 1000 px), and the two panes stack while the content area is narrow. */
+.console .pg-chat { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 1180px) {
+  .console .pg-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 24 h status strip: 144 ten-minute segments fit a phone (they forced a sideways scroll). */
+.timeline .tl { min-width: 0; }
+@media (max-width: 640px) { .timeline { gap: 1px; } }

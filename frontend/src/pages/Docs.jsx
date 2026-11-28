@@ -127,27 +127,27 @@ export default function Docs({ inApp }) {
 )`} />
       <h3>{tr("Oqim (stream)")}</h3>
       <CodeBlock code={`stream = client.chat.completions.create(model="${model}", stream=True,
-    messages=[{"role": "user", "content": "Salom!"}])
+    messages=[{"role": "user", "content": "${tr("Salom!")}"}])
 for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="")`} />
       <p>{tr("Oqimda ham hisob token soniga qarab yuritiladi. Mijoz oqimni o'rtasida uzsa, shu paytgacha yaratilgan tokenlar uchun to'lanadi.")}</p>
 
       <h3>{tr("Rasm va fayl yuborish")}</h3>
       <p>{tr("Rasm yoki hujjatni OpenAI formatida")} <code>content</code> {tr("massivi orqali yuboriladi. Qaysi model nimani qabul qilishini quyidagi jadvaldagi")} <b>{tr("Imkoniyatlar")}</b> {tr("ustuni ko'rsatadi — imkoniyati yo'q modelga yuborilsa, so'rov xato bilan qaytadi (jim e'tiborsiz qoldirilmaydi).")}</p>
-      <CodeBlock code={`# Rasmni tahlil qilish
+      <CodeBlock code={`# ${tr('Rasmni tahlil qilish')}
 resp = client.chat.completions.create(
     model="${visionModel}",
     messages=[{"role": "user", "content": [
-        {"type": "text", "text": "Bu rasmda nima bor?"},
+        {"type": "text", "text": "${tr("Bu rasmda nima bor?")}"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}},
     ]}],
 )
 
-# Hujjatni tahlil qilish
+# ${tr('Hujjatni tahlil qilish')}
 resp = client.chat.completions.create(
     model="${fileModel}",
     messages=[{"role": "user", "content": [
-        {"type": "text", "text": "Bu hisobotda eng yuqori oy qaysi?"},
+        {"type": "text", "text": "${tr("Bu hisobotda eng yuqori oy qaysi?")}"},
         {"type": "file", "file": {"filename": "hisobot.pdf",
                                   "file_data": "data:application/pdf;base64,..."}},
     ]}],
@@ -163,7 +163,7 @@ resp = client.chat.completions.create(
       <div className="endpoint"><span className="verb">POST</span><code>/v1/images/generations</code></div>
       <p>{tr("Natija har doim")} <code>b64_json</code> {tr("ko'rinishida qaytadi (havola emas), shuning uchun uni to'g'ridan-to'g'ri saqlash yoki ko'rsatish mumkin.")}</p>
       <CodeBlock code={`img = client.images.generate(model="${imageModel}",
-                            prompt="Tog' ustidagi quyosh chiqishi", n=1)
+                            prompt="${tr("Tog' ustidagi quyosh chiqishi")}", n=1)
 open("rasm.png", "wb").write(base64.b64decode(img.data[0].b64_json))`} />
       <p>{tr("Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).")} {imageModels.length
         ? <>{tr("Rasm yaratish hozircha")} {codeList(imageModels)} {tr(imageModels.length > 1 ? 'modellarida' : 'modelida')}.</>
@@ -183,10 +183,10 @@ open("natija.png", "wb").write(base64.b64decode(img.data[0].b64_json))`} />
       <p>{tr("Coding agent va subagentlar uchun standart OpenAI")} <code>tools</code> {tr("protokoli qo'llab-quvvatlanadi: model vosita chaqiradi, siz natijani")} <code>role: "tool"</code> {tr("xabari bilan qaytarasiz.")}</p>
       <CodeBlock code={`resp = client.chat.completions.create(
     model="${toolModel}",
-    messages=[{"role": "user", "content": "main.py dagi xatoni top"}],
+    messages=[{"role": "user", "content": "${tr("main.py dagi xatoni top")}"}],
     tools=[{"type": "function", "function": {
         "name": "read_file",
-        "description": "Fayl mazmunini o'qiydi",
+        "description": "${tr("Fayl mazmunini o'qiydi")}",
         "parameters": {"type": "object",
                        "properties": {"path": {"type": "string"}},
                        "required": ["path"]}}}],

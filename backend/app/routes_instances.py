@@ -59,7 +59,7 @@ async def _cluster(request: Request, db: Database, method: str, path: str, *, js
         r = await request.app.state.cluster_http.request(method, f"{base}{path}", headers=headers, json=json,
                                                          timeout=timeout)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).",
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.",
                        "server_error")
     if r.status_code != 200:
         raise _cluster_error(r)

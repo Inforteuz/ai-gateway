@@ -58,7 +58,7 @@ export default function Status() {
               : fallbackModels.length > 0
                 ? tr("{v0} ta model zaxira orqali javob bermoqda: so'rovlar qabul qilinadi, javob biroz sekinroq bo'lishi mumkin.", { v0: (fallbackModels.length) })
                 : c.model_online
-                ? tr("Barcha modellar so'rovlarga javob bermoqda{v0}.", { v0: (c.since ? `, ${fmtDuration(Date.now() / 1000 - c.since)}dan beri uzilishsiz` : '') })
+                ? tr("Barcha modellar so'rovlarga javob bermoqda{v0}.", { v0: (c.since ? ', ' + tr("{v0}dan beri uzilishsiz", { v0: fmtDuration(Date.now() / 1000 - c.since) }) : '') })
                 : tr("{v0}. So'rovlar qabul qilinmaydi va pul yechilmaydi. Ulanish tiklanishi bilan avtomatik ishlay boshlaydi.", { v0: (c.label) }))}
           </p>
         )}
@@ -91,7 +91,7 @@ export default function Status() {
                 </span>
                 <span className="model-state__tag">
                   {x.state === 'down' && x.since && (
-                    <span className="dim small">{fmtDuration(Date.now() / 1000 - x.since)}{tr("dan beri")}</span>
+                    <span className="dim small">{tr("{v0}dan beri", { v0: fmtDuration(Date.now() / 1000 - x.since) })}</span>
                   )}
                   {x.state === 'fallback' && x.local && (
                     <span className="dim small">{tr("vaqtincha tashqi provayder orqali")}</span>

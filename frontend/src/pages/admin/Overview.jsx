@@ -29,7 +29,7 @@ export default function Overview() {
             <div className="metric"><span className="label">{tr("Jami yechildi")}</span><b>{fmtSom(d.totals.cost, { unit: false })}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr("so'm")}</small></b></div>
             <div className="metric"><span className="label">{tr("So'rovlar")}</span><b>{fmtInt(d.totals.requests)}</b></div>
             <div className="metric"><span className="label">{tr("Tokenlar")}</span><b>{fmtInt(d.totals.prompt_tokens + d.totals.completion_tokens)}</b><span className="trend">{fmtInt(d.totals.prompt_tokens)}↑ / {fmtInt(d.totals.completion_tokens)}↓</span></div>
-            <div className="metric"><span className="label">{tr("Xatolar")}</span><b className={d.totals.errors > 0 ? 'trend down' : ''} style={{ color: d.totals.errors > 0 ? 'var(--danger)' : 'inherit' }}>{fmtInt(d.totals.errors)}</b></div>
+            <div className="metric"><span className="label">{tr("Xatolar")}</span><b className={d.totals.errors > 0 ? 'is-bad' : ''}>{fmtInt(d.totals.errors)}</b></div>
             <div className="metric"><span className="label">{tr("O'rtacha javob")}</span><b>{(d.totals.avg_latency_ms / 1000).toFixed(1)}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr("s")}</small></b></div>
           </div>
           <div className="cols block">
@@ -44,7 +44,7 @@ export default function Overview() {
               <div className="panel-head"><h2>{tr("Eng faol foydalanuvchilar")}</h2></div>
               {d.top_users.length === 0 ? <p className="muted">{tr("Bu davrda so'rov bo'lmagan.")}</p> : (
                 <table className="table top-users"><tbody>
-                  {d.top_users.map((u) => <tr key={u.id}><td><b title={u.name || u.email}>{tr(u.name || u.email)}</b><div className="dim small" title={u.email}>{u.email}</div></td><td className="num">{fmtInt(u.requests)} {tr("ta")}</td><td className="num"><b>{fmtSom(u.cost)}</b></td></tr>)}
+                  {d.top_users.map((u) => <tr key={u.id}><td><b title={u.name || u.email}>{tr(u.name || u.email)}</b><div className="dim small" title={u.email}>{u.email}</div></td><td className="num">{tr("{v0} ta so‘rov", { v0: fmtInt(u.requests) })}</td><td className="num"><b>{fmtSom(u.cost)}</b></td></tr>)}
                 </tbody></table>
               )}
             </section>

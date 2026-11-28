@@ -128,7 +128,7 @@ export default function Monitoring() {
   return (
     <>
       <div className="page-head">
-        <div><h1>{tr("Monitoring")}</h1><p>{tr("Ishxonadagi kompyuter va model holati, uzilishlar hamda bajarilmagan so'rovlar. Sahifa 20 soniyada yangilanadi.")}</p></div>
+        <div><h1>{tr("Monitoring")}</h1><p>{tr("Tierlar holati, uzilishlar hamda bajarilmagan so'rovlar. Sahifa 20 soniyada yangilanadi.")}</p></div>
         <div className="seg" role="group" aria-label={tr("Davr")}>
           {[[1, tr("24 soat")], [7, tr("7 kun")], [30, tr("30 kun")]].map(([n, l]) => <button key={n} className={days === n ? 'is-on' : ''} onClick={() => setDays(n)}>{tr(l)}</button>)}
         </div>
@@ -142,7 +142,7 @@ export default function Monitoring() {
             <div className="big-state">
               <span className={`dot ${s.online ? 'dot--on' : 'dot--off'}`} />
               <b>{tr(s.label)}</b>
-              {s.since && <span className="muted">{fmtDuration(Date.now() / 1000 - s.since)}{tr("dan beri")}</span>}
+              {s.since && <span className="muted">{tr("{v0}dan beri", { v0: fmtDuration(Date.now() / 1000 - s.since) })}</span>}
             </div>
             {s.error && !s.online && <p className="dim small" style={{ marginTop: 10 }}>{tr("Tekshiruv xabari:")} {tr(s.error)}</p>}
           </div>

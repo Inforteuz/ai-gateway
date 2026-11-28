@@ -437,7 +437,7 @@ async def cluster_status(request: Request, db: Database = Depends(get_db)):
     try:
         r = await request.app.state.cluster_http.get(f"{base}/cluster/status", headers=headers, timeout=10.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code in (401, 403):
         raise ApiError(400, "cluster_bad_key", "Cluster shlyuzi kalitni qabul qilmadi.")
     if r.status_code != 200:
@@ -451,7 +451,7 @@ async def cluster_refresh(request: Request, db: Database = Depends(get_db)):
     try:
         r = await request.app.state.cluster_http.post(f"{base}/cluster/refresh", headers=headers, timeout=15.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
     return r.json()
@@ -464,7 +464,7 @@ async def cluster_models(request: Request, db: Database = Depends(get_db)):
     try:
         r = await request.app.state.cluster_http.get(f"{base}/v1/models", headers=headers, timeout=10.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code in (401, 403):
         raise ApiError(400, "cluster_bad_key", "Cluster shlyuzi kalitni qabul qilmadi.")
     if r.status_code != 200:
@@ -482,7 +482,7 @@ async def cluster_probe(request: Request, db: Database = Depends(get_db)):
     try:
         r = await request.app.state.cluster_http.post(f"{base}/cluster/probe", headers=headers, timeout=90.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
     return r.json()
@@ -495,7 +495,7 @@ async def cluster_metrics_proxy(request: Request, db: Database = Depends(get_db)
     try:
         r = await request.app.state.cluster_http.get(f"{base}/cluster/metrics", headers=headers, timeout=10.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
     return r.json()
@@ -508,7 +508,7 @@ async def cluster_proxies_status(request: Request, db: Database = Depends(get_db
     try:
         r = await request.app.state.cluster_http.get(f"{base}/cluster/proxies", headers=headers, timeout=10.0)
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
     return r.json()
@@ -528,7 +528,7 @@ async def cluster_proxies_refresh(body: ProxyRefreshIn, request: Request, db: Da
             json={"url": body.url} if body.url else {}, timeout=30.0,
         )
     except Exception as e:
-        raise ApiError(502, "cluster_unreachable", f"Cluster shlyuziga ulanib bo'lmadi ({type(e).__name__}).", "server_error")
+        raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
     return r.json()

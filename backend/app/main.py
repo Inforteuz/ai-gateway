@@ -32,6 +32,15 @@ from .ratelimit import SlidingWindow
 
 log = logging.getLogger("main")
 
+# Portal 422 texts by field (translated in the frontend, i18n keys = these Uzbek sentences)
+PORTAL_FIELD_ERRORS = {
+    "email": "Email manzili noto‘g‘ri.",
+    "password": "Parol juda qisqa yoki noto‘g‘ri (kamida 8 belgi).",
+    "new": "Parol juda qisqa yoki noto‘g‘ri (kamida 8 belgi).",
+    "name": "Ism juda uzun yoki bo‘sh.",
+    "amount": "Summa noto‘g‘ri.",
+}
+
 LEASE_INTERVAL = 20   # seconds; billing.LEASE_STALE_SECONDS must stay well above it
 
 
@@ -145,10 +154,17 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
         first = exc.errors()[0] if exc.errors() else {}
         loc = ".".join(str(p) for p in first.get("loc", []) if p not in ("body", "query"))
         english = request.url.path.startswith("/v1/")
-        bad_value, bad_request = ("invalid value", "Invalid request") if english else ("noto‘g‘ri qiymat", "Noto‘g‘ri so‘rov")
-        message = f"{loc}: {first.get('msg', bad_value)}" if loc else first.get("msg", bad_request)
-        return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": "validation_error"}},
-                            status_code=422)
+        if english:   # API clients get the precise pydantic reason, in English
+            message = f"{loc}: {first.get('msg', 'invalid value')}" if loc else first.get("msg", "Invalid request")
+        else:
+            # The site shows this text to people: a short fixed sentence the frontend translates,
+            # not pydantic's English internals ("value is not a valid email address: ...").
+            field = loc.split(".")[-1] if loc else ""
+            message = PORTAL_FIELD_ERRORS.get(field, "Maydonlar noto‘g‘ri to‘ldirilgan. Tekshirib, qayta yuboring.")
+        body = {"message": message, "type": "invalid_request_error", "code": "validation_error"}
+        if not english and loc:
+            body["field"] = loc.split(".")[-1]
+        return JSONResponse({"error": body}, status_code=422)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
