@@ -852,15 +852,26 @@
 .console .table th:last-child, .console .table td:last-child { padding-right: 16px; }
 .console .table th.num, .console .table td.num { padding-left: 14px; }
 
-/* Stat/metric rows: auto-fit (no empty tracks, so 3 cards never leave a hole) and a smaller
-   minimum, so 5 figures sit 5 or 3+2 across instead of 2+2+1. Mobile keeps 2 columns. */
-.console .metric-grid, .console .stat-grid {
+/* Plain metric rows (figure only): auto-fit with a small minimum, so 5 figures sit 5 or 3+2
+   across instead of 2+2+1 and 3 cards never leave a hole. */
+.console .metric-grid {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+/* Icon cards (icon tile left of the figure) need ~270 px or the figure and caption break into
+   narrow columns: 6 cards sit 3+3 or 2+2+2, never 5+1. */
+.console .stat-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+}
+@media (min-width: 1100px) {
+  .console .stat-grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .console .metric b.is-bad { color: var(--danger); }
 @media (max-width: 560px) {
   .console .metric-grid, .console .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* Neutral notice (fallback mode): tinted like the other alerts, not a bare white frame */
+.alert--info { background: var(--primary-wash); border-color: color-mix(in oklab, var(--primary) 30%, transparent); color: var(--fg); }
+.alert--info a { color: var(--primary); font-weight: 600; }
 
 /* Playground: the chat column never grows past its track (it pushed the composer 70 px
    off-screen at 1000 px), and the two panes stack while the content area is narrow. */
