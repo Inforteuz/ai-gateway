@@ -1182,6 +1182,8 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
 
     final, why, ms, cand = None, "", 0, None
     ok, why = refine.eligible(body, message, choice.get("finish_reason"))
+    if ok and settings.get("refiner_model") and await run_in_threadpool(capacity.has_prepaid_reserve, state.db):
+        ok, why = False, "verification_credit_reserved"
     if ok:
         refine_tokens = min(int(settings["max_max_tokens"]), max(512, usage[1] * 2 + 256))
         if not await _acquire_verification(state, ticket):

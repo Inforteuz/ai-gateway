@@ -112,6 +112,18 @@ def test_refined_answer_replaces_draft_and_bills_draft_tokens(env):
     assert log["refined"] == "ok" and log["refine_ms"] is not None and log["model"] == "sf-lite-checked"
 
 
+def test_verification_cannot_spend_a_prepaid_reserve_on_success(env):
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    add_model(env, "sf-lite-checked", refine=1)
+    add_model(env, "reserve-last", listed=0, provider="external", upstream="verification-model")
+    configure_external(env)
+    response = chat(env, key, "sf-lite-checked")
+    assert response.status_code == 200 and response.json()["gateway"] == {"verified": False}
+    assert env.ext.get("calls", 0) == 0
+    assert env.db.scalar("SELECT refined FROM usage_logs") == "fallback:verification_credit_reserved"
+
+
 def test_refined_stream_replays_final_text_as_sse(env):
     uid = add_user(env, balance_som=1000)
     key, _ = add_key(env, uid)

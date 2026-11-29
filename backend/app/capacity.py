@@ -212,6 +212,12 @@ def omni_covers_local(db, model) -> str | None:
     return omni_stand_in(db, model)
 
 
+def has_prepaid_reserve(db) -> bool:
+    rows = db.all("SELECT id, listed, provider, upstream_name FROM models WHERE enabled=1 AND provider='external'")
+    return any(catalog.internal_reserve(row) and row["upstream_name"] not in catalog.EXT_MEDIA_UPSTREAMS
+               for row in rows)
+
+
 def last_resort_allowed(db, row, asked_for: str) -> bool:
     """Whether a fallback may land on `row` now.
 
