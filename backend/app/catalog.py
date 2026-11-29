@@ -9,32 +9,50 @@ from .db import now
 REASONING_LEVELS = ["none", "low", "medium", "high"]
 
 
-def provision_fable_aliases(db, *, reprice: bool = False) -> None:
-    """Create disabled platform aliases, with an explicit option to update their tariffs."""
-    # Standard reference tariffs divided by 1.5 at the CBU rate of 12,017.70 UZS/USD
-    # on 2026-11-28. Round down to whole UZS per million tokens.
+def forced_variant(model_id: str) -> str | None:
+    """The exact browser variant an alias pins, or None for ordinary models.
+
+    Fable 5.1 and 5.2 are platform aliases answered by the Qwen web chat with
+    an exact variant selected. The variant must never be rerouted by capacity
+    decisions, so callers keep the requested row for any forced-variant model.
+    """
+    return _FABLE_VARIANTS.get(model_id)
+
+
+_FABLE_VARIANTS = {
+    "fable-5.1": "Qwen3.8-Max",
+    "fable-5.2": "Qwen4-Max",
+}
+
+
+def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) -> None:
+    """Create or repair the Fable aliases on the Qwen browser route.
+
+    Both aliases are served by the Qwen web chat (provider "cluster") with an
+    exact variant pinned by forced_variant. Prices are fixed UZS per million
+    tokens: the standard reference tariffs divided by 1.5 at the CBU rate of
+    12,017.70 UZS/USD on 2026-11-28, rounded down to whole som.
+    """
     aliases = (
-        ("fable-5.1", "qwen3.8-max", "Fable 5.1", 80_118, 400_590),
-        ("fable-5.2", "qwen4-max", "Fable 5.2", 64_094, 320_472),
+        ("fable-5.1", "Fable 5.1", 80_118, 400_590),
+        ("fable-5.2", "Fable 5.2", 64_094, 320_472),
     )
     with db.tx() as c:
-        for model_id, upstream, name, price_in, price_out in aliases:
+        for model_id, name, price_in, price_out in aliases:
             c.execute("""INSERT INTO models
                          (id, upstream_name, display_name, family, description, description_ru, description_en,
                           price_in_per_1m, price_out_per_1m, provider, enabled, created_at)
-                         VALUES (?, ?, ?, 'claude', ?, ?, ?, ?, ?, 'omni', 0, ?)
+                         VALUES (?, 'qwen', ?, 'claude', ?, ?, ?, ?, ?, 'cluster', ?, ?)
                          ON CONFLICT (id) DO UPDATE SET
-                           price_in_per_1m=excluded.price_in_per_1m,
-                           price_out_per_1m=excluded.price_out_per_1m,
-                           ref_price_in_usd=0,
-                           ref_price_out_usd=0
-                         WHERE ?=1 AND models.provider=excluded.provider
-                                 AND (models.upstream_name=excluded.upstream_name
-                                      OR right(models.upstream_name, length(excluded.upstream_name)+1)
-                                         = '/' || excluded.upstream_name)""",
-                      (model_id, upstream, name, "AI Collections platformasining model taxallusi.",
+                           provider='cluster', upstream_name='qwen',
+                           enabled=CASE WHEN ?=1 THEN 1 ELSE models.enabled END,
+                           price_in_per_1m=CASE WHEN ?=1 THEN excluded.price_in_per_1m ELSE models.price_in_per_1m END,
+                           price_out_per_1m=CASE WHEN ?=1 THEN excluded.price_out_per_1m ELSE models.price_out_per_1m END,
+                           ref_price_in_usd=0, ref_price_out_usd=0""",
+                      (model_id, name, "AI Collections platformasining model taxallusi.",
                        "Псевдоним модели на платформе AI Collections.", "AI Collections platform model alias.",
-                       price_in * billing.MICRO, price_out * billing.MICRO, now(), int(reprice)))
+                       price_in * billing.MICRO, price_out * billing.MICRO, int(enable), now(),
+                       int(enable), int(reprice), int(reprice)))
 
 
 def reserved_id(model_id: str) -> bool:

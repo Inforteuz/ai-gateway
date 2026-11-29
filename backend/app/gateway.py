@@ -674,7 +674,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # max_tokens: always capped, so the worst-case cost is known up front.
     settings = await run_in_threadpool(db.get_settings)
     route_meta = {}
-    if endpoint == "chat/completions" and not force_model and model["provider"] == "cluster":
+    # A forced-variant alias (Fable) pins an exact browser model and must not
+    # be moved by size, tool, balance or spill routing.
+    pinned_variant = bool(catalog.forced_variant(model["id"]))
+    if endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster":
         candidates = [dict(r) for r in await run_in_threadpool(db.all,
             "SELECT m.*, h.state AS route_health FROM models m "
             "LEFT JOIN model_health h ON h.upstream=m.upstream_name "
@@ -694,7 +697,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Two sources (app/capacity.py): browser-model chat requests are shared with OmniRoute by
     # `omni_share`; on OmniRoute's turn it answers, and a failure goes back to the browser model.
     # Attachments and web search stay on the cluster: OmniRoute is not given either.
-    if (endpoint == "chat/completions" and not force_model and model["provider"] == "cluster"
+    if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster"
             and not count_attachments(body) and body.get("web_search") is None):
         picked = await capacity.omni_balance_target(db, settings, model, body, estimate_prompt_tokens(body))
         if picked:
@@ -708,7 +711,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Load spill (app/capacity.py): the browser model about to take this request has
     # no free tab, so a background layer (key pool, else OmniRoute) answers now instead of queueing.
     # Attachments and web search stay on the cluster: the pool passes neither.
-    if (endpoint == "chat/completions" and not force_model and model["provider"] == "cluster"
+    if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster"
             and not count_attachments(body) and body.get("web_search") is None):
         spill = await capacity.pool_spill_target(state, db, settings, model)
         if spill:
@@ -1061,9 +1064,11 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         # is answered by the fast GPU model — decided BEFORE queueing, otherwise it would also
         # wait 30-60 s in the web window queue (app/fastpath.py). Priced as the requested model.
         # Local and key-pool models take it only for "who are you": they named their real model (Qwen).
-        catalog_name = model.get("catalog_name")
+        pinned_variant = catalog.forced_variant(model["id"])
+        catalog_name = model.get("catalog_name") or (model["display_name"] if pinned_variant else None)
         identity = branding.catalog_identity_note(catalog_name) if catalog_name else None
         fast = (endpoint == "chat/completions"
+                and not pinned_variant
                 and not (identity and fastpath.is_identity(body))
                 and model["upstream_name"].lower() not in ("deepseek", "deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1")
                 and settings.get("fastpath_enabled", "1") == "1"
@@ -1116,6 +1121,10 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
+            variant = catalog.forced_variant(model["id"])
+            if variant:
+                payload["sf_force_variant"] = variant
+                payload["sf_allow_fallback"] = False
             if catalog_name:
                 payload["sf_catalog_name"] = catalog_name
             payload["sf_model_policy"] = {k: model.get(k) for k in ("allow_thinking", "default_reasoning")}

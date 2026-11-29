@@ -36,16 +36,17 @@ def main(argv: list[str] | None = None) -> int:
 
     fable = sub.add_parser("provision-fable")
     fable.add_argument("--reprice", action="store_true", help="update tariffs of existing Fable aliases")
+    fable.add_argument("--enable", action="store_true", help="activate the Fable aliases in the catalog")
 
     args = p.parse_args(argv)
     db = from_config(Config())
 
     if args.cmd == "provision-fable":
         try:
-            catalog.provision_fable_aliases(db, reprice=args.reprice)
+            catalog.provision_fable_aliases(db, reprice=args.reprice, enable=args.enable)
         finally:
             db.close()
-        print("Fable catalog entries provisioned. New entries start disabled.")
+        print("Fable catalog entries provisioned.")
         return 0
 
     if args.cmd == "create-admin":
