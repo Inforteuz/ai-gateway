@@ -737,6 +737,11 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                 body = {**body, "reasoning_effort": "none"}
             log.info("local speed route: %s -> %s chars=%d (%s)",
                      price_source["id"], model["id"], route_meta["prompt_chars"], request_id)
+    if endpoint == "chat/completions":
+        requested_model = ctx["requested_model_row"]
+        if model["id"] != requested_model["id"] or (model["provider"] == "cluster" and model.get("fallback_to")):
+            name = requested_model["display_name"] if model["public_id"] == requested_model["id"] else model["public_id"]
+            model["catalog_name"] = name
     ctx["legacy_sunset"] = settings.get("legacy_models_sunset") or ""
     if model["provider"] == "external" and not ((settings.get("external_base_url") or "").strip() and (settings.get("external_api_key") or "").strip()):
         raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
@@ -1039,7 +1044,10 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         # is answered by the fast GPU model — decided BEFORE queueing, otherwise it would also
         # wait 30-60 s in the web window queue (app/fastpath.py). Priced as the requested model.
         # Local and key-pool models take it only for "who are you": they named their real model (Qwen).
+        catalog_name = model.get("catalog_name")
+        identity = branding.catalog_identity_note(catalog_name) if catalog_name else None
         fast = (endpoint == "chat/completions"
+                and not (identity and fastpath.is_identity(body))
                 and model["upstream_name"].lower() not in ("deepseek", "deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1")
                 and settings.get("fastpath_enabled", "1") == "1"
                 and ((model["provider"] == "cluster" and fastpath.eligible(body))
@@ -1070,8 +1078,9 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         # assistant, like every hidden stand-in: never under its own maker's name.
         if not fast and endpoint == "chat/completions" and (
                 model["provider"] in ("local", "pool", "omni")
-                or (model["provider"] == "external" and not model.get("listed"))):
-            payload["messages"] = branding.with_identity(payload.get("messages"), branding.own_identity_note(model))
+                or (model["provider"] == "external" and not model.get("listed"))
+                or (identity and model["provider"] != "cluster")):
+            payload["messages"] = branding.with_identity(payload.get("messages"), identity or branding.own_identity_note(model))
         payload["model"] = model["upstream_name"]
         payload["max_tokens"] = min(max_out, payload.get("max_tokens") or max_out)
         payload.pop("max_completion_tokens", None)
@@ -1089,7 +1098,9 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             payload["sf_post"] = "upscale2"
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
-            payload["sf_public_model"] = model["id"]
+            payload["sf_public_model"] = _public_id(model)
+            if catalog_name:
+                payload["sf_catalog_name"] = catalog_name
             payload["sf_model_policy"] = {k: model.get(k) for k in ("allow_thinking", "default_reasoning")}
             # Tell the cluster the catalog's fallback for failed requests/tool
             # calls, including early spill after repeated account failures.

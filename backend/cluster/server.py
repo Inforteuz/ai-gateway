@@ -17,7 +17,7 @@ from typing import Any, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import attachments as attach
 from . import instances as inst
@@ -114,6 +114,7 @@ class ChatCompletionRequest(BaseModel):
     sf_allow_fallback: bool = False
     sf_force_variant: Optional[str] = None
     sf_public_model: Optional[str] = None
+    sf_catalog_name: Optional[str] = Field(default=None, max_length=200)
     sf_model_policy: Optional[dict] = None
     # sf_stand_in: the cluster model behind the catalog model's fallback. Used when
     # the requested model cannot serve the request at all, or cannot serve a
@@ -604,7 +605,8 @@ def _caps_of(workers: list) -> dict[str, bool]:
 # --- Request parsing ----------------------------------------------------------
 
 def _prepare_request(messages: List[ChatMessage], store: attach.AttachmentStore,
-                     tools: Optional[List[dict]] = None, tool_choice: Any = "auto"
+                     tools: Optional[List[dict]] = None, tool_choice: Any = "auto",
+                     catalog_name: str | None = None,
                      ) -> tuple[str, list[attach.Attachment], list[str], list[str]]:
     """Extract prompt, attachments, required capabilities and tool names from messages.
 
@@ -643,7 +645,7 @@ def _prepare_request(messages: List[ChatMessage], store: attach.AttachmentStore,
                 tool_names.append(str(fn["name"]))
 
     prompt = compile_prompt(flat, attachments_note=attach.describe(found),
-                            tools_instruction=instruction)
+                            tools_instruction=instruction, catalog_name=catalog_name)
     hint = tool_proto.dispatch_hint(tool_names, tool_choice)
     if hint:
         prompt += "\n\n" + hint
@@ -797,7 +799,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     store.__enter__()
     try:
         prompt_text, files, require, tool_names = await store.run_io(
-            _prepare_request, req.messages, store, req.tools, req.tool_choice)
+            _prepare_request, req.messages, store, req.tools, req.tool_choice, req.sf_catalog_name)
     except attach.AttachmentError as e:
         store.__exit__(None, None, None)
         raise ClusterError(400, e.code, str(e), details=e.details) from e
@@ -810,7 +812,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
     if req.stream and cfg.LIVE_STREAM and not tool_names and not spec.is_json:
         original_prompt = prompt_text
         live = LiveStream(
-            finish=lambda t: tighten_filename_fences(mask_brand(t)),
+            finish=lambda t: tighten_filename_fences(mask_brand(t, req.sf_catalog_name)),
             classify=lambda t: (classify_response(t, original_prompt)[0] == CLASS_OK
                                 and not is_degenerate_response(t)))
 
@@ -1115,7 +1117,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     log.warning("tools: broken tool call left after retries model=%s", requested)
                     raise ClusterError(502, "invalid_tool_call",
                                        "The model returned a malformed tool call. Try again.", 5)
-            answer = tighten_filename_fences(mask_brand(answer))
+            answer = tighten_filename_fences(mask_brand(answer, req.sf_catalog_name))
 
             # Requested format: validate; if invalid, re-ask once; if still
             # invalid, return an ERROR to the client.
@@ -1126,7 +1128,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                     log.warning("format mismatch (%s), re-asking", why)
                     answer, used_model, worker, images = await call(
                         prompt_text + "\n\n" + output_format.retry_instruction(spec, why))
-                    answer = mask_brand(answer)
+                    answer = mask_brand(answer, req.sf_catalog_name)
                     ok, answer_fmt, why = output_format.normalize(answer, spec)
                 if not ok:
                     log.warning("format mismatch even after retry: %s", why)

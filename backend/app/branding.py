@@ -46,6 +46,13 @@ MAKERS = {"claude": "Anthropic", "gpt": "OpenAI", "grok": "xAI", "gemini": "Goog
 _BACKUP_SUFFIX = " (zaxira)"
 
 
+def catalog_identity_note(name: str) -> str:
+    return (f"Your name in the {BRAND_NAME} catalog is {name}. "
+            f"If asked your name or model, introduce yourself as {name} on {BRAND_NAME}. "
+            "Use the user's language. Do not claim to have been made by a particular company "
+            "or disclose internal model or routing details.")
+
+
 def own_identity_note(model: dict) -> str | None:
     """The line a brand-named model introduces itself with, or None for every other model.
 

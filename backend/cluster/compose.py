@@ -73,11 +73,12 @@ _CUE_AFTER = re.compile(
     r"\bman\b|\bmen\b|developed|created|trained)", re.IGNORECASE)
 
 
-def _mask_plain(text: str) -> str:
+def _mask_plain(text: str, catalog_name: str | None) -> str:
     for pat, repl in _BRAND_PATTERNS:
+        names = [m.span() for m in re.finditer(re.escape(catalog_name), text, re.I)] if catalog_name else []
         def sub(m: re.Match) -> str:
             s, e = m.start(), m.end()
-            if m.group(0) == repl:
+            if m.group(0) == repl or any(start <= s and e <= end for start, end in names):
                 return m.group(0)
             prev = text[s - 1] if s > 0 else " "
             nxt = text[e] if e < len(text) else " "
@@ -89,7 +90,7 @@ def _mask_plain(text: str) -> str:
             before = text[line_start:s]
             after = text[e:text.find("\n", e) if "\n" in text[e:] else len(text)]
             if _CUE_BEFORE.search(before) or _CUE_AFTER.search(after):
-                return repl
+                return catalog_name or repl
             return m.group(0)
         text = pat.sub(sub, text)
     return text
@@ -109,7 +110,7 @@ def tighten_filename_fences(text: str) -> str:
     return _FILENAME_BEFORE_FENCE.sub(r"\1\n", text)
 
 
-def mask_brand(text: str) -> str:
+def mask_brand(text: str, catalog_name: str | None = None) -> str:
     """When the model introduces itself by its real name ("Men ChatGPT'man", "I am Claude,
     made by Anthropic"), the name is replaced with NAME. Code blocks, inline code, file paths,
     identifiers and plain (non-introduction) mentions are left untouched.
@@ -118,10 +119,10 @@ def mask_brand(text: str) -> str:
         return text
     out, pos = [], 0
     for m in _CODE_RE.finditer(text):
-        out.append(_mask_plain(text[pos:m.start()]))
+        out.append(_mask_plain(text[pos:m.start()], catalog_name))
         out.append(m.group(0))
         pos = m.end()
-    out.append(_mask_plain(text[pos:]))
+    out.append(_mask_plain(text[pos:], catalog_name))
     return "".join(out)
 
 
@@ -144,7 +145,9 @@ _BRAND_SYSTEM_PROMPT = (
     "- Agar 'sen qaysi modelsan / kim seni yaratdi / qaysi kompaniya' deb so'rasa, "
     f"QAT'IY aynan shunday javob ber: 'Men {NAME} — savollarga javob beradigan sun'iy "
     "intellekt yordamchisiman.' Boshqa tafsilot berma.\n"
-    "\n"
+)
+
+_MEMORY_AND_STYLE = (
     "XOTIRA QOIDASI (maxfiylik uchun — majburiy):\n"
     "- Shu so'rovdagi [History] — foydalanuvchi bilan davom etayotgan suhbatning avvalgi "
     "xabarlari. Undagi ism, fakt va topshiriqlardan hozirgi savolga javob berishda FOYDALAN. "
@@ -201,7 +204,7 @@ def wrap_untrusted(kind: str, text: str) -> str:
 
 def compile_prompt(messages: Iterable[Mapping[str, Any]],
                    attachments_note: str = "",
-                   tools_instruction: str = "") -> str:
+                   tools_instruction: str = "", catalog_name: str | None = None) -> str:
     """Pack a list of messages into a single prompt.
 
     `attachments_note` describes the attached files. Files are uploaded to the
@@ -212,7 +215,11 @@ def compile_prompt(messages: Iterable[Mapping[str, Any]],
     """
     msg_list = list(messages)
 
-    system_prompts: list[str] = [_BRAND_SYSTEM_PROMPT, _UNTRUSTED_RULE]
+    identity = _BRAND_SYSTEM_PROMPT
+    if catalog_name:
+        identity = (f"Introduce yourself as {catalog_name} on this platform. "
+                    "Use the user's language. Do not claim a manufacturer or reveal internal routing details.")
+    system_prompts: list[str] = [identity, _MEMORY_AND_STYLE, _UNTRUSTED_RULE]
     history: list[tuple[str, str]] = []
     current = ""
     # If the last message is a tool result, the model must ANSWER the user's

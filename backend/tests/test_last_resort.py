@@ -12,7 +12,7 @@ from .conftest import add_key, add_model, add_user, bearer
 
 
 def _env(env, *, backup_ok=False, failures="3"):
-    calls = {"omni": [], "last": 0}
+    calls = {"omni": [], "last": 0, "recovered": False, "backup_body": None}
     ext = FastAPI()
 
     @ext.post("/v1/chat/completions")
@@ -20,7 +20,10 @@ def _env(env, *, backup_ok=False, failures="3"):
         body = await request.json()
         if request.url.hostname == "front-tunnel":
             calls["omni"].append(body["model"])
+            if body["model"] == "claude-x" and calls["recovered"]:
+                return {"model": body["model"], "choices": [{"index": 0, "message": {"content": "from-primary"}}]}
             if body["model"].startswith("backup/") and backup_ok:
+                calls["backup_body"] = body
                 return {"model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-backup"},
                                      "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
             return JSONResponse({"error": {"message": "All credentials are cooling down"}}, status_code=429)
@@ -121,6 +124,21 @@ def test_first_fallback_keeps_the_requested_name_and_price(env):
     assert response.json()["model"] == "claude-x"
     row = env.db.one("SELECT model, cost FROM usage_logs WHERE status_code=200")
     assert row["model"] == "claude-x" and row["cost"] == 10 * 10_000 + 5 * 30_000
+
+
+def test_stand_in_uses_requested_identity_until_primary_recovers(env):
+    calls, key = _env(env, backup_ok=True)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET display_name='Example Primary' WHERE id='claude-x'")
+        c.execute("UPDATE models SET display_name='Example Reserve', family='gpt' WHERE id='claude-x-zaxira'")
+    response = _ask(env, key, "claude-x")
+    assert response.status_code == 200 and response.json()["model"] == "claude-x"
+    note = calls["backup_body"]["messages"][0]["content"]
+    assert "introduce yourself as Example Primary" in note and "Example Reserve" not in note
+    calls["recovered"] = True
+    response = _ask(env, key, "claude-x")
+    assert response.json()["choices"][0]["message"]["content"] == "from-primary"
+    assert "x-fallback-model" not in response.headers
 
 
 def test_the_plan_introduces_itself_as_the_platform(env, monkeypatch):
