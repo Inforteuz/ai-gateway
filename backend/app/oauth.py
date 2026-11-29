@@ -78,9 +78,11 @@ def google_ready(db) -> bool:
     return bool(client_id and secret)
 
 
-def telegram_token(db) -> str:
+def telegram_token(db, *, fresh: bool = False) -> str:
     """Bot token for the login widget (may be the same bot as admin alerts)."""
-    s = db.get_settings()
+    s = ({row["key"]: row["value"] for row in db.all(
+        "SELECT key, value FROM settings WHERE key IN ('telegram_login_enabled', 'telegram_login_token', 'alert_telegram_token')"
+    )} if fresh else db.get_settings())
     if s.get("telegram_login_enabled") != "1":
         return ""
     # A dedicated login bot if configured, otherwise the alert bot.

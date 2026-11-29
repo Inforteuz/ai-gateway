@@ -374,7 +374,7 @@ def telegram_callback(body: dict[str, str | int], request: Request, db: Database
     """Accept a signed widget result over the portal's CSRF-protected POST."""
     data = {key: str(value) for key, value in body.items()}
     try:
-        fields = oauth.verify_telegram(data, oauth.telegram_token(db))
+        fields = oauth.verify_telegram(data, oauth.telegram_token(db, fresh=True))
         expires_at = int(fields["auth_date"]) + oauth.TELEGRAM_MAX_AGE + 1
         digest = data["hash"].strip().lower()
         with db.tx() as c:
