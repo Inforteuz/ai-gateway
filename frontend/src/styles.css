@@ -2174,8 +2174,7 @@ body {
 .chart .bar.is-hot { fill: var(--em-600); }
 .chart .bar:hover { fill: var(--em-500); }
 .chart .bar--zero { fill: var(--border); }
-.chart text { fill: var(--fg-subtle); font: 400 11px var(--font-sans); }
-.chart--compact text { font-size: 21px; }
+.chart text { fill: var(--fg-subtle); font: 400 11px var(--font-sans); font-variant-numeric: tabular-nums; }
 .chart-tip { margin-top: 10px; font-size: 0.86rem; color: var(--fg-muted); min-height: 1.6em; }
 .chart-tip b { color: var(--fg); font-weight: 600; }
 
@@ -3408,7 +3407,6 @@ h1, h2, h3, .page-head h1, .section-head h2, .hero-copy h1, .docs-title, .cta h2
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric-grid > .metric:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .metric { padding: 14px 16px; }
-  .chart:not(.chart--compact) text { font-size: 19px; }
 }
 
 /* ---------- Usage: quiet ledger table, analytics in hairline sections ---------- */
@@ -3430,7 +3428,6 @@ h1, h2, h3, .page-head h1, .section-head h2, .hero-copy h1, .docs-title, .cta h2
 button.key-analytics-row:hover { background: var(--bg-sunken); }
 .key-analytics-row.is-selected { background: var(--primary-wash); }
 .usage-top { margin-bottom: 20px; }
-.chart--compact text { font-size: 17px; }
 .key-analytics-grid { grid-template-columns: minmax(0, 1fr); gap: 22px; }
 .model-break .tag--mono { background: none; padding: 0; color: var(--fg); font-size: 0.8rem; }
 
