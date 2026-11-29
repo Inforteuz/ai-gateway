@@ -9,6 +9,21 @@ import { fmtAgo, fmtDateTime, fmtSom, microToSom, somToMicro } from '../format.j
 import { LevelSelect, levelShort } from '../reasoning.jsx'
 import { useT } from '../i18n/index.jsx'
 
+// Ready-made monthly limits in so'm (the field's own unit): one tap fills the field.
+const LIMIT_PRESETS = [50_000, 100_000, 250_000, 500_000, 1_000_000]
+function LimitPresets({ value, onPick }) {
+  const t = useT()
+  const fmt = (n) => n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ')
+  return (
+    <div className="chips limit-presets" role="group" aria-label={t('keys.limit')}>
+      {LIMIT_PRESETS.map((n) => (
+        <button key={n} type="button" className={`chip ${String(value) === String(n) ? 'is-on' : ''}`} onClick={() => onPick(String(n))}>{fmt(n)}</button>
+      ))}
+      <button type="button" className={`chip ${value === '' ? 'is-on' : ''}`} onClick={() => onPick('')}>{t('keys.unlimited')}</button>
+    </div>
+  )
+}
+
 function KeyReveal({ item }) {
   useLocaleRefresh()
   // The key is also kept encrypted (see security.encrypt_secret), so its owner can read
@@ -99,6 +114,7 @@ function CreateKey({ onClose, onDone }) {
         {!freeMode && (
           <label className="field">{t('keys.limitOptional')}
             <input className="input" type="number" min="0" step="1" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
+            <LimitPresets value={limit} onPick={setLimit} />
             <span className="hint">{t('keys.limitHint')}</span>
           </label>
         )}
@@ -137,6 +153,7 @@ function EditKey({ item, onClose, onDone }) {
         {!freeMode && (
           <label className="field">{t('keys.limit')}
             <input className="input" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
+            <LimitPresets value={limit} onPick={setLimit} />
           </label>
         )}
         <label className="field">{t('keys.reasoning')}

@@ -382,14 +382,14 @@ def fallback_models(db: Database, user_id: int, rows) -> dict[str, str]:
     ids = [r["request_id"] for r in rows if r["status_code"] >= 400 and r["request_id"]]
     if not ids:
         return {}
-    retries = [i + FALLBACK_SUFFIX for i in ids]
-    marks = ",".join("?" for _ in retries)
+    # One or two hops (gateway: stand-in, then the stand-in's own last resort).
+    origin = {i + FALLBACK_SUFFIX * hops: i for i in ids for hops in (1, 2)}
+    marks = ",".join("?" for _ in origin)
     found = db.all(
         f"""SELECT request_id, model FROM usage_logs
             WHERE user_id=? AND status_code=200 AND request_id IN ({marks})""",
-        [user_id, *retries])
-    n = len(FALLBACK_SUFFIX)
-    return {r["request_id"][:-n]: r["model"] for r in found}
+        [user_id, *origin])
+    return {origin[r["request_id"]]: r["model"] for r in found}
 
 
 # Internal layer of the source that answered (admin only; owner's names, 2026-11-28).

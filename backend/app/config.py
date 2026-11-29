@@ -109,6 +109,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "pool_api_key": "",             # bearer token the pool expects (write-only, never returned)
     "omni_base_url": "",             # OmniRoute, e.g. http://front-tunnel:20128/v1; "" = omni models answer 503
     "omni_api_key": "",              # an OmniRoute API key (write-only, never returned)
+    # The last-resort source (provider "external", a small prepaid plan, owner's call 2026-11-29)
+    # answers only after this many requests for a model have failed (busy, 429, 5xx) within
+    # the window, so one hiccup never spends its credit. capacity.last_resort_allowed.
+    "last_resort_failures": "3",
+    "last_resort_window": "300",       # seconds
     "omni_spill_model": "omni-zaxira",   # hidden OmniRoute row (shared traffic, overflow, failures); "" = off
     "omni_share": "50",              # % of browser-model chat requests OmniRoute answers (round-robin); 0 = none
     "omni_manage_key": "",           # OR key with `manage` scope: admin status only (write-only, never returned)

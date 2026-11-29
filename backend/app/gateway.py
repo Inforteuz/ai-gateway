@@ -458,6 +458,8 @@ async def proxy(request: Request, endpoint: str):
                 model = {**model, "fallback_to": omni}
         candidate = await run_in_threadpool(state.db.one, "SELECT * FROM models WHERE id=? AND enabled=1", (model.get("fallback_to"),))
         candidate = dict(candidate) if candidate else None
+        if candidate and not await run_in_threadpool(capacity.last_resort_allowed, state.db, candidate, ticket.model_id):
+            raise
         # covers_private: the privacy check (routing.compatible) is the very rule the owner lifted here
         stand_in = _stand_in_for(model, exc, None if covers_private else candidate, endpoint,
                                  ticket.attribution.get("provider"))
@@ -467,18 +469,40 @@ async def proxy(request: Request, endpoint: str):
         # Its own id: the failed attempt already wrote a usage row under the first one,
         # and request_id is unique there. The suffix keeps the two attempts tied together.
         retry_id = request_id + FALLBACK_SUFFIX
+        # The client keeps the price of the model it asked for, on every hop.
+        price_source = {**model, "id": ticket.model_id, "price_in_per_1m": ticket.price_in,
+                        "price_out_per_1m": ticket.price_out}
         try:
             ticket2, body2, model2, max_out2, stream2 = await _prepare(
-                request, endpoint, key, retry_id, t0, ctx, force_model=stand_in,
-                price_source={**model, "id": ticket.model_id, "price_in_per_1m": ticket.price_in, "price_out_per_1m": ticket.price_out},
+                request, endpoint, key, retry_id, t0, ctx, force_model=stand_in, price_source=price_source,
                 route_reason="provider_capacity" if exc.code == "server_busy" else "upstream_failure")
         except ApiError as exc2:
             exc2.headers = {**exc2.headers, "X-Request-Id": retry_id}
             await _log_rejection(state, key, retry_id, endpoint, ctx, exc2, client_ip(request))
             raise
-        # One hop only: the stand-in answers or the request fails.
-        response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
-                                  max_out2, stream2)
+        try:
+            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
+                                      max_out2, stream2)
+        except ApiError as exc2:
+            # A second and last hop (owner's call 2026-11-29): when the stand-in fails the same way
+            # (busy, 429 from its provider, 5xx), its own fallback_to answers. That is how a
+            # `*-zaxira` row hands over to the hidden last-resort row; nothing chains further.
+            last = await run_in_threadpool(_last_resort, state.db, model2, exc2, endpoint, ticket.model_id)
+            if not last:
+                raise
+            log.info("fallback: %s -> %s after %s (%s, last resort)", stand_in, last, exc2.code, request_id)
+            retry_id = request_id + FALLBACK_SUFFIX * 2
+            try:
+                ticket2, body2, model2, max_out2, stream2 = await _prepare(
+                    request, endpoint, key, retry_id, t0, ctx, force_model=last, price_source=price_source,
+                    route_reason="upstream_failure")
+            except ApiError as exc3:
+                exc3.headers = {**exc3.headers, "X-Request-Id": retry_id}
+                await _log_rejection(state, key, retry_id, endpoint, ctx, exc3, client_ip(request))
+                raise
+            stand_in = last
+            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
+                                      max_out2, stream2)
         # A catalog stand-in is named; a hidden one (OR, key pool, *-zaxira) only announced
         named = bool(model2.get("listed"))
         response.headers["X-Fallback-Model"] = stand_in if named else "reserve"
@@ -513,6 +537,17 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
         return None
     stand_in = model.get("fallback_to") if isinstance(model, dict) else None
     return stand_in if stand_in and stand_in != model.get("id") else None
+
+
+def _last_resort(db: Database, stand_in: dict, exc: ApiError, endpoint: str, asked_for: str) -> str | None:
+    """The stand-in's own fallback, for the second hop; None when there is none or the error is final."""
+    target = stand_in.get("fallback_to")
+    if not target or target in (stand_in.get("id"), asked_for):
+        return None
+    row = db.one("SELECT * FROM models WHERE id=? AND enabled=1", (target,))
+    if not row or not capacity.last_resort_allowed(db, dict(row), asked_for):
+        return None
+    return _stand_in_for(stand_in, exc, dict(row), endpoint)
 
 
 async def _log_rejection(state, key: dict, request_id: str, endpoint: str, ctx: dict, exc: ApiError, ip: str) -> None:
@@ -586,8 +621,9 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         raise ApiError(404, "model_not_found", f"Model topilmadi. Mavjud modellar: {names}.",
                        en=f"The model `{public_id}` does not exist. Available models: {names}.")
     model["public_id"] = public_id
-    if force_model and model["provider"] == "omni" and price_source:
-        # OmniRoute's hidden row stands in under the requested name, as on the balance and spill paths
+    if force_model and price_source and (model["provider"] == "omni" or not model.get("listed")):
+        # A hidden row (OR, the key pool, *-zaxira, the last resort) stands in under the requested
+        # name, as on the balance and spill paths: its own id never reaches the client.
         model["public_id"] = price_source.get("public_id") or price_source["id"]
     if body.get("web_search") is not None and model["provider"] != "cluster":
         raise ApiError(400, "unsupported_search", "Bu model veb-qidiruvni qo'llamaydi.", en="This model does not support web search.")
@@ -777,6 +813,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     price_in, price_out = (0, 0) if free_mode else (model["price_in_per_1m"], model["price_out_per_1m"])
     if price_source is not None and not free_mode:
         price_in, price_out = routing.price_ceiling(price_source, model)
+        if model["provider"] == "external" and not model.get("listed"):
+            # The hidden last resort stands in for many models at once, so it has no price of its
+            # own to cap with: the client pays what the model it asked for costs.
+            price_in, price_out = price_source["price_in_per_1m"], price_source["price_out_per_1m"]
     hold = billing.cost_for(est_prompt, price_in) + billing.cost_for(max_out, price_out)
 
     # Concurrent requests per key. The local counter is checked and taken with no await in between
@@ -1014,7 +1054,11 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         ticket.attribution.update(provider=model["provider"], route_model=model["id"])
 
         payload = fastpath.payload(body, model["upstream_name"], max_out) if fast else dict(body)
-        if not fast and endpoint == "chat/completions" and model["provider"] in ("local", "pool", "omni"):
+        # The hidden last resort (provider "external", unlisted) introduces itself as the platform's
+        # assistant, like every hidden stand-in: never under its own maker's name.
+        if not fast and endpoint == "chat/completions" and (
+                model["provider"] in ("local", "pool", "omni")
+                or (model["provider"] == "external" and not model.get("listed"))):
             payload["messages"] = branding.with_identity(payload.get("messages"), branding.own_identity_note(model))
         payload["model"] = model["upstream_name"]
         payload["max_tokens"] = min(max_out, payload.get("max_tokens") or max_out)

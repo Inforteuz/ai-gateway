@@ -280,6 +280,9 @@
 
 .console .chip { border-radius: 10px; min-height: 36px; background: var(--bg-elev); border: 1px solid var(--border); }
 .console .chip.is-on { background: var(--primary-wash); border-color: var(--primary); color: var(--primary); }
+/* Monthly-limit presets under the key's limit field */
+.console .limit-presets { margin: 8px 0 0; gap: 6px; flex-wrap: wrap; }
+.console .limit-presets .chip { min-height: 32px; padding: 4px 12px; font-size: 0.86rem; font-variant-numeric: tabular-nums; }
 
 .console .tag { border-radius: 7px; }
 .console .table th {

@@ -210,6 +210,30 @@ def omni_covers_local(db, model) -> str | None:
     return omni_stand_in(db, model)
 
 
+def last_resort_allowed(db, row, asked_for: str) -> bool:
+    """Whether a fallback may land on `row` now.
+
+    Every source may take a fallback at once, except the last-resort one (provider "external"):
+    its plan has little credit (owner's call 2026-11-29), so it answers only while the model
+    asked for keeps failing: `last_resort_failures` failed requests (busy, 429, 5xx) of that
+    model or its `-zaxira` within `last_resort_window` seconds. The current request's own
+    failed attempt is already logged, so it counts."""
+    if (row or {}).get("provider") != "external":
+        return True
+    s = db.get_settings()
+    try:
+        need = max(1, int(s.get("last_resort_failures") or 3))
+        window = max(30, int(s.get("last_resort_window") or 300))
+    except ValueError:
+        need, window = 3, 300
+    # Requests, not attempts: one request may fail twice (the model, then its -zaxira), and
+    # both attempts carry the asked-for model's name and the same id up to the hop suffix.
+    n = db.one("""SELECT COUNT(DISTINCT SUBSTR(request_id, 1, 28)) AS n FROM usage_logs
+                  WHERE model IN (?, ?) AND created_at >= ? AND (status_code = 429 OR status_code >= 500)""",
+               (asked_for, f"{asked_for}-zaxira", int(time.time()) - window))
+    return bool(n) and n["n"] >= need
+
+
 def omni_stand_in(db, model) -> str | None:
     """OmniRoute's hidden row for a request that failed and has no fallback of its own."""
     if (model or {}).get("provider") == "omni":

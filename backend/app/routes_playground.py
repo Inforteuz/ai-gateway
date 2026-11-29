@@ -33,7 +33,7 @@ MAX_MESSAGES = 40
 MAX_MESSAGE_CHARS = 32_000
 MAX_TOTAL_CHARS = 60_000
 MAX_OUTPUT_TOKENS = 4096
-REQUEST_ID = re.compile(r"^req_[0-9a-f]{24}" + re.escape(FALLBACK_SUFFIX) + "?$")
+REQUEST_ID = re.compile(r"^req_[0-9a-f]{24}(" + re.escape(FALLBACK_SUFFIX) + "){0,2}$")
 
 
 class Message(BaseModel):
@@ -92,10 +92,10 @@ def receipt(request_id: str, request: Request, user=Depends(require_user)):
     if not REQUEST_ID.match(request_id):
         raise ApiError(400, "invalid_request", "Noto'g'ri so'rov.")
     db: Database = request.app.state.db
-    base = request_id[:-len(FALLBACK_SUFFIX)] if request_id.endswith(FALLBACK_SUFFIX) and len(request_id) > 28 else request_id
+    base = request_id[:28]   # "req_" + 24 hex; the rest is the fallback hops' suffix
     rows = db.all("""SELECT model, status_code, prompt_tokens, completion_tokens, cost, latency_ms, ttfb_ms, attribution
-                     FROM usage_logs WHERE user_id=? AND request_id IN (?, ?) ORDER BY id""",
-                  (user["id"], base, base + FALLBACK_SUFFIX))
+                     FROM usage_logs WHERE user_id=? AND request_id IN (?, ?, ?) ORDER BY id""",
+                  (user["id"], base, base + FALLBACK_SUFFIX, base + FALLBACK_SUFFIX * 2))
     if not rows:
         return {"ready": False}
     last = rows[-1]

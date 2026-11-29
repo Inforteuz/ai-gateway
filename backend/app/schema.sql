@@ -138,6 +138,8 @@ CREATE TABLE IF NOT EXISTS usage_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_user_time ON usage_logs(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_key_time  ON usage_logs(key_id, created_at);
+-- capacity.last_resort_allowed counts a model's recent failures
+CREATE INDEX IF NOT EXISTS idx_usage_model_time ON usage_logs(model, created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_time      ON usage_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_category  ON usage_logs(category, created_at);
 -- Daily limit on free models: fast sum per user + model + today.
