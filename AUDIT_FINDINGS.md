@@ -6,7 +6,7 @@ Baseline revision was ef2b104 on origin/main. Audit and fixes ran locally on the
 | --- | ---: | ---: | ---: |
 | Critical | 0 | 0 | 0 |
 | High | 8 | 8 | 0 |
-| Medium | 12 | 8 | 4 |
+| Medium | 13 | 9 | 4 |
 | Low | 3 | 1 | 2 |
 
 ## Largest money risks
@@ -51,6 +51,7 @@ Baseline revision was ef2b104 on origin/main. Audit and fixes ran locally on the
 | M10 | Cost | Usage and ledger history accumulate. Indexes aid reports, while storage grows and each API process has its own connection pool. | **Open.** Define retention and aggregation before archiving financial records. See [indexes](backend/app/schema.sql#L145), [pool](backend/app/db.py#L403). |
 | M11 | Security | Password-reset validation takes a one-use token in the URL query. Default access log formats may retain the query while the token is still valid. | **Fixed.** New links carry the token in the fragment, and validity checks use a CSRF-protected POST body. The reset transaction rechecks account state and token expiry. Google linking revokes outstanding reset tokens. See [reset check](backend/app/routes_auth.py#L284). |
 | M12 | Cost | Native image generation allows up to four output images at up to 64 MiB each. Four maximum-sized results can require more than 341 MiB for base64 alone. | **Fixed.** The 64 MiB budget applies to the entire native image batch. The next download receives only the remaining budget. The regression confirms that a rejected batch releases its hold. See [media limits](backend/app/ext_media.py#L35). |
+| M13 | Security | A concurrent reader could cache old settings after an operator changed them, briefly restoring outdated routing or access decisions. | **Fixed.** Tag snapshots with a generation and invalidate it after setting writes. The regression pauses a read across a concurrent write. See [settings cache](backend/app/db.py#L497), [regression](backend/tests/test_audit_regressions.py). |
 
 ## Low findings
 
@@ -62,9 +63,21 @@ Baseline revision was ef2b104 on origin/main. Audit and fixes ran locally on the
 
 ## Verification and remaining scope
 
-Local PostgreSQL baseline was 1,071 passed and 2 skipped. The final backend suite returned **1,088 passed and 2 skipped**. The follow-up suite returned **1,094 passed and 2 skipped**. The frontend production build passed for both revisions. The branch diff had no credential-shaped literals or additions of the prohibited UI terms. Network identifier matches were reserved example domains in test fakes.
+Local PostgreSQL baseline was 1,071 passed and 2 skipped. The final backend suite returned **1,088 passed and 2 skipped**. The follow-up suite returned **1,100 passed and 2 skipped**. The frontend production build passed for both revisions. The branch diff had no credential-shaped literals or additions of the prohibited UI terms. Network identifier matches were reserved example domains in test fakes.
 
 - **API and billing.** Exercised chat and SSE, model discovery, Anthropic Messages, OpenAI Responses, tools, reasoning, search routing, attachments, image generation and editing, video jobs and error paths. Tests cover concurrent holds, settlement, disconnects, top-up and referral idempotence, and two-hop fallback. The gateway has at most three primary hops, with at most one extra non-streaming call on each applicable local hop. Verification can add three calls for an eligible draft. Internal routes can try multiple workers and repair tool or format output within time budgets, so their actual request count depends on worker configuration. Prompt enhancement can add two paid pool calls and one local call. Benchmarks cap each task at five gateway attempts. See [fallback](backend/app/gateway.py#L404), [balancer](backend/cluster/balancer.py#L340), [verification](backend/app/refine.py#L275), [enhancement](backend/app/prompt_boost.py#L75), [benchmarks](backend/app/benchmark_run.py#L25).
 - **Account and admin.** Reviewed scrypt, 256-bit random sessions and keys, hashed key lookup, encrypted owner reveal, session revocation and cookies, Google state/PKCE/nonce, Telegram signatures and webhook authentication, password reset, captcha and role checks. Reviewed ownership across retry receipts, avatars, payments and referrals. The administrative screen bridge checks origin, admin session and a user-bound single-use ticket before connecting to a configured destination. See [security](backend/app/security.py#L16), [receipts](backend/app/routes_playground.py#L92), [payments](backend/app/topups.py#L14), [instances](backend/app/routes_instances.py#L190).
 - **Infrastructure.** Reviewed parameterized queries, static path containment, escaped Markdown and bundled SVG, no-store portal responses, CORS without credentialed access, append-only financial records, CLI import/export and integrity checks, and the read-only non-root API container. The npm audit and Python audits of resolved production and development requirements found zero known vulnerabilities. Container base-image packages were reviewed by configuration only. See [grants](backend/app/db.py#L374), [static serving](backend/app/main.py#L226), [API image](docker/api/Dockerfile).
 - **Fable.** Both entries are platform aliases. Fakes tested the selected route, public ID, prompt identity, provisioning and fixed pricing. Per million tokens, 5.1 costs 80,118 UZS input and 400,590 UZS output. 5.2 costs 64,094 UZS input and 320,472 UZS output. These fixed UZS prices use the standard reference rates divided by 1.5 at the 28 November 2026 CBU rate of 12,017.70 UZS/USD, rounded down to whole so‘m. See [standard reference pricing](https://platform.claude.com/docs/en/about-claude/pricing) and [CBU exchange rates](https://cbu.uz/en/arkhiv-kursov-valyut/).
+
+## Vision verification
+
+The catalog previously reported vision as unavailable on the configured direct text-model routes. The signed-in Playground also accepted only string message bodies. The API and portal catalog now expose image input for the Claude, GPT, Grok and Gemini routes. The Playground sends a bounded inline image and retains it only in browser memory. Image requests skip text-only fallbacks.
+
+A small synthetic image was correctly classified by a representative live model in each of the four families. Local tests exercised formatting, forwarding, billing and fallback. A Playwright test checked file selection, the outgoing payload, the streamed answer and local-storage exclusion.
+
+## Production release
+
+The API and cluster are running revision **c0c160e**. The release applied schema version 16, preserved the existing Compose configuration, and retained a database dump, the previous application images and the affected source files for rollback. Public health, catalog and Playground returned HTTP 200. Anonymous model API access returned the expected HTTP 401. The production ledger check found zero invariant violations.
+
+The live catalog reports image input for 12 Claude models, 13 GPT models, 1 Grok model and 5 Gemini models. Both Fable tariffs were verified in the database. The 5.1 route returned HTTP 402 in the live smoke check, and the 5.2 route was absent from the configured catalog. The two aliases are disabled pending working upstreams.
