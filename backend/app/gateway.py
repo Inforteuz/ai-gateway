@@ -1477,7 +1477,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                                 # into a 200 billed at the full prompt price (2026-10-25:
                                 # two upstream_failed requests charged ~515 so'm each).
                                 reasoning = ""
-                            chars += len(d.get("content") or "") + len(d.get("refusal") or "") + len(reasoning)
+                            parts = (d.get("content") or "", d.get("refusal") or "", reasoning)
+                            chars += sum(len(part) for part in parts if part.strip())
                             for kind, text in (("content", d.get("content")), ("reasoning", d.get("reasoning") or d.get("reasoning_content"))):
                                 if text:
                                     tails[kind] = (tails[kind] + text)[-loops.TAIL:]
@@ -1521,7 +1522,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                 yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode()
                 break
         if not saw_done and error in (None, "fallback_model") and not looped:
-            if seen_choices and seen_choices.issubset(finished_choices):
+            if chars and seen_choices and seen_choices.issubset(finished_choices):
                 yield b"data: [DONE]\n\n"
             else:
                 error = "stream_incomplete"

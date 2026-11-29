@@ -53,6 +53,15 @@ def test_failed_stream_with_only_the_waiting_note_is_free(env):
     assert wallet(env, uid) == before
 
 
+def test_stream_with_only_blank_text_and_usage_is_free(env):
+    blank = 'data: {"choices":[{"index":0,"delta":{"content":" "},"finish_reason":"stop"}]}\n\n'
+    usage = 'data: {"choices":[],"usage":{"prompt_tokens":200,"completion_tokens":1}}\n\n'
+    uid, key = _cluster(env, [ROLE, blank, usage, DONE])
+    before = wallet(env, uid)
+    assert "stream_incomplete" in _ask(env, key).text
+    assert wallet(env, uid) == before
+
+
 def test_real_partial_output_is_still_billed(env):
     # Not a blanket exemption: what the model did write is paid for.
     text = 'data: {"choices":[{"index":0,"delta":{"content":"' + "word " * 200 + '"}}]}\n\n'
