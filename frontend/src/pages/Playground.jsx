@@ -5,6 +5,7 @@ import { api, ApiError } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
 import { apiOrigin } from '../site.js'
 import { CodeTabs, ErrorNote, Loading, Modal, PageHead, useLoad } from '../components/ui.jsx'
+import { FAMILY_LABELS, FamilyMark, familyGroups } from '../components/Families.jsx'
 import {
   IconBook, IconBulb, IconChat, IconCheck, IconCode, IconCopy, IconDoc, IconGlobe, IconImage, IconLayers, IconPaperclip,
   IconPlus, IconRefresh, IconSend, IconSettings, IconSliders, IconSparkles, IconVideo, IconX,
@@ -195,6 +196,38 @@ function Message({ m, onRegenerate }) {
 }
 
 /** Capability badges for the model card in the settings. */
+// Model choice: the brand first (tabs with the brand's mark), then that brand's models as a
+// list with their prices. A flat <select> of forty names was hard to scan (owner, 2026-11-29).
+function ModelPicker({ items, value, onChange, disabled }) {
+  const groups = familyGroups(items)
+  const currentFamily = items.find((m) => m.id === value)?.family || ''
+  const [family, setFamily] = useState(currentFamily)
+  useEffect(() => { setFamily(currentFamily) }, [currentFamily])
+  const shown = (groups.find(([key]) => key === family) || groups[0] || [null, []])[1]
+  const label = (key) => (key ? tr(FAMILY_LABELS[key] || key) : tr('Boshqa'))
+  return (
+    <div className="pg-picker">
+      <div className="pg-picker__fams" role="tablist" aria-label={tr('Model oilasi')}>
+        {groups.map(([key, list]) => (
+          <button key={key || '-'} type="button" role="tab" aria-selected={key === family}
+            className={`pg-fam ${key === family ? 'is-on' : ''}`} onClick={() => setFamily(key)}>
+            <FamilyMark family={key} small /> <span>{label(key)}</span> <i>{list.length}</i>
+          </button>
+        ))}
+      </div>
+      <div className="pg-picker__list" key={family || '-'} role="listbox" aria-label={tr('Model')}>
+        {shown.map((m) => (
+          <button key={m.id} type="button" role="option" aria-selected={m.id === value} disabled={disabled}
+            className={`pg-opt ${m.id === value ? 'is-on' : ''}`} onClick={() => onChange(m.id)}>
+            <span className="pg-opt__name">{m.display_name || m.id}</span>
+            <span className="pg-opt__price">{fmtSom(m.price_in_per_1m)} <span aria-hidden="true">/</span> {fmtSom(m.price_out_per_1m)}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function capBadges(m) {
   const c = m?.capabilities || {}
   const out = []
@@ -427,9 +460,7 @@ export default function Playground() {
 
               <div className="pg-sec">
                 <div className="pg-sec__t"><IconLayers /> {tr('Model')}</div>
-                <select className="input" value={s.model} onChange={set('model')} disabled={busy} aria-label={tr('Model')}>
-                  {items.map((m) => <option key={m.id} value={m.id}>{m.display_name || m.id}</option>)}
-                </select>
+                <ModelPicker items={items} value={s.model} disabled={busy} onChange={(id) => setS((v) => ({ ...v, model: id }))} />
                 {current && (
                   <div className="pg-model">
                     <div className="pg-model__badges">
@@ -439,7 +470,7 @@ export default function Playground() {
                       <div><span>{tr('Kiruvchi tokenlar')}</span><b>{fmtSom(current.price_in_per_1m)}</b></div>
                       <div><span>{tr('Chiquvchi tokenlar')}</span><b>{fmtSom(current.price_out_per_1m)}</b></div>
                     </div>
-                    <small className="pg-model__unit">{tr('Narx (1M token uchun)')}</small>
+                    <small className="pg-model__unit">{tr('Narx (1M token uchun)')}: {tr('kiruvchi / chiquvchi')}</small>
                   </div>
                 )}
               </div>
@@ -559,7 +590,11 @@ export default function Playground() {
                   <label className="pg-chip-select" title={tr('Model')}>
                     <IconLayers />
                     <select value={s.model} onChange={set('model')} disabled={busy} aria-label={tr('Model')}>
-                      {items.map((m) => <option key={m.id} value={m.id}>{m.display_name || m.id}</option>)}
+                      {familyGroups(items).map(([key, list]) => (
+                        <optgroup key={key || '-'} label={key ? tr(FAMILY_LABELS[key] || key) : tr('Boshqa')}>
+                          {list.map((m) => <option key={m.id} value={m.id}>{m.display_name || m.id}</option>)}
+                        </optgroup>
+                      ))}
                     </select>
                   </label>
                   <small className="dim pg-hide-sm">{tr('Enter — yuborish, Shift+Enter — yangi qator')}</small>

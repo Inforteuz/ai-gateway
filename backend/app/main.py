@@ -150,14 +150,14 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     async def api_error(request: Request, exc: ApiError):
         # /v1 is read by other people's programs and their logs: answer it in English.
         # The panel (/portal) keeps the Uzbek wording its users expect.
-        return JSONResponse(exc.body(english=request.url.path.startswith("/v1/")),
+        return JSONResponse(exc.body(english=_english(request)),
                             status_code=exc.status, headers=exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
         first = exc.errors()[0] if exc.errors() else {}
         loc = ".".join(str(p) for p in first.get("loc", []) if p not in ("body", "query"))
-        english = request.url.path.startswith("/v1/")
+        english = _english(request)
         if english:   # API clients get the precise pydantic reason, in English
             message = f"{loc}: {first.get('msg', 'invalid value')}" if loc else first.get("msg", "Invalid request")
         else:
@@ -173,9 +173,11 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, exc: StarletteHTTPException):
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
-        english = request.url.path.startswith("/v1/")
-        message = (("Not found." if english else "Manzil topilmadi.") if exc.status_code == 404
-                   else str(exc.detail))
+        english = _english(request)
+        if exc.status_code == 404:
+            message = _not_found_en(request) if english else "Manzil topilmadi."
+        else:
+            message = str(exc.detail)
         return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": code}},
                             status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
@@ -205,6 +207,22 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     return app
 
 
+def _english(request: Request) -> bool:
+    """Errors in English for everything that is not the panel's own API.
+
+    /portal is read by the site, which translates the Uzbek text for its users. Anything else
+    (/v1, a mistyped API path, the bare API host) is read by programs and developers: English.
+    """
+    path = request.url.path
+    return not (path == "/portal" or path.startswith("/portal/"))
+
+
+def _not_found_en(request: Request) -> str:
+    """Names what was asked for, so a wrong path or method is visible in the client's log."""
+    return (f"Unknown URL: {request.method} {request.url.path}. "
+            "API endpoints start with /v1, for example POST /v1/chat/completions.")
+
+
 def _mount_spa(app: FastAPI, root: Path) -> None:
     """Serves the React build (Docker image, single-process setups). The brand name is put
     into index.html here so link previews and the first paint show it before the JS runs."""
@@ -221,7 +239,7 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
         if path.startswith(("v1/", "portal/")) or path in ("v1", "portal"):
-            raise ApiError(404, "not_found", "Manzil topilmadi.")
+            raise ApiError(404, "not_found", "Manzil topilmadi.", en=_not_found_en(request))
         candidate = (root / path).resolve()
         if path and candidate.is_file() and root.resolve() in candidate.parents:
             return FileResponse(candidate)

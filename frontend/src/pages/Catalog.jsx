@@ -6,12 +6,8 @@ import { api } from '../api.js'
 import { useAuth } from '../auth.js'
 import { ErrorNote, Loading, PageHead, useLoad } from '../components/ui.jsx'
 import SpeedFigure from '../components/SpeedFigure.jsx'
-import { IconCoins, IconImage, IconSearch } from '../components/icons.jsx'
-import claudeMark from '../assets/brands/claude.svg?raw'
-import gptMark from '../assets/brands/gpt.svg?raw'
-import grokMark from '../assets/brands/grok.svg?raw'
-import geminiMark from '../assets/brands/gemini.svg?raw'
-import deepseekMark from '../assets/brands/deepseek.svg?raw'
+import { IconSearch } from '../components/icons.jsx'
+import { FAMILY_LABELS, FAMILY_ORDER, FamilyMark } from '../components/Families.jsx'
 import { MICRO, fmtNumber, fmtPrice } from '../format.js'
 
 // Short hints: which model to pick when.
@@ -44,27 +40,7 @@ function hintOf(m) {
 }
 
 
-// Brand groups. The key is `family` as the API sends it; the label is the brand the
-// model actually belongs to, which the catalog has named openly since 2026-11-29.
-// `economy` is the low-price group: answers take longer, and the note says only that.
-// Models with no family (pictures, clips) fall into the last group.
-const FAMILY_LABELS = {
-  claude: 'Claude',
-  gpt: 'GPT',
-  grok: 'Grok',
-  gemini: 'Gemini',
-  deepseek: 'DeepSeek',
-  economy: 'Tejamkor',
-}
-const FAMILY_ORDER = ['claude', 'gpt', 'grok', 'gemini', 'deepseek', 'economy']
-// Each brand's own mark (src/assets/brands, MIT-licensed files). Inline SVG, so the
-// one-colour marks (GPT, Grok) take the text colour and stay visible in both themes.
-const FAMILY_MARKS = { claude: claudeMark, gpt: gptMark, grok: grokMark, gemini: geminiMark, deepseek: deepseekMark }
-function FamilyMark({ family }) {
-  const svg = FAMILY_MARKS[family]
-  if (svg) return <span className="fam-mark" aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
-  return <span className="fam-mark fam-mark--plain" aria-hidden="true">{family === 'economy' ? <IconCoins /> : <IconImage />}</span>
-}
+// Brand groups: labels, order and marks live in components/Families.jsx (shared with the playground).
 const FAMILY_NOTES = {
   economy: "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.",
 }
@@ -184,6 +160,9 @@ export default function Catalog() {
         <div className="empty"><b>{tr("Mos model topilmadi")}</b><span>{tr("Qidiruv so'zini yoki filtrni o'zgartiring.")}</span></div>
       )}
 
+      {/* Keyed by the chosen tab, filter and order: a change remounts the list, and its short
+          entrance shows the switch happened (owner, 2026-11-29). Typing in search does not. */}
+      <div className="cat-results" key={`${kind}|${tag}|${sort}`}>
       {groups.map(({ key, items }) => (
         <section key={key || 'other'}>
           <div className="fam-head">
@@ -201,6 +180,7 @@ export default function Catalog() {
               <Link className="price-row price-row--link" key={m.id} to={`/app/catalog/${m.id}`}>
                 <div style={{ minWidth: 0 }}>
                   <div className="hstack" style={{ gap: 9, marginBottom: 3 }}>
+                    <FamilyMark family={m.family || ''} small />
                     <span className="price-model">{tr(m.display_name)}</span>
                     {h.tag && <span className="tag tag--ok">{tr(h.tag)}</span>}
                     {m.maintenance && <span className="tag tag--warn">{tr("Texnik ishlar")}</span>}
@@ -282,6 +262,7 @@ export default function Catalog() {
         </div>
         </section>
       ))}
+      </div>
 
       <div className="block">
         <div className="block-head"><h2>{tr("Narx qanday hisoblanadi")}</h2></div>
