@@ -766,9 +766,12 @@ class BaseAIAdapter(ABC):
                 'log in to continue', 'session expired', 'sign up to continue',
                 'create an account to'
             ];
+            // A site's own sign-in page (DeepSeek /sign_in, measured 2026-11-30 on instance #11)
+            // shows none of the hint phrases, so it was reported as a missing input field.
+            const onSignInPage = /\\/(sign[_-]?in|log[_-]?in)(\\/|$)/i.test(location.pathname);
             // On a page WITH an input field the login text may come from a previous answer
             // (e.g. code of a login page) — login is only reported when there is no field.
-            const needsLogin = !input && loginHints.some(h => body.includes(h));
+            const needsLogin = !input && (onSignInPage || loginHints.some(h => body.includes(h)));
             return {
                 hasInput: !!input,
                 needsLogin: needsLogin,
