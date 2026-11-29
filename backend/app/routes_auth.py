@@ -170,22 +170,23 @@ def register(body: RegisterIn, request: Request, response: Response, db: Databas
     if settings.get("registration_open") != "1":
         raise ApiError(403, "registration_closed", "Ro'yxatdan o'tish hozircha yopiq. Administratordan taklif so'rang.",
                        "permission_error")
-    limiter = request.app.state.auth_limiter
     ip = client_ip(request)
     allowed, _ = request.app.state.signup_limiter.allow(ip, 5)
     if not allowed:
         raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.", "rate_limit_error")
     captcha.verify(request, db, body.captcha_token, "register")
-    # Limit excessive account creation from a single IP
-    abuse.check_signup(db, ip)
-    # Signup bonus: only once per IP. Creating the account is not blocked;
-    # cloning accounts to farm bonuses just stops paying off.
-    bonus, bonus_limited = abuse.signup_bonus(
-        db, ip, int(settings.get("signup_bonus_micro", "0")))
-    uid = create_user(db, email=body.email, name=body.name, password=body.password,
-                      bonus_micro=bonus, signup_ip=ip, referral_code=_ref_code(request, body.ref),
-                      signup_method="password", device=_device(request))
-    _start_session(request, response, db, uid)
+    password_hash = security.hash_password(body.password)
+    with db.tx():
+        settings = db.get_settings()
+        if settings.get("registration_open") != "1":
+            raise ApiError(403, "registration_closed", "Ro'yxatdan o'tish hozircha yopiq. Administratordan taklif so'rang.",
+                           "permission_error")
+        abuse.check_signup(db, ip)
+        bonus, bonus_limited = abuse.signup_bonus(db, ip, int(settings.get("signup_bonus_micro", "0")))
+        uid = create_user(db, email=body.email, name=body.name, password=None, password_hash=password_hash,
+                          bonus_micro=bonus, signup_ip=ip, referral_code=_ref_code(request, body.ref),
+                          signup_method="password", device=_device(request))
+        _start_session(request, response, db, uid)
     response.delete_cookie(referral.REF_COOKIE, path="/")  # the code has been used
     row = db.one("SELECT * FROM users WHERE id=?", (uid,))
     return {"user": public_user(row), "bonus_micro": bonus,

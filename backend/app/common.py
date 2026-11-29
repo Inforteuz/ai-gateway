@@ -4,7 +4,7 @@ from __future__ import annotations
 from fastapi import Depends, Request
 
 from . import referral, security
-from .billing import credit, ensure_wallet
+from .billing import credit_tx, ensure_wallet
 from .db import Database, now
 
 SESSION_COOKIE = "sf_session"
@@ -132,17 +132,17 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
                 bonus_micro: int = 0, admin_id: int | None = None,
                 signup_ip: str | None = None, google_sub: str | None = None,
                 telegram_id: str | None = None, referral_code: str | None = None,
-                signup_method: str = "password", device: str | None = None) -> int:
+                signup_method: str = "password", device: str | None = None, password_hash: str | None = None) -> int:
     """Creates a user. `password=None` means an account created via Google/Telegram.
 
     `referral_code` is the code from an invite link: the referral link is written here, in the same
     transaction as the account (see referral.py). An invalid code does not block sign-up.
     """
     email = email.strip().lower()
-    if db.one("SELECT 1 FROM users WHERE email=?", (email,)):
-        raise ApiError(409, "email_taken", "Bu email bilan foydalanuvchi allaqachon bor.")
-    pw = security.hash_password(password) if password is not None else security.NO_PASSWORD
+    pw = password_hash or (security.hash_password(password) if password is not None else security.NO_PASSWORD)
     with db.tx() as c:
+        if db.one("SELECT 1 FROM users WHERE email=?", (email,)):
+            raise ApiError(409, "email_taken", "Bu email bilan foydalanuvchi allaqachon bor.")
         cur = c.execute(
             "INSERT INTO users(email, name, password_hash, role, status, created_at, signup_ip, google_sub, telegram_id)"
             " VALUES (?,?,?,?, 'active', ?, ?, ?, ?)",
@@ -152,8 +152,8 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
         ensure_wallet(c, uid)
         referral.on_signup_tx(c, user_id=uid, code=referral_code, method=signup_method,
                               ip=signup_ip, device=referral.normalize_device(device))
-    if bonus_micro > 0:
-        credit(db, user_id=uid, amount=bonus_micro, kind="bonus", note="Boshlang'ich mablag'", admin_id=admin_id)
+        if bonus_micro > 0:
+            credit_tx(c, user_id=uid, amount=bonus_micro, kind="bonus", note="Boshlang'ich mablag'", admin_id=admin_id)
     return uid
 
 

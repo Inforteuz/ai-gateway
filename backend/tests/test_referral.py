@@ -1,12 +1,16 @@
 """Referral program: linking (three paths), 5% reward, idempotency, non-deposit credits, settings,
 admin tools and the v1 -> v2 migration."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 import psycopg
 import pytest
 from psycopg import sql as pgsql
 
-from app import billing, referral
+from fastapi.testclient import TestClient
+
+from app import billing, referral, security
 from app.common import create_user
 from app.db import SCHEMA_VERSION, apply_schema, schema_version
 
@@ -100,6 +104,28 @@ def test_password_signup_links_via_body_and_via_cookie(env):
     assert dict(link_of(env, d)) == {"referrer_id": b, "method": "password", "flags": "same_ip"}
     # The used cookie is cleared
     assert referral.REF_COOKIE not in env.client.cookies
+
+
+def test_concurrent_signups_from_one_ip_award_one_bonus(env, monkeypatch):
+    open_signup(env, bonus_som=10_000)
+    simultaneous = Barrier(2)
+    hash_password = security.hash_password
+
+    def synced_hash(password):
+        simultaneous.wait(timeout=5)
+        return hash_password(password)
+
+    monkeypatch.setattr(security, "hash_password", synced_hash)
+
+    def create(index):
+        return TestClient(env.app).post("/portal/auth/register", headers=CSRF, json={
+            "email": f"signup-{index}" + "@example.com", "name": "Fixture", "password": "example-password",
+        })
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        responses = list(executor.map(create, range(2)))
+    assert all(response.status_code == 200 for response in responses)
+    assert sorted(response.json()["bonus_micro"] for response in responses) == [0, 10_000 * SOM]
 
 
 def test_bad_or_unknown_code_does_not_block_signup(env):

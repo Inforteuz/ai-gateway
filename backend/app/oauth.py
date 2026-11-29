@@ -292,20 +292,20 @@ def link_or_create(db, *, provider: str, external_id: str, email: str, name: str
                               (now(), row["id"]))
             return row["id"], 0, False
 
-    # New account. All password-registration limits apply here as well,
-    # otherwise this path would bypass the protection.
-    settings = db.get_settings()
-    if settings.get("registration_open") != "1":
-        raise ApiError(403, "registration_closed",
-                       "Ro'yxatdan o'tish hozircha yopiq. Administratordan taklif so'rang.", "permission_error")
-    abuse.check_signup(db, ip)
-    bonus, _ = abuse.signup_bonus(db, ip, int(settings.get("signup_bonus_micro", "0")))
-    uid = create_user(db, email=email or telegram_email(external_id), name=name, password=None,
-                      bonus_micro=bonus, signup_ip=ip,
-                      google_sub=external_id if provider == "google" else None,
-                      telegram_id=external_id if provider == "telegram" else None,
-                      referral_code=referral_code, signup_method=provider, device=device)
-    return uid, bonus, True
+        # New account. All password-registration limits apply here as well,
+        # otherwise this path would bypass the protection.
+        settings = db.get_settings()
+        if settings.get("registration_open") != "1":
+            raise ApiError(403, "registration_closed",
+                           "Ro'yxatdan o'tish hozircha yopiq. Administratordan taklif so'rang.", "permission_error")
+        abuse.check_signup(db, ip)
+        bonus, _ = abuse.signup_bonus(db, ip, int(settings.get("signup_bonus_micro", "0")))
+        uid = create_user(db, email=email or telegram_email(external_id), name=name, password=None,
+                          bonus_micro=bonus, signup_ip=ip,
+                          google_sub=external_id if provider == "google" else None,
+                          telegram_id=external_id if provider == "telegram" else None,
+                          referral_code=referral_code, signup_method=provider, device=device)
+        return uid, bonus, True
 
 
 __all__ = [
