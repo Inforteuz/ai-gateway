@@ -1866,6 +1866,8 @@ export default {
   "Tasvir yozing — tayyor rasm shu yerda paydo bo‘ladi.": "Tasvir yozing — tayyor rasm shu yerda paydo bo‘ladi.",
   "Chizilmoqda": "Chizilmoqda",
   "1 klip (8 soniya)": "1 klip (8 soniya)",
+  "1 klip": "1 klip",
+  "5 soniyalik klip, 720p, bir necha daqiqada tayyor bo‘ladi. Narx bitta klip uchun; video chiqmasa pul yechilmaydi.": "5 soniyalik klip, 720p, bir necha daqiqada tayyor bo‘ladi. Narx bitta klip uchun; video chiqmasa pul yechilmaydi.",
   "Narx (1 klip uchun)": "Narx (1 klip uchun)",
   "8 soniya, 720p": "8 soniya, 720p",
   "Klip uzunligi": "Klip uzunligi",

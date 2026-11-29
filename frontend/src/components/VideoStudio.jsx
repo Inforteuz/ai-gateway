@@ -108,7 +108,7 @@ export default function VideoStudio({ models, userId, onCharged }) {
     setError('')
     try {
       const body = { model: current.id, prompt: prompt.trim(), size }
-      if (image) body.input_reference = image.dataUrl
+      if (image && takesImage) body.input_reference = image.dataUrl
       const r = await api.post('/portal/playground/videos', body)
       setJobs((list) => [{ id: r.id, status: r.status, prompt: prompt.trim(), model: current.display_name || current.id,
         size, created_at: r.created_at || Math.round(Date.now() / 1000) }, ...list].slice(0, KEEP))
@@ -125,6 +125,9 @@ export default function VideoStudio({ models, userId, onCharged }) {
     return <div className="vs-empty">{tr('Hozircha video modeli yo‘q.')}</div>
   }
   const price = current ? current.price_out_per_1m : 0
+  // Some clip models take no first frame and render a shorter clip (catalog capabilities)
+  const takesImage = current?.capabilities?.video_image_input !== false
+  const seconds = current?.capabilities?.video_seconds || 8
   return (
     <div className="vs">
       <form className="vs-form" onSubmit={create}>
@@ -150,18 +153,20 @@ export default function VideoStudio({ models, userId, onCharged }) {
             ))}
           </div>
         </div>
-        <div className="pg-field">
+        {takesImage && <div className="pg-field">
           <span>{tr('Birinchi kadr (ixtiyoriy)')}</span>
           {image
             ? <div className="vs-thumb"><img src={image.dataUrl} alt="" /><button type="button" className="btn btn--small btn--ghost" onClick={() => setImage(null)}>{tr('Olib tashlash')}</button></div>
             : <button type="button" className="btn btn--small" onClick={() => fileRef.current?.click()}>{tr('Rasm tanlash')}</button>}
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickImage} />
-        </div>
+        </div>}
         {error && <div className="pg-error" role="alert">{error}{/402|mablag|balance/i.test(error) && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</div>}
         <button type="submit" className="btn btn--primary" disabled={busy || !prompt.trim()}>
           {busy ? tr('Yuborilmoqda…') : <>{tr('Video yaratish')} · {fmtSom(price)}</>}
         </button>
-        <small className="dim">{tr('8 soniyalik klip, o‘rtacha 1 daqiqada tayyor bo‘ladi (Pro biroz uzoqroq). Narx bitta klip uchun; video chiqmasa pul yechilmaydi.')}</small>
+        <small className="dim">{seconds === 8
+          ? tr('8 soniyalik klip, o‘rtacha 1 daqiqada tayyor bo‘ladi (Pro biroz uzoqroq). Narx bitta klip uchun; video chiqmasa pul yechilmaydi.')
+          : tr('5 soniyalik klip, 720p, bir necha daqiqada tayyor bo‘ladi. Narx bitta klip uchun; video chiqmasa pul yechilmaydi.')}</small>
       </form>
       <section className="vs-list" aria-label={tr('Videolar')}>
         <div className="vs-head"><span className="vs-head__tile" aria-hidden="true"><IconVideo /></span><b>{tr('Videolar')}</b>{jobs.length > 0 && <small>{jobs.length}</small>}</div>

@@ -368,7 +368,7 @@ export default function Landing() {
                     : isFree
                       ? <div className="price-figs"><div><b>{t('common.free')}</b><span>{t('landing.noCharge')}</span></div></div>
                       : isVideoModel(m)
-                        ? <div className="price-figs"><div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr(som)}</b><span>{tr('1 klip (8 soniya)')}</span></div></div>
+                        ? <div className="price-figs"><div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr(som)}</b><span>{tr('1 klip')} ({m.capabilities?.video_seconds || 8} {tr('soniya')})</span></div></div>
                         : isImageOnlyModel(m)
                         ? <div className="price-figs"><div><b>{fmtNumber(m.price_out_per_1m / MICRO / 1000)} {tr(som)}</b><span>{tr('1 rasm')}</span></div></div>
                         : (

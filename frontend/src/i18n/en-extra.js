@@ -1866,6 +1866,8 @@ export default {
   "Tasvir yozing — tayyor rasm shu yerda paydo bo‘ladi.": "Describe an image — the finished picture appears here.",
   "Chizilmoqda": "Drawing",
   "1 klip (8 soniya)": "1 clip (8 seconds)",
+  "1 klip": "1 clip",
+  "5 soniyalik klip, 720p, bir necha daqiqada tayyor bo‘ladi. Narx bitta klip uchun; video chiqmasa pul yechilmaydi.": "A 5-second clip, 720p, ready in a few minutes. The price is per clip; if no video comes out, nothing is charged.",
   "Narx (1 klip uchun)": "Price (per clip)",
   "8 soniya, 720p": "8 seconds, 720p",
   "Klip uzunligi": "Clip length",

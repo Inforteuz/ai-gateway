@@ -1,0 +1,160 @@
+"""Pictures and clips from the external source's native media API (app/ext_media.py).
+
+The source is a fake FastAPI app behind httpx.ASGITransport: the native picture route answers
+with a link to its file store, the clip route starts a task that the poll route finishes.
+"""
+import base64
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from app import catalog, ext_media, gateway
+from .conftest import SOM, add_key, add_model, add_user, bearer, wallet
+from .test_videos import run_one
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x07" * 64
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x02" * 64
+PICTURE = 1_000_000 * SOM        # price_out_per_1m; one picture = IMAGE_USAGE_TOKENS of it
+CLIP = 10_000 * SOM              # one clip = price_out_per_1m
+
+
+@pytest.fixture
+def source(env, monkeypatch):
+    state = {"pictures": [], "clips": [], "polls": 0, "mode": "ok"}
+    app = FastAPI()
+
+    @app.post(ext_media.IMAGE_PATH)
+    async def picture(request: Request):
+        state["pictures"].append({"body": await request.json(), "auth": request.headers.get("authorization")})
+        if state["mode"] == "429":
+            return JSONResponse({"code": "Throttling", "message": "quota"}, status_code=429)
+        if state["mode"] == "empty":
+            return {"output": {"choices": [{"message": {"content": []}}]}}
+        n = state["pictures"][-1]["body"]["parameters"]["n"]
+        return {"output": {"choices": [{"message": {"content": [{"image": "https://files.example/p.png"}] * n}}]}}
+
+    @app.post(ext_media.VIDEO_PATH)
+    async def clip(request: Request):
+        state["clips"].append({"body": await request.json(), "async": request.headers.get("x-dashscope-async")})
+        return {"output": {"task_id": "task-1", "task_status": "PENDING"}}
+
+    @app.get(ext_media.TASK_PATH + "{task_id}")
+    async def poll(task_id: str):
+        state["polls"] += 1
+        if state["mode"] == "clip-fails":
+            return {"output": {"task_status": "FAILED", "code": "DataInspectionFailed"}}
+        if state["polls"] < 2:
+            return {"output": {"task_status": "RUNNING"}}
+        return {"output": {"task_status": "SUCCEEDED", "video_url": "https://files.example/c.mp4"}}
+
+    @app.get("/p.png")
+    async def png():
+        return Response(PNG, media_type="image/png")
+
+    @app.get("/c.mp4")
+    async def mp4():
+        return Response(MP4, media_type="video/mp4")
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://external")
+    env.db.set_setting("external_base_url", "https://plan.example/compatible-mode/v1")
+    env.db.set_setting("external_api_key", "plan-key")
+    monkeypatch.setattr(ext_media, "POLL_EVERY", 0.01)
+    add_model(env, "image-x", upstream="wan2.7-image-pro", provider="external", price_in=0, price_out=PICTURE)
+    add_model(env, "clip-x", upstream="wan3.0-video", provider="external", price_in=0, price_out=CLIP)
+    return state
+
+
+def test_the_sets_match_the_catalog():
+    assert catalog.EXT_IMAGE_UPSTREAMS == ext_media.IMAGE_UPSTREAMS
+    assert catalog.EXT_VIDEO_UPSTREAMS == ext_media.VIDEO_UPSTREAMS
+
+
+def test_a_picture_comes_back_as_bytes_and_is_billed_per_picture(env, source):
+    uid = add_user(env, balance_som=5_000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/images/generations", headers=bearer(key),
+                        json={"model": "image-x", "prompt": "a red apple", "size": "1536x1024", "n": 2})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert len(data) == 2 and all(base64.b64decode(p["b64_json"]) == PNG for p in data)
+    assert "files.example" not in r.text and "url" not in data[0]          # the source's store stays hidden
+    sent = source["pictures"][0]
+    assert sent["auth"] == "Bearer plan-key"
+    assert sent["body"]["model"] == "wan2.7-image-pro"
+    assert sent["body"]["parameters"] == {"size": "1536*1024", "n": 2}
+    row = env.db.one("SELECT model, completion_tokens, cost FROM usage_logs WHERE user_id=?", (uid,))
+    assert row["model"] == "image-x" and row["completion_tokens"] == 2 * gateway.IMAGE_USAGE_TOKENS
+    assert row["cost"] >= 2 * gateway.IMAGE_USAGE_TOKENS * PICTURE // 1_000_000
+    assert wallet(env, uid)[1] == 0                                          # nothing left on hold
+
+
+def test_a_picture_model_takes_only_picture_requests(env, source):
+    key, _ = add_key(env, add_user(env, balance_som=5_000))
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "image-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported_endpoint"
+    r = env.client.post("/v1/images/generations", headers=bearer(key),
+                        json={"model": "image-x", "prompt": "x", "size": "333x777"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_size"
+    r = env.client.post("/v1/images/generations", headers=bearer(key), json={"model": "image-x", "prompt": "x", "n": 9})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "invalid_n"
+    assert source["pictures"] == []
+
+
+@pytest.mark.parametrize("mode, status, code", [("429", 503, "model_busy"), ("empty", 502, "generation_failed")])
+def test_a_failed_picture_charges_nothing(env, source, mode, status, code):
+    source["mode"] = mode
+    uid = add_user(env, balance_som=5_000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/images/generations", headers=bearer(key), json={"model": "image-x", "prompt": "x"})
+    assert r.status_code == status and r.json()["error"]["code"] == code
+    assert wallet(env, uid) == (5_000 * SOM, 0)
+
+
+def test_a_clip_is_rendered_through_a_task_and_charged_once(env, source):
+    uid = add_user(env, balance_som=20_000)
+    key, _ = add_key(env, uid)
+    env.db.set_setting("video_max_concurrent", "0")       # the test drives the job itself
+    r = env.client.post("/v1/videos", headers=bearer(key), json={"model": "clip-x", "prompt": "a paper boat"})
+    assert r.status_code == 200, r.text
+    vid = r.json()["id"]
+    assert r.json()["seconds"] == "5"
+    run_one(env)
+    assert source["clips"][0]["async"] == "enable"
+    assert source["clips"][0]["body"]["parameters"] == {"resolution": "720P", "duration": 5, "ratio": "16:9"}
+    v = env.client.get(f"/v1/videos/{vid}", headers=bearer(key)).json()
+    assert v["status"] == "completed", v
+    c = env.client.get(f"/v1/videos/{vid}/content", headers=bearer(key))
+    assert c.status_code == 200 and c.content == MP4
+    assert wallet(env, uid) == (20_000 * SOM - CLIP, 0)
+
+
+def test_a_failed_clip_releases_the_hold(env, source):
+    source["mode"] = "clip-fails"
+    uid = add_user(env, balance_som=20_000)
+    key, _ = add_key(env, uid)
+    env.db.set_setting("video_max_concurrent", "0")
+    vid = env.client.post("/v1/videos", headers=bearer(key), json={"model": "clip-x", "prompt": "x"}).json()["id"]
+    run_one(env)
+    assert env.client.get(f"/v1/videos/{vid}", headers=bearer(key)).json()["status"] == "failed"
+    assert wallet(env, uid) == (20_000 * SOM, 0)
+
+
+def test_the_clip_model_has_a_fixed_shape(env, source):
+    key, _ = add_key(env, add_user(env, balance_som=20_000))
+    for extra, code in (({"seconds": "8"}, "invalid_seconds"), ({"size": "1920x1080"}, "invalid_size"),
+                        ({"input_reference": "data:image/png;base64," + base64.b64encode(PNG).decode()},
+                         "unsupported_feature")):
+        r = env.client.post("/v1/videos", headers=bearer(key), json={"model": "clip-x", "prompt": "x", **extra})
+        assert r.status_code == 400 and r.json()["error"]["code"] == code, (extra, r.text)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "clip-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported_endpoint"
+
+
+def test_the_catalog_describes_them_as_media(env, source):
+    caps = {m["id"]: m["capabilities"] for m in env.client.get("/portal/models").json()["items"]}
+    assert caps["image-x"]["image_only"] and caps["image-x"]["image_generation"]
+    assert caps["clip-x"]["video_generation"] and caps["clip-x"]["video_seconds"] == 5

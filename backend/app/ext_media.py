@@ -1,0 +1,185 @@
+"""Pictures and clips from the external source's native media API (owner's call 2026-11-29).
+
+The external source (provider "external", settings `external_base_url` / `external_api_key`)
+speaks OpenAI for chat, but its picture and clip models answer only on its own native routes:
+
+- pictures: POST {host}/api/v1/services/aigc/multimodal-generation/generation (synchronous);
+- clips:    POST {host}/api/v1/services/aigc/video-generation/video-synthesis with
+            `X-DashScope-Async: enable`, then GET {host}/api/v1/tasks/{task_id} until it ends.
+
+Both return links to the source's own file storage that expire within a day. The gateway
+downloads the file and hands the client the bytes (pictures as `b64_json`, clips through the
+/v1/videos job store), so the client never sees where the file was made.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+from .common import ApiError
+
+IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
+VIDEO_UPSTREAMS = frozenset({"wan3.0-video"})
+
+IMAGE_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
+VIDEO_PATH = "/api/v1/services/aigc/video-generation/video-synthesis"
+TASK_PATH = "/api/v1/tasks/"
+
+IMAGE_TIMEOUT = 150.0       # the slowest picture model takes about a minute
+VIDEO_TIMEOUT = 600.0       # a 5 s clip renders in one to three minutes
+POLL_EVERY = 5.0
+MAX_IMAGES = 4
+MAX_FILE_BYTES = 64 * 1024 * 1024
+# OpenAI-style sizes (the playground's formats), mapped to the native form; checked live
+# on 2026-11-29 with square, 3:2, 3:4 and 16:9 pictures.
+IMAGE_SIZES = {v: v.replace("x", "*") for v in (
+    "1024x1024", "1536x1024", "1024x1536", "1792x1024", "1024x1792", "1536x1152", "1152x1536")}
+DEFAULT_IMAGE_SIZE = "1024x1024"
+# Clip shapes: OpenAI size -> native aspect ratio; length is fixed at 5 s, 720p.
+VIDEO_RATIOS = {"1280x720": "16:9", "720x1280": "9:16"}
+VIDEO_SECONDS = "5"
+
+
+def is_image_model(model) -> bool:
+    return model["provider"] == "external" and model["upstream_name"] in IMAGE_UPSTREAMS
+
+
+def is_video_model(model) -> bool:
+    return model["provider"] == "external" and model["upstream_name"] in VIDEO_UPSTREAMS
+
+
+def _host(settings: dict) -> str:
+    base = (settings.get("external_base_url") or "").strip()
+    parts = urlsplit(base)
+    if not parts.scheme or not parts.netloc:
+        raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error",
+                       en="The requested model is unavailable right now.")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _headers(settings: dict, extra: dict | None = None) -> dict:
+    return {"Authorization": f"Bearer {settings.get('external_api_key') or ''}",
+            "Content-Type": "application/json", **(extra or {})}
+
+
+def image_size(value) -> str:
+    if value in (None, ""):
+        return IMAGE_SIZES[DEFAULT_IMAGE_SIZE]
+    if not isinstance(value, str) or value.strip() not in IMAGE_SIZES:
+        sizes = ", ".join(IMAGE_SIZES)
+        raise ApiError(400, "invalid_size", f"Bu model uchun 'size': {sizes}.",
+                       en=f"`size` for this model must be one of: {sizes}.")
+    return IMAGE_SIZES[value.strip()]
+
+
+def image_count(value) -> int:
+    if value in (None, ""):
+        return 1
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_IMAGES:
+        raise ApiError(400, "invalid_n", f"'n' 1 dan {MAX_IMAGES} gacha bo'lishi kerak.",
+                       en=f"`n` must be from 1 to {MAX_IMAGES}.")
+    return value
+
+
+def _upstream_failure(status: int, label: str) -> ApiError:
+    """Maps the source's status to the gateway's retryable/final errors, without its own text."""
+    if status == 429:
+        return ApiError(503, "model_busy", "Model band. Birozdan keyin qayta urinib ko'ring.", "server_error",
+                        {"Retry-After": "10"})
+    if status in (400, 422):
+        # Mostly the source's content filter: the prompt is the client's to change.
+        return ApiError(400, "upstream_rejected", "Model so'rovni rad etdi. So'rovni o'zgartirib ko'ring.",
+                        en="The model rejected the request. Try rephrasing the prompt.")
+    return ApiError(502, "upstream_failed", f"Model javob bermadi ({label}).", "server_error",
+                    en="The model did not return an answer.")
+
+
+async def _download(client: httpx.AsyncClient, url: str) -> bytes:
+    if urlsplit(url).scheme != "https":
+        raise ApiError(502, "upstream_failed", "Model fayl qaytarmadi.", "server_error",
+                       en="The model returned no file.")
+    async with client.stream("GET", url, timeout=httpx.Timeout(60.0, connect=10.0)) as resp:
+        if resp.status_code != 200:
+            raise ApiError(502, "upstream_failed", "Model fayli yuklab olinmadi.", "server_error",
+                           en="The model's file could not be fetched.")
+        data = bytearray()
+        async for chunk in resp.aiter_bytes():
+            data += chunk
+            if len(data) > MAX_FILE_BYTES:
+                raise ApiError(502, "upstream_failed", "Model fayli juda katta.", "server_error",
+                               en="The model's file is too large.")
+    return bytes(data)
+
+
+async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
+                         size: str, n: int) -> dict:
+    """One synchronous picture request. Returns an OpenAI images response with `b64_json` items."""
+    body = {"model": upstream,
+            "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
+            "parameters": {"size": size, "n": n}}
+    try:
+        resp = await client.post(_host(settings) + IMAGE_PATH, json=body, headers=_headers(settings),
+                                 timeout=httpx.Timeout(IMAGE_TIMEOUT, connect=10.0))
+    except httpx.TimeoutException:
+        raise ApiError(504, "upstream_timeout", "Model vaqtida javob bermadi.", "server_error",
+                       en="The model did not answer in time.")
+    except httpx.HTTPError:
+        raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
+                       en="The requested model is offline.")
+    if resp.status_code != 200:
+        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}")
+    try:
+        choices = resp.json()["output"]["choices"]
+        urls = [part["image"] for ch in choices for part in ch["message"]["content"]
+                if isinstance(part, dict) and isinstance(part.get("image"), str)]
+    except (ValueError, KeyError, TypeError):
+        urls = []
+    pictures = []
+    for url in urls[:n]:
+        pictures.append({"b64_json": base64.b64encode(await _download(client, url)).decode()})
+    # An empty list is billed as nothing: gateway._respond_json fails it as "no_image".
+    return {"created": int(time.time()), "data": pictures}
+
+
+async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
+                       size: str) -> bytes:
+    """Starts a clip task, waits for it and returns the mp4 bytes. Raises ApiError on failure."""
+    ratio = VIDEO_RATIOS.get(size, VIDEO_RATIOS["1280x720"])
+    host = _host(settings)
+    body = {"model": upstream, "input": {"prompt": prompt},
+            "parameters": {"resolution": "720P", "duration": int(VIDEO_SECONDS), "ratio": ratio}}
+    try:
+        resp = await client.post(host + VIDEO_PATH, json=body,
+                                 headers=_headers(settings, {"X-DashScope-Async": "enable"}),
+                                 timeout=httpx.Timeout(60.0, connect=10.0))
+    except httpx.HTTPError:
+        raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
+                       en="The video model is offline.")
+    if resp.status_code != 200:
+        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}")
+    try:
+        task_id = str(resp.json()["output"]["task_id"])
+    except (ValueError, KeyError, TypeError):
+        raise ApiError(502, "upstream_failed", "Model vazifa yaratmadi.", "server_error",
+                       en="The video model did not start the clip.")
+    deadline = time.monotonic() + VIDEO_TIMEOUT
+    while time.monotonic() < deadline:
+        await asyncio.sleep(POLL_EVERY)
+        try:
+            poll = await client.get(host + TASK_PATH + task_id, headers=_headers(settings),
+                                    timeout=httpx.Timeout(30.0, connect=10.0))
+            out = poll.json().get("output") or {} if poll.status_code == 200 else {}
+        except (httpx.HTTPError, ValueError):
+            continue        # one failed poll is not a failed clip
+        status = out.get("task_status")
+        if status == "SUCCEEDED" and isinstance(out.get("video_url"), str):
+            return await _download(client, out["video_url"])
+        if status in ("FAILED", "CANCELED", "UNKNOWN"):
+            raise ApiError(502, "upstream_failed", "Video chiqmadi.", "server_error",
+                           en="The video model returned no video.")
+    raise ApiError(504, "upstream_timeout", "Video vaqtida tayyor bo'lmadi.", "server_error",
+                   en="The video model did not finish in time.")

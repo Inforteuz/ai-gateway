@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, directions, gateway, prompt_boost
+from . import billing, directions, ext_media, gateway, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -135,7 +135,8 @@ def parse_size(value) -> str:
 
 
 def is_video_model(model) -> bool:
-    return model["provider"] == "cluster" and model["upstream_name"] in VIDEO_UPSTREAMS
+    return ((model["provider"] == "cluster" and model["upstream_name"] in VIDEO_UPSTREAMS)
+            or ext_media.is_video_model(model))
 
 
 def _video_model(db: Database, model_id) -> tuple[dict, str]:
@@ -328,9 +329,27 @@ async def enhance_prompt(state, settings: dict, prompt: str) -> str:
     return await prompt_boost.enhance(state, settings, prompt, ENHANCE_SYSTEM)
 
 
+async def _render_external(state, settings: dict, job: dict) -> dict:
+    """The external source's clip model (app/ext_media.py): a task it renders, then the file."""
+    try:
+        clip = await ext_media.render_video(state.ext_http, settings, job["upstream"], job["prompt"], job["size"])
+    except ApiError as e:
+        return _failure(e.status, e.code, f"{e.body(english=True)['error']['message']} You were not charged.",
+                        f"external:{e.code}")
+    except httpx.HTTPError as e:
+        return _failure(502, "upstream_error", "The connection to the video model failed. You were not charged.",
+                        f"upstream_error: {type(e).__name__}")
+    if not clip:
+        return _failure(502, "upstream_failed", "The video model returned no video. You were not charged.", "empty_video")
+    return {"status_code": 200, "clip": clip, "mime": "video/mp4", "seconds": ext_media.VIDEO_SECONDS,
+            "size": job["size"]}
+
+
 async def _render(state, job: dict) -> dict:
     """Asks the cluster for the clip. Returns finish_job() arguments for success or failure."""
     settings = await run_in_threadpool(state.db.get_settings)
+    if job["upstream"] in ext_media.VIDEO_UPSTREAMS:
+        return await _render_external(state, settings, job)
     # Same client and auth as cluster chat requests. The cluster semaphore is not taken: a clip
     # holds its slot for minutes and chat would queue behind it; video_max_concurrent bounds videos.
     client, base, headers, _sem = gateway._target(state, {"provider": "cluster"}, settings)
@@ -417,7 +436,21 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
                        en=f"`prompt` must be at most {MAX_PROMPT_CHARS} characters.")
     seconds, size = parse_seconds(body.get("seconds")), parse_size(body.get("size"))
     settings = await run_in_threadpool(db.get_settings)
-    if not (settings.get("cluster_base_url") or "").strip():
+    external = ext_media.is_video_model(model)
+    if external:
+        # Fixed shape: 5 s, 720p, landscape or portrait; no reference picture yet.
+        if image:
+            raise ApiError(400, "unsupported_feature", "Bu model rasmdan video yaratmaydi.",
+                           en="This model does not take a reference image.")
+        if body.get("seconds") not in (None, "") and seconds != ext_media.VIDEO_SECONDS:
+            raise ApiError(400, "invalid_seconds", f"Bu model uchun 'seconds' faqat {ext_media.VIDEO_SECONDS}.",
+                           en=f"`seconds` for this model must be {ext_media.VIDEO_SECONDS}.")
+        if size not in ext_media.VIDEO_RATIOS:
+            sizes = ", ".join(ext_media.VIDEO_RATIOS)
+            raise ApiError(400, "invalid_size", f"Bu model uchun 'size': {sizes}.",
+                           en=f"`size` for this model must be one of: {sizes}.")
+        seconds = ext_media.VIDEO_SECONDS
+    if not (settings.get("external_base_url" if external else "cluster_base_url") or "").strip():
         raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
     free_mode = settings.get("free_mode") == "1"
     job = {"id": job_id, "user_id": key["user_id"], "key_id": key["id"], "model": model["id"],

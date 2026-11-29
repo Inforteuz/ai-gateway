@@ -1866,6 +1866,8 @@ export default {
   "Tasvir yozing — tayyor rasm shu yerda paydo bo‘ladi.": "Опишите изображение — готовая картинка появится здесь.",
   "Chizilmoqda": "Рисую",
   "1 klip (8 soniya)": "1 клип (8 секунд)",
+  "1 klip": "1 клип",
+  "5 soniyalik klip, 720p, bir necha daqiqada tayyor bo‘ladi. Narx bitta klip uchun; video chiqmasa pul yechilmaydi.": "Клип 5 секунд, 720p, готов за несколько минут. Цена за один клип; если видео не получится, деньги не списываются.",
   "Narx (1 klip uchun)": "Цена (за 1 клип)",
   "8 soniya, 720p": "8 секунд, 720p",
   "Klip uzunligi": "Длина клипа",

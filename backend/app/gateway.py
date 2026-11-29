@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, directions, fastpath, loops, prompt_boost, protocols, refine, security, untrusted, routing
+from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, directions, fastpath, loops, prompt_boost, protocols, refine, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -636,10 +636,21 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             and endpoint not in ("images/generations", "images/edits")):
         raise ApiError(400, "unsupported_endpoint", "Bu model faqat /v1/images/generations va /v1/images/edits orqali ishlaydi.",
                        en="This model works only through /v1/images/generations and /v1/images/edits.")
+    if ext_media.is_image_model(model) and endpoint != "images/generations":
+        raise ApiError(400, "unsupported_endpoint", "Bu model faqat /v1/images/generations orqali ishlaydi.",
+                       en="This model works only through /v1/images/generations.")
+    if ext_media.is_image_model(model):
+        ext_media.image_size(body.get("size"))       # checked here, before any money is held
+        ext_media.image_count(body.get("n"))
+    if ext_media.is_video_model(model):
+        raise ApiError(400, "unsupported_endpoint", "Bu model faqat /v1/videos orqali ishlaydi.",
+                       en="This model works only through /v1/videos.")
     if endpoint in ("images/generations", "images/edits"):
-        # Image generation/editing exists only on cluster models (local models are text-only);
+        # Image generation/editing exists only on cluster models (local models are text-only) and
+        # the external source's picture rows (app/ext_media.py, generation only);
         # OR's picture row is reached only as the gateway's own stand-in (force_model)
-        if model["provider"] != "cluster" and not (force_model and model["provider"] == "omni"):
+        if (model["provider"] != "cluster" and not (force_model and model["provider"] == "omni")
+                and not ext_media.is_image_model(model)):
             raise ApiError(400, "unsupported_endpoint",
                            "Bu model rasm generatsiya qilmaydi.")
     elif (model["provider"] in ("external", "cluster", "pool", "omni") or model["refine"]) and endpoint != "chat/completions":
@@ -1052,6 +1063,15 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         await _acquire(state, ticket, sem)
         ticket.attribution["queue_ms"] += round((time.monotonic() - queued_at) * 1000)
         ticket.attribution.update(provider=model["provider"], route_model=model["id"])
+
+        if ext_media.is_image_model(model) and endpoint == "images/generations":
+            # The external source draws on its own native route; the answer is reshaped into an
+            # OpenAI images response and billed per picture like any other (_respond_json).
+            pictures = await ext_media.generate_image(
+                client, settings, model["upstream_name"], str(body.get("prompt") or ""),
+                ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
+            ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+            return await _respond_json(httpx.Response(200, json=pictures), ticket, _public_id(model))
 
         payload = fastpath.payload(body, model["upstream_name"], max_out) if fast else dict(body)
         # The hidden last resort (provider "external", unlisted) introduces itself as the platform's

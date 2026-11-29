@@ -70,6 +70,10 @@ VERIFICATION_POLICY = {
 
 # Same set as app/videos.VIDEO_UPSTREAMS (kept here to avoid an import cycle; a test checks they match)
 VIDEO_UPSTREAMS = frozenset({"flow", "flow-pro"})
+# The external source's picture and clip models (same sets as app/ext_media; a test checks).
+EXT_IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
+EXT_VIDEO_UPSTREAMS = frozenset({"wan3.0-video"})
+EXT_MEDIA_UPSTREAMS = EXT_IMAGE_UPSTREAMS | EXT_VIDEO_UPSTREAMS
 # Image Pro (app/gateway.py, _execute): image generation only, prompt boosted and result upscaled
 IMAGE_PRO_UPSTREAM = "image-pro"
 
@@ -89,6 +93,12 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         # Video models (Google Flow via the cluster, app/videos.py): one clip per request, priced per clip
         extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": False,
                  "video_generation": True}
+    elif r["provider"] == "external" and r["upstream_name"] in EXT_VIDEO_UPSTREAMS:
+        extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": False,
+                 "video_generation": True, "video_seconds": 5, "video_image_input": False}
+    elif r["provider"] == "external" and r["upstream_name"] in EXT_IMAGE_UPSTREAMS:
+        extra = {"vision": False, "file_input": False, "image_generation": True, "image_editing": False,
+                 "tool_calling": False, "image_only": True, "image_resolution": "1K"}
     elif r["provider"] == "cluster" and r["upstream_name"] == IMAGE_PRO_UPSTREAM:
         extra = {"vision": False, "file_input": False, "image_generation": True, "image_editing": True,
                  "tool_calling": False, "image_only": True, "image_resolution": "2K"}

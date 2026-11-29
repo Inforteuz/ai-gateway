@@ -199,7 +199,7 @@ export default function Catalog() {
                     <div className="mm">
                       <span className="mm-top">{tr("Format")}</span>
                       {isVideoModel(m)
-                        ? <><b>8 s</b><span className="sub">720p</span></>
+                        ? <><b>{m.capabilities?.video_seconds || 8} s</b><span className="sub">720p</span></>
                         : <><b>{m.capabilities?.image_resolution || '—'}</b><span className="sub">{tr("rasm")}</span></>}
                     </div>
                     <div className="mm">
@@ -232,7 +232,7 @@ export default function Catalog() {
                   ? (
                     <div className="price-figs">
                       <span className="price-figs__cap">{tr("Narx (1 klip uchun)")}</span>
-                      <div><div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{tr("8 soniya, 720p")}</span></div></div>
+                      <div><div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{m.capabilities?.video_seconds || 8} {tr("soniya")}, 720p</span></div></div>
                     </div>
                   )
                   : isImageOnlyModel(m) && !freeMode

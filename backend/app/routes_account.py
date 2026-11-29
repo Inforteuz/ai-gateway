@@ -67,8 +67,9 @@ def _real_speed(db: Database) -> dict[str, dict]:
     groups = {r["id"]: (r["id"], *_LEGACY_NAMES.get(r["id"], ())) for r in model_rows}
     # Video clips and Image Pro pictures are few and slow (a clip is ~70 s): two measurements
     # already say more than a dash, and a text model's sample size would hide them for weeks.
-    media = {r["id"] for r in model_rows if r["provider"] == "cluster"
-             and (r["upstream_name"] in catalog.VIDEO_UPSTREAMS or r["upstream_name"] == catalog.IMAGE_PRO_UPSTREAM)}
+    media = {r["id"] for r in model_rows if (r["provider"] == "cluster"
+             and (r["upstream_name"] in catalog.VIDEO_UPSTREAMS or r["upstream_name"] == catalog.IMAGE_PRO_UPSTREAM))
+             or (r["provider"] == "external" and r["upstream_name"] in catalog.EXT_MEDIA_UPSTREAMS)}
     for new, olds in _LEGACY_NAMES.items():
         groups.setdefault(new, (new, *olds))
     for new, names in groups.items():
@@ -104,7 +105,8 @@ def _real_speed(db: Database) -> dict[str, dict]:
     # Video clips are async jobs: their real duration (queued -> file ready) and outcome live in
     # video_jobs, not in a request latency, so the catalog showed a dash for every video model.
     for r in model_rows:
-        if r["provider"] != "cluster" or r["upstream_name"] not in catalog.VIDEO_UPSTREAMS:
+        if not ((r["provider"] == "cluster" and r["upstream_name"] in catalog.VIDEO_UPSTREAMS)
+                or (r["provider"] == "external" and r["upstream_name"] in catalog.EXT_VIDEO_UPSTREAMS)):
             continue
         jobs = db.all("SELECT status, created_at, completed_at FROM video_jobs WHERE (public_model=? OR model=?)"
                       " AND status IN ('completed','failed') AND completed_at IS NOT NULL ORDER BY seq DESC LIMIT ?",
