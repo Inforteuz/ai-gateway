@@ -9,14 +9,14 @@ billing, rate limits, routing, fallbacks), authenticated by the portal session:
     the key cannot be used from outside; it exists so usage, limits and the ledger
     work exactly as for any other key, and the usage page shows it as "Playground";
   * the portal's CSRF guard (custom header, same-origin cookie) applies;
-  * the body is a narrow schema: text messages only, no tools, capped sizes, listed
-    models only; the key has its own requests-per-minute limit.
+  * the body permits text and a single bounded inline image, without tool definitions.
+    Only listed models are allowed. The key has its own requests-per-minute limit.
 """
 from __future__ import annotations
 
 import json
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
@@ -31,14 +31,41 @@ router = APIRouter(prefix="/portal/playground", dependencies=[Depends(csrf_guard
 PLAYGROUND_RPM = 20            # requests per minute on the playground key
 MAX_MESSAGES = 40
 MAX_MESSAGE_CHARS = 32_000
+MAX_IMAGE_BASE64 = 4 * ((1024 * 1024 + 2) // 3) + 32
 MAX_TOTAL_CHARS = 60_000
 MAX_OUTPUT_TOKENS = 4096
 REQUEST_ID = re.compile(r"^req_[0-9a-f]{24}(" + re.escape(FALLBACK_SUFFIX) + "){0,2}$")
 
 
+class TextPart(BaseModel):
+    type: Literal["text"]
+    text: str = Field(max_length=MAX_MESSAGE_CHARS)
+
+
+class InlineImage(BaseModel):
+    url: str = Field(max_length=MAX_IMAGE_BASE64,
+                     pattern=r"^data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$")
+
+
+class ImagePart(BaseModel):
+    type: Literal["image_url"]
+    image_url: InlineImage
+
+
+ContentPart = Annotated[TextPart | ImagePart, Field(discriminator="type")]
+
+
 class Message(BaseModel):
     role: Literal["system", "user", "assistant"]
-    content: str = Field(max_length=MAX_MESSAGE_CHARS)
+    content: Annotated[str, Field(max_length=MAX_MESSAGE_CHARS)] | Annotated[list[ContentPart], Field(min_length=1, max_length=2)]
+
+    def text(self) -> str:
+        if isinstance(self.content, str):
+            return self.content
+        return "\n".join(part.text for part in self.content if isinstance(part, TextPart))
+
+    def image_count(self) -> int:
+        return sum(isinstance(part, ImagePart) for part in self.content) if isinstance(self.content, list) else 0
 
 
 class ChatIn(BaseModel):
@@ -73,12 +100,20 @@ def _listed(db: Database, model_id: str) -> bool:
 @router.post("/chat")
 async def chat(body: ChatIn, request: Request, user=Depends(require_user)):
     db: Database = request.app.state.db
-    if sum(len(m.content) for m in body.messages) > MAX_TOTAL_CHARS:
+    if sum(len(m.text()) for m in body.messages) > MAX_TOTAL_CHARS:
         raise ApiError(413, "request_too_large", "Suhbat juda uzun. Yangi suhbat boshlang.")
-    if body.messages[-1].role != "user" or not body.messages[-1].content.strip():
+    images = sum(m.image_count() for m in body.messages)
+    if images > 1 or any(m.image_count() and m.role != "user" for m in body.messages):
+        raise ApiError(400, "invalid_image", "Foydalanuvchi xabariga bitta rasm biriktirish mumkin.")
+    last = body.messages[-1]
+    if last.role != "user" or not (last.text().strip() or last.image_count()):
         raise ApiError(400, "invalid_request", "Oxirgi xabar foydalanuvchidan bo'lishi kerak.")
-    if not await run_in_threadpool(_listed, db, body.model):
+    row_id, _ = directions.resolve(body.model)
+    row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND listed=1", (row_id,))
+    if not row or catalog.internal_reserve(row):
         raise ApiError(404, "model_not_found", "Model topilmadi.")
+    if images and not catalog.supports_vision(row):
+        raise ApiError(400, "unsupported_feature", "Bu model rasmlarni tahlil qila olmaydi.")
     key_id = await run_in_threadpool(playground_key, db, user["id"])
     payload = body.model_dump(exclude_none=True)
     if body.stream:

@@ -37,6 +37,8 @@ const STARTERS = [
 // Text files the composer can attach; their text goes into the message (the playground takes text only).
 const ATTACH_ACCEPT = '.txt,.md,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.xml,.yaml,.yml,.sql,.log,.ini,.toml,.sh,text/*'
 const ATTACH_MAX = 30_000
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
+const IMAGE_MAX_BYTES = 1024 * 1024
 const GATEWAY_NOTE = '[gateway]'          // the cluster's own "still waiting" text; not the model's
 const reduceMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
@@ -261,7 +263,7 @@ export default function Playground() {
   const [s, setS] = useState({ ...DEFAULTS, ...(saved?.settings || {}) })
   const [msgs, setMsgs] = useState(() => (saved?.messages || []).filter((m) => !m.live))
   const [draft, setDraft] = useState('')
-  const [attachment, setAttachment] = useState(null)   // { name, text } — a text file folded into the next message
+  const [attachment, setAttachment] = useState(null)
   const [attachError, setAttachError] = useState('')
   const fileRef = useRef(null)
   const [busy, setBusy] = useState(false)
@@ -285,7 +287,7 @@ export default function Playground() {
   useEffect(() => {
     if (items.length && !items.some((m) => m.id === s.model)) setS((v) => ({ ...v, model: items[0].id }))
   }, [items.length]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { save(storeKey, { settings: s, messages: msgs.filter((m) => !m.live) }) }, [s, msgs, storeKey])
+  useEffect(() => { save(storeKey, { settings: s, messages: msgs.filter((m) => !m.live).map(({ image, ...message }) => message) }) }, [s, msgs, storeKey])
   useEffect(() => {
     const el = listRef.current
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reduceMotion() ? 'auto' : 'smooth' })
@@ -294,9 +296,14 @@ export default function Playground() {
 
   const current = items.find((m) => m.id === s.model)
   const set = (k) => (e) => setS((v) => ({ ...v, [k]: e?.target ? (e.target.type === 'checkbox' ? e.target.checked : e.target.value) : e }))
-  const history = (list) => [
+  const history = (list, includeImage = true) => [
     ...(s.system.trim() ? [{ role: 'system', content: s.system.trim() }] : []),
-    ...list.filter((m) => !m.error && m.content).map((m) => ({ role: m.role, content: m.content })),
+    ...list.filter((m) => !m.error && m.content).map((m) => ({
+      role: m.role,
+      content: includeImage && current?.capabilities?.vision && m.image
+        ? [{ type: 'text', text: m.content }, { type: 'image_url', image_url: { url: m.image } }]
+        : m.content,
+    })),
   ]
 
   function patchLast(fn) {
@@ -319,6 +326,23 @@ export default function Playground() {
     e.target.value = ''
     if (!f) return
     const reader = new FileReader()
+    reader.onerror = () => setAttachError(tr('Faylni o‘qib bo‘lmadi.'))
+    if (f.type.startsWith('image/')) {
+      if (!current?.capabilities?.vision || !IMAGE_TYPES.includes(f.type)) {
+        setAttachError(translate('playground.imageUnsupported'))
+        return
+      }
+      if (f.size > IMAGE_MAX_BYTES) {
+        setAttachError(translate('playground.imageTooLarge'))
+        return
+      }
+      reader.onload = () => {
+        setAttachment({ name: f.name, image: String(reader.result) })
+        setAttachError('')
+      }
+      reader.readAsDataURL(f)
+      return
+    }
     reader.onload = () => {
       const text = String(reader.result || '')
       if (text.includes('\u0000')) { setAttachError(tr('Faqat matnli fayl biriktiriladi.')); return }
@@ -326,20 +350,26 @@ export default function Playground() {
       setAttachment({ name: f.name, text })
       setAttachError('')
     }
-    reader.onerror = () => setAttachError(tr('Faylni o‘qib bo‘lmadi.'))
     reader.readAsText(f)
   }
 
   async function send(e) {
     e?.preventDefault()
-    const text = draft.trim()
+    const image = attachment?.image
+    const text = draft.trim() || (image ? translate('playground.imagePrompt') : '')
     if (!text || busy || !s.model) return
-    const content = attachment ? `${text}\n\n\`\`\`${attachment.name}\n${attachment.text}\n\`\`\`` : text
+    if (image && !current?.capabilities?.vision) {
+      setAttachError(translate('playground.imageUnsupported'))
+      return
+    }
+    const content = attachment?.text != null ? `${text}\n\n\`\`\`${attachment.name}\n${attachment.text}\n\`\`\`` : text
     const userMsg = { role: 'user', content, id: crypto.randomUUID?.() || String(Date.now()),
-      ...(attachment ? { text, attachment: { name: attachment.name } } : {}) }
+      ...(attachment ? { text, attachment: { name: attachment.name } } : {}),
+      ...(image ? { image } : {}) }
     setDraft('')
     setAttachment(null)
-    await run([...msgs, userMsg])
+    const previous = image ? msgs.map(({ image: _oldImage, ...message }) => message) : msgs
+    await run([...previous, userMsg])
   }
 
   /** Asks again for the last user message, dropping the answer after it. */
@@ -586,10 +616,11 @@ export default function Playground() {
                   placeholder={tr('Xabar yozing…')} aria-label={tr('Xabar')} />
                 <div className="pg-composer__foot">
                   <button type="button" className="pg-tool" onClick={() => fileRef.current?.click()} disabled={busy}
-                    title={tr('Matnli fayl biriktirish')} aria-label={tr('Matnli fayl biriktirish')}>
+                    title={current?.capabilities?.vision ? translate('playground.attachImageOrText') : tr('Matnli fayl biriktirish')}
+                    aria-label={current?.capabilities?.vision ? translate('playground.attachImageOrText') : tr('Matnli fayl biriktirish')}>
                     <IconPaperclip />
                   </button>
-                  <input ref={fileRef} type="file" accept={ATTACH_ACCEPT} hidden onChange={pickFile} />
+                  <input ref={fileRef} type="file" accept={current?.capabilities?.vision ? [ATTACH_ACCEPT, ...IMAGE_TYPES].join(",") : ATTACH_ACCEPT} hidden onChange={pickFile} />
                   <label className="pg-chip-select" title={tr('Model')}>
                     <IconLayers />
                     <select value={s.model} onChange={set('model')} disabled={busy} aria-label={tr('Model')}>
@@ -603,7 +634,7 @@ export default function Playground() {
                   <small className="dim pg-hide-sm">{tr('Enter — yuborish, Shift+Enter — yangi qator')}</small>
                   {busy
                     ? <button type="button" className="btn btn--small pg-send" onClick={stop}>{tr('To‘xtatish')}</button>
-                    : <button type="submit" className="btn btn--primary btn--small pg-send" disabled={!draft.trim() || !s.model}><IconSend /> {tr('Yuborish')}</button>}
+                    : <button type="submit" className="btn btn--primary btn--small pg-send" disabled={(!draft.trim() && !attachment?.image) || !s.model}><IconSend /> {tr('Yuborish')}</button>}
                 </div>
               </div>
             </form>
@@ -613,7 +644,7 @@ export default function Playground() {
       {showCode && (
         <Modal title={tr('Shu so‘rov kod sifatida')} onClose={() => setShowCode(false)} wide>
           <p className="dim">{tr('Kalitingizni AI_GATEWAY_KEY muhit o‘zgaruvchisiga yozing. Playground kaliti kodda ishlamaydi.')}</p>
-          <CodeTabs tabs={codeTabs(apiOrigin(site), s, history([...msgs, ...(draft.trim() ? [{ role: 'user', content: draft.trim() }] : [])]).slice(-6))} />
+          <CodeTabs tabs={codeTabs(apiOrigin(site), s, history([...msgs, ...(draft.trim() ? [{ role: 'user', content: draft.trim() }] : [])], false).slice(-6))} />
         </Modal>
       )}
     </div>

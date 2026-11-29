@@ -83,6 +83,10 @@ export default {
   'footer.usage': 'Usage',
   'footer.privacy': 'Privacy',
   'footer.terms': 'Terms',
+  'playground.attachImageOrText': 'Attach an image or text file',
+  'playground.imageUnsupported': 'The model or file format does not support image input.',
+  'playground.imageTooLarge': 'Use an image no larger than 1 MB.',
+  'playground.imagePrompt': 'Describe the image.',
   'privacy.outageProcessing': 'If the model is temporarily unavailable, a partner service may process your request.',
   'footer.privacyNote': 'Prompt text is never stored. Only token counts and cost are recorded.',
 

@@ -307,6 +307,16 @@ def count_attachments(body: dict) -> int:
     return n
 
 
+def has_images(body: dict) -> bool:
+    for message in body.get("messages") or []:
+        parts = message.get("content") if isinstance(message, dict) else None
+        if isinstance(parts, list) and any(
+            isinstance(part, dict) and part.get("type") in ("image_url", "input_image") for part in parts
+        ):
+            return True
+    return False
+
+
 # Measured ratio (qwen3 tokenizer, an agent CLI request): 46 974 characters = 11 359 tokens,
 # i.e. ~4.1 chars/token. 4.0 is used — close to the limit, but a request that fits is not rejected.
 CONTEXT_CHARS_PER_TOKEN = 4.0
@@ -440,6 +450,9 @@ async def proxy(request: Request, endpoint: str):
                 model = {**model, "fallback_to": omni}
         candidate = await run_in_threadpool(state.db.one, "SELECT * FROM models WHERE id=? AND enabled=1", (model.get("fallback_to"),))
         candidate = dict(candidate) if candidate else None
+        needs_vision = endpoint == "chat/completions" and has_images(body)
+        if needs_vision and (not candidate or not catalog.supports_vision(candidate)):
+            raise
         if candidate and not await run_in_threadpool(capacity.last_resort_allowed, state.db, candidate, ticket.model_id):
             raise
         # covers_private: the privacy check (routing.compatible) is the very rule the owner lifted here
@@ -468,7 +481,8 @@ async def proxy(request: Request, endpoint: str):
             # A second and last hop (owner's call 2026-11-29): when the stand-in fails the same way
             # (busy, 429 from its provider, 5xx), its own fallback_to answers. That is how a
             # `*-zaxira` row hands over to the hidden last-resort row; nothing chains further.
-            last = await run_in_threadpool(_last_resort, state.db, model2, exc2, endpoint, ticket.model_id)
+            last = await run_in_threadpool(_last_resort, state.db, model2, exc2, endpoint, ticket.model_id,
+                                           needs_vision=needs_vision)
             if not last:
                 raise
             log.info("fallback: %s -> %s after %s (%s, last resort)", stand_in, last, exc2.code, request_id)
@@ -520,13 +534,16 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
     return stand_in if stand_in and stand_in != model.get("id") else None
 
 
-def _last_resort(db: Database, stand_in: dict, exc: ApiError, endpoint: str, asked_for: str) -> str | None:
+def _last_resort(db: Database, stand_in: dict, exc: ApiError, endpoint: str, asked_for: str,
+                 *, needs_vision: bool = False) -> str | None:
     """The stand-in's own fallback, for the second hop; None when there is none or the error is final."""
     target = stand_in.get("fallback_to")
     if not target or target in (stand_in.get("id"), asked_for):
         return None
     row = db.one("SELECT * FROM models WHERE id=? AND enabled=1", (target,))
-    if not row or not capacity.last_resort_allowed(db, dict(row), asked_for):
+    if not row or (needs_vision and not catalog.supports_vision(row)):
+        return None
+    if not capacity.last_resort_allowed(db, dict(row), asked_for):
         return None
     return _stand_in_for(stand_in, exc, dict(row), endpoint)
 
@@ -1021,7 +1038,7 @@ async def _retry_if_starved(state, ticket: Ticket, client, url: str, headers: di
 
 def _scrub(obj: dict, public_model: str) -> dict:
     """Keeps the real model name and service traces away from the client."""
-    if "model" in obj:
+    if "model" in obj or "choices" in obj:
         obj["model"] = public_model
     public_fields = {"id", "object", "created", "model", "choices", "usage", "data",
                      "images", "cached", "gateway", "background", "output_format", "quality", "size"}

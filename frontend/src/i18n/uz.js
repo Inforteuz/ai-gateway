@@ -83,6 +83,10 @@ export default {
   'footer.usage': "Iste'mol",
   'footer.privacy': 'Maxfiylik',
   'footer.terms': 'Shartlar',
+  'playground.attachImageOrText': 'Rasm yoki matnli fayl biriktirish',
+  'playground.imageUnsupported': 'Bu model uchun rasm yuborib bo‘lmaydi yoki rasm formati mos emas.',
+  'playground.imageTooLarge': 'Rasm hajmi 1 MB dan oshmasin.',
+  'playground.imagePrompt': 'Rasmni tasvirlab ber.',
   'privacy.outageProcessing': 'Model vaqtincha ishlamasa, so‘rov hamkor xizmat orqali qayta ishlanishi mumkin.',
   'footer.privacyNote': "So'rov matnlari saqlanmaydi. Faqat token soni va narx yoziladi.",
 

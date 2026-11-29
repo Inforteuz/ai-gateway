@@ -29,7 +29,9 @@ def provision_fable_aliases(db, *, reprice: bool = False) -> None:
                            ref_price_in_usd=0,
                            ref_price_out_usd=0
                          WHERE ?=1 AND models.provider=excluded.provider
-                                 AND models.upstream_name=excluded.upstream_name""",
+                                 AND (models.upstream_name=excluded.upstream_name
+                                      OR right(models.upstream_name, length(excluded.upstream_name)+1)
+                                         = '/' || excluded.upstream_name)""",
                       (model_id, upstream, name, "AI Collections platformasining model taxallusi.",
                        "Псевдоним модели на платформе AI Collections.", "AI Collections platform model alias.",
                        price_in * billing.MICRO, price_out * billing.MICRO, now(), int(reprice)))
@@ -91,6 +93,18 @@ def _cluster_caps(upstream: str) -> dict:
     }
 
 
+def supports_vision(model) -> bool:
+    """Capability of the configured upstream, independent of the public display name."""
+    provider = model["provider"]
+    upstream = model["upstream_name"].lower()
+    if provider == "cluster":
+        return bool(_cluster_caps(upstream).get("vision"))
+    name = upstream.rsplit("/", 1)[-1]
+    if provider == "pool":
+        return name.startswith("gemini-")
+    return provider == "omni" and name.startswith(("claude-", "gpt-", "grok-", "gemini-"))
+
+
 # WHEN answer verification (refine) runs — matches `app/refine.py::request_eligible`
 # and `eligible`. The catalog does not promise that "every answer is verified":
 # verification is conditional, and whether it actually ran is shown in each
@@ -149,9 +163,7 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         # in the catalog/docs. No vision, file input or image generation.
         extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": True}
     elif r["provider"] in ("pool", "omni"):
-        # Gemini through Google's OpenAI-compatible endpoint: native tool calls,
-        # verified 2026-11-12. Attachments are not passed through the pool yet.
-        extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": True}
+        extra = {"vision": supports_vision(r), "file_input": False, "image_generation": False, "tool_calling": True}
     else:
         extra = {}
     out = {

@@ -169,6 +169,18 @@ def test_failed_local_model_answers_from_omniroute(env):
     assert calls["omni"] == 1 and calls["cluster"] == 0                  # OmniRoute replaces the own fallback
 
 
+def test_vision_does_not_fall_back_to_a_text_only_route(env):
+    calls, key = _env(env, cluster_status=503)
+    response = env.client.post("/v1/chat/completions", headers=bearer(key), json={
+        "model": "slow-agent", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "What color is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+        ]}],
+    })
+    assert response.status_code == 503
+    assert calls["cluster"] == 1 and calls["omni"] == 0
+
+
 def test_local_cover_is_disclosed_before_sending_a_request(env):
     _calls, key = _env(env)
     add_model(env, "sable-1.0", provider="local")

@@ -56,8 +56,8 @@ def test_alias_routes_at_its_fixed_catalog_price(aliases, model_id, upstream, na
 def test_fable_repricing_preserves_existing_routing_and_activation(aliases):
     db = aliases.db
     with db.tx() as c:
-        c.execute("UPDATE models SET enabled=1, price_in_per_1m=?, ref_price_in_usd=? WHERE id='fable-5.1'",
-                  (120_000 * SOM, 10 * SOM))
+        c.execute("UPDATE models SET enabled=1, upstream_name=?, price_in_per_1m=?, ref_price_in_usd=? WHERE id='fable-5.1'",
+                  ("fixture/qwen3.8-max", 120_000 * SOM, 10 * SOM))
         c.execute("UPDATE models SET upstream_name='operator-configured' WHERE id='fable-5.2'")
         c.execute("UPDATE models SET price_in_per_1m=? WHERE id='fable-5.2'", (180_000 * SOM,))
     catalog.provision_fable_aliases(db)
@@ -65,7 +65,7 @@ def test_fable_repricing_preserves_existing_routing_and_activation(aliases):
     catalog.provision_fable_aliases(db, reprice=True)
 
     row = db.one("SELECT * FROM models WHERE id='fable-5.1'")
-    assert row["enabled"] and row["upstream_name"] == "qwen3.8-max"
+    assert row["enabled"] and row["upstream_name"] == "fixture/qwen3.8-max"
     assert (row["price_in_per_1m"], row["price_out_per_1m"]) == (80_118 * SOM, 400_590 * SOM)
     assert row["ref_price_in_usd"] == row["ref_price_out_usd"] == 0
     assert db.scalar("SELECT price_in_per_1m FROM models WHERE id='fable-5.2'") == 180_000 * SOM

@@ -83,6 +83,10 @@ export default {
   'footer.usage': 'Расходы',
   'footer.privacy': 'Конфиденциальность',
   'footer.terms': 'Условия',
+  'playground.attachImageOrText': 'Прикрепить изображение или текстовый файл',
+  'playground.imageUnsupported': 'Модель не принимает изображения или формат файла не поддерживается.',
+  'playground.imageTooLarge': 'Размер изображения не должен превышать 1 МБ.',
+  'playground.imagePrompt': 'Опиши изображение.',
   'privacy.outageProcessing': 'Если модель временно недоступна, запрос может обработать партнёрский сервис.',
   'footer.privacyNote': 'Тексты запросов не хранятся — записываются только количество токенов и стоимость.',
 

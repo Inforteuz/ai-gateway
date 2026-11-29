@@ -1,5 +1,6 @@
 """API playground in the panel: session-authenticated, paid from the user's own balance."""
 import httpx
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
@@ -57,6 +58,37 @@ def test_playground_answers_and_charges_the_users_balance(env):
     assert wallet(env, uid) == (before[0] - row["cost"], 0)
     rec = env.client.get(f"/portal/playground/receipt/{rid}").json()
     assert rec["ready"] and rec["cost"] == row["cost"] and rec["prompt_tokens"] == 1000 and rec["balance"] == wallet(env, uid)[0]
+
+
+@pytest.mark.parametrize("model, provider, upstream", [
+    ("claude-sonnet-4-6", "omni", "claude/claude-sonnet-4-6"),
+    ("gpt-6-2-sol", "omni", "chatgpt/gpt-6.2-sol"),
+    ("grok-4-7", "omni", "grok-4.7"),
+    ("gemini-3-5-flash", "pool", "gemini-3.5-flash"),
+])
+def test_vision_catalog_and_playground_send_the_inline_image(env, model, provider, upstream):
+    seen = _upstream(env)
+    uid = _login(env)
+    raw_key, _ = add_key(env, uid)
+    env.db.set_setting("omni_base_url", "https://router.example/v1")
+    env.db.set_setting("omni_api_key", "fixture")
+    add_model(env, model, provider=provider, upstream=upstream)
+    portal = env.client.get("/portal/models").json()["items"]
+    public = env.client.get("/v1/models", headers=bearer(raw_key)).json()["data"]
+    assert all(next(item for item in rows if item["id"] == model)["capabilities"]["vision"]
+               for rows in (portal, public))
+
+    content = [{"type": "text", "text": "Describe the image."},
+               {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]
+    messages = [{"role": "user", "content": content}]
+    response = _ask(env, model=model, messages=messages)
+    assert response.status_code == 200 and response.json()["model"] == model
+    assert seen[-1]["model"] == upstream and seen[-1]["messages"][-1]["content"] == content
+    assert env.client.get("/portal/playground/receipt/" + response.headers["x-request-id"]).json()["cost"] > 0
+
+    assert _ask(env, messages=messages).json()["error"]["code"] == "unsupported_feature"
+    assert _ask(env, model=model, messages=messages * 2).json()["error"]["code"] == "invalid_image"
+    assert len(seen) == 1
 
 
 def test_stream_and_one_key_per_user(env):
