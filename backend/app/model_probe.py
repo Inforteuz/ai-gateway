@@ -47,6 +47,18 @@ def record(db: Database, model_id: str, ok: bool, latency_ms: int | None, error:
         c.execute("DELETE FROM model_probes WHERE ts < ?", (now - KEEP_SECONDS,))
 
 
+def _start_round(db: Database) -> bool:
+    """Allow one scheduled round per interval across workers and restarts."""
+    with db.tx() as c:
+        now = int(time.time())
+        last = db.scalar("SELECT value FROM settings WHERE key='last_model_probe_at'", default="0")
+        if last.isdecimal() and now - int(last) < INTERVAL:
+            return False
+        c.execute("""INSERT INTO settings(key, value) VALUES ('last_model_probe_at', ?)
+                     ON CONFLICT (key) DO UPDATE SET value=excluded.value""", (str(now),))
+        return True
+
+
 async def probe_once(app) -> int:
     """One round over every target. Returns how many models were checked."""
     db = app.state.db
@@ -56,6 +68,8 @@ async def probe_once(app) -> int:
     base = settings["omni_base_url"].rstrip("/")
     headers = {"Authorization": f"Bearer {settings['omni_api_key']}", "User-Agent": refine.USER_AGENT}
     rows = await run_in_threadpool(targets, db)
+    if not rows or not await run_in_threadpool(_start_round, db):
+        return 0
     for i, row in enumerate(rows):
         if i:
             await asyncio.sleep(GAP)

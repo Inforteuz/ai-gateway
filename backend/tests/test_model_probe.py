@@ -66,3 +66,11 @@ def test_a_failed_check_is_recorded_but_shows_no_speed(env, monkeypatch):
 def test_nothing_runs_without_the_second_source(env, monkeypatch):
     add_model(env, "claude-opus-4-6", upstream="claude-opus-4-6", provider="omni")
     assert _run(env, monkeypatch) == 0
+
+
+def test_duplicate_workers_do_not_probe_again_within_the_hour(env, monkeypatch):
+    seen = _source(env)
+    add_model(env, "release-probe", provider="omni")
+    assert _run(env, monkeypatch) == 1
+    assert _run(env, monkeypatch) == 0
+    assert len(seen) == 1

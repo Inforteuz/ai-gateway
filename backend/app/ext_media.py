@@ -38,6 +38,7 @@ VIDEO_TIMEOUT = 600.0       # a 5 s clip renders in one to three minutes
 POLL_EVERY = 5.0
 MAX_IMAGES = 4
 MAX_FILE_BYTES = 64 * 1024 * 1024
+MAX_IMAGE_TOTAL_BYTES = 64 * 1024 * 1024
 # OpenAI-style sizes (the playground's formats), mapped to the native form; checked live
 # on 2026-11-29 with square, 3:2, 3:4 and 16:9 pictures.
 IMAGE_SIZES = {v: v.replace("x", "*") for v in (
@@ -102,16 +103,19 @@ def _upstream_failure(status: int, label: str) -> ApiError:
                     en="The model did not return an answer.")
 
 
-async def _download(url: str) -> bytes:
+async def _download(url: str, *, limit: int = MAX_FILE_BYTES) -> bytes:
+    if limit <= 0:
+        raise ApiError(502, "upstream_failed", "Model fayli juda katta.", "server_error",
+                       en="The model's file is too large.")
     try:
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname or parts.username is not None:
             raise ValueError
-        data, _ = await run_in_threadpool(_fetch_public, url, MAX_FILE_BYTES, 60.0)
+        data, _ = await run_in_threadpool(_fetch_public, url, limit, 60.0)
     except (AttachmentError, ValueError):
         raise ApiError(502, "upstream_failed", "Model fayli yuklab olinmadi.", "server_error",
                        en="The model's file could not be fetched.") from None
-    if len(data) > MAX_FILE_BYTES:
+    if len(data) > limit:
         raise ApiError(502, "upstream_failed", "Model fayli juda katta.", "server_error",
                        en="The model's file is too large.")
     return data
@@ -141,8 +145,11 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
     except (ValueError, KeyError, TypeError):
         urls = []
     pictures = []
+    remaining = MAX_IMAGE_TOTAL_BYTES
     for url in urls[:n]:
-        pictures.append({"b64_json": base64.b64encode(await _download(url)).decode()})
+        image = await _download(url, limit=min(remaining, MAX_FILE_BYTES))
+        remaining -= len(image)
+        pictures.append({"b64_json": base64.b64encode(image).decode()})
     # An empty list is billed as nothing: gateway._respond_json fails it as "no_image".
     return {"created": int(time.time()), "data": pictures}
 

@@ -115,6 +115,16 @@ def test_a_picture_comes_back_as_bytes_and_is_billed_per_picture(env, source):
     assert wallet(env, uid)[1] == 0                                          # nothing left on hold
 
 
+def test_picture_batch_above_download_budget_is_free(env, source, monkeypatch):
+    monkeypatch.setattr(ext_media, "MAX_IMAGE_TOTAL_BYTES", len(PNG) + 1)
+    uid = add_user(env, balance_som=5_000)
+    key, _ = add_key(env, uid)
+    response = env.client.post("/v1/images/generations", headers=bearer(key),
+                               json={"model": "image-x", "prompt": "a leaf", "n": 2})
+    assert response.status_code == 502 and response.json()["error"]["code"] == "upstream_failed"
+    assert wallet(env, uid) == (5_000 * SOM, 0)
+
+
 def test_a_picture_model_takes_only_picture_requests(env, source):
     key, _ = add_key(env, add_user(env, balance_som=5_000))
     r = env.client.post("/v1/chat/completions", headers=bearer(key),
