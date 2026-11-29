@@ -169,6 +169,19 @@ def test_settle_after_sweep_does_not_release_twice(env):
     assert wallet(env, uid) == (100 * SOM, 3 * SOM)                         # req_other's hold is intact
 
 
+def test_late_settlement_cannot_spend_other_requests_key_limit(env):
+    uid = add_user(env, balance_som=100)
+    _, key_id = add_key(env, uid, monthly=5 * SOM)
+    reserve(env, uid, key_id, 5 * SOM, request_id="req_late", owner="gone", monthly_limit=5 * SOM)
+    billing.sweep_reservations(env.db, env.app.state.instance_id)
+    reserve(env, uid, key_id, 4 * SOM, request_id="req_pending", monthly_limit=5 * SOM)
+    settled = billing.settle(env.db, request_id="req_late", user_id=uid, key_id=key_id, model="model-1.0",
+                             endpoint="chat/completions", reserved=5 * SOM, free=False, price_in=0,
+                             price_out=4_000_000 * SOM, prompt_tokens=1, completion_tokens=1,
+                             status_code=200, stream=False)
+    assert settled.cost == SOM and wallet(env, uid) == (99 * SOM, 4 * SOM)
+
+
 def test_graceful_shutdown_releases_own_reservations(env):
     uid = add_user(env, balance_som=100)
     _, key_id = add_key(env, uid)

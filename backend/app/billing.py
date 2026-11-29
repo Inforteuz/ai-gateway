@@ -210,6 +210,14 @@ def reserve(db: Database, *, request_id: str, user_id: int, key_id: int, model: 
     return money
 
 
+def _key_headroom(c, key_id: int, monthly_limit: int, ts: int) -> int:
+    spent = c.execute("SELECT COALESCE(SUM(cost),0) FROM usage_logs WHERE key_id=? AND created_at>=?",
+                      (key_id, month_start_ts(ts))).fetchone()[0]
+    pending = c.execute("SELECT COALESCE(SUM(amount),0) FROM reservations WHERE key_id=?", (key_id,)).fetchone()[0]
+    pending += c.execute("SELECT COALESCE(SUM(hold),0) FROM video_jobs WHERE key_id=?", (key_id,)).fetchone()[0]
+    return max(0, monthly_limit - spent - pending)
+
+
 def hold_tx(c, *, user_id: int, key_id: int | None, money: int, monthly_limit: int | None, ts: int) -> None:
     """Checks the wallet and the key's monthly limit, then adds `money` to `held`. Runs inside `db.tx()`.
 
@@ -226,14 +234,8 @@ def hold_tx(c, *, user_id: int, key_id: int | None, money: int, monthly_limit: i
             "insufficient_balance",
             "Hisobingizda mablag' yetarli emas. Hisobni to'ldiring yoki so'rovdagi max_tokens ni kamaytiring.",
         )
-    if monthly_limit is not None:
-        spent = c.execute("SELECT COALESCE(SUM(cost),0) FROM usage_logs WHERE key_id=? AND created_at>=?",
-                          (key_id, month_start_ts(ts))).fetchone()[0]
-        pending = c.execute("SELECT COALESCE(SUM(amount),0) FROM reservations WHERE key_id=?",
-                            (key_id,)).fetchone()[0]
-        pending += c.execute("SELECT COALESCE(SUM(hold),0) FROM video_jobs WHERE key_id=?", (key_id,)).fetchone()[0]
-        if spent + pending + money > monthly_limit:
-            raise BillingError("key_limit_reached", "Bu kalitning oylik limiti tugagan.", 429)
+    if key_id is not None and monthly_limit is not None and money > _key_headroom(c, key_id, monthly_limit, ts):
+        raise BillingError("key_limit_reached", "Bu kalitning oylik limiti tugagan.", 429)
     c.execute("UPDATE wallets SET held = held + ?, updated_at=? WHERE user_id=?", (money, ts, user_id))
 
 
@@ -300,10 +302,14 @@ def settle(
     ts = now()
     with db.tx() as c:
         ensure_wallet(c, user_id)
-        _drop_reservation(c, request_id, user_id, ts)
+        released = _drop_reservation(c, request_id, user_id, ts)
         w = c.execute("SELECT balance, held FROM wallets WHERE user_id=?", (user_id,)).fetchone()
         # The wallet may have changed after a swept hold. Preserve money held for other requests.
         cost = min(measured_cost, max(0, reserved), max(0, w["balance"] - w["held"]))
+        if cost and not released and endpoint != "videos" and key_id is not None:
+            key = c.execute("SELECT monthly_limit FROM api_keys WHERE id=?", (key_id,)).fetchone()
+            if key and key["monthly_limit"] is not None:
+                cost = min(cost, _key_headroom(c, key_id, key["monthly_limit"], ts))
         if cost < measured_cost:
             attribution = {**(attribution or {}), "charge_capped": True}
         cur = c.execute(
