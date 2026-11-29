@@ -323,6 +323,8 @@ def context_tokens(body: dict) -> int:
 def estimate_prompt_tokens(body: dict) -> int:
     src = body.get("messages") if "messages" in body else body.get("prompt", "")
     text = json.dumps(_strip_payloads(src), ensure_ascii=False)
+    if body.get("tools"):
+        text += json.dumps(body["tools"], ensure_ascii=False)
     tokens = math.ceil(len(text) / HOLD_CHARS_PER_TOKEN) + 16
     return tokens + count_attachments(body) * ATTACHMENT_TOKEN_COST
 
@@ -330,7 +332,9 @@ def estimate_prompt_tokens(body: dict) -> int:
 def usage_of(obj: dict | None) -> tuple[int, int] | None:
     u = (obj or {}).get("usage")
     if isinstance(u, dict) and ("prompt_tokens" in u or "completion_tokens" in u):
-        return int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
+        values = (u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
+        if all(type(value) is int and 0 <= value < 2**63 for value in values):
+            return values
     return None
 
 
@@ -656,6 +660,11 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # If an empty list reached the model it would generate "something" and return 200
     if endpoint == "chat/completions" and not body["messages"]:
         raise ApiError(400, "invalid_messages", "'messages' bo'sh bo'lmasligi kerak.")
+    if endpoint in ("chat/completions", "completions"):
+        for name in ("n", "best_of"):
+            count = body.get(name)
+            if count is not None and (type(count) is not int or count != 1):
+                raise ApiError(400, "invalid_n", "Har so'rovda bitta javob beriladi.")
     if endpoint == "completions" and "prompt" not in body:
         raise ApiError(400, "invalid_prompt", "'prompt' berilmagan.")
     if endpoint in ("images/generations", "images/edits") and not str(body.get("prompt") or "").strip():
@@ -823,7 +832,12 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if force_model:
             # An outage fallback uses the requested model's catalog price on every hop.
             price_in, price_out = price_source["price_in_per_1m"], price_source["price_out_per_1m"]
-    hold = billing.cost_for(est_prompt, price_in) + billing.cost_for(max_out, price_out)
+    hold_out = max_out
+    if endpoint in routing.IMAGE_ENDPOINTS:
+        n = body.get("n")
+        count = min(ext_media.MAX_IMAGES, n) if type(n) is int and n > 0 else 1
+        hold_out = max(hold_out, IMAGE_USAGE_TOKENS * count)
+    hold = billing.cost_for(est_prompt, price_in) + billing.cost_for(hold_out, price_out)
 
     # Concurrent requests per key. The local counter is checked and taken with no await in between
     # (atomic within this process); reserve() repeats the check in the database across processes.
@@ -841,7 +855,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     try:
         reserved = await run_in_threadpool(
             billing.reserve, db, request_id=request_id, user_id=key["user_id"], key_id=key["id"], model=billing_model["id"],
-            amount=hold, tokens=est_prompt + max_out, free=bool(key["free"]), monthly_limit=key["monthly_limit"],
+            amount=hold, tokens=est_prompt + hold_out, free=bool(key["free"]), monthly_limit=key["monthly_limit"],
             owner=state.instance_id, ttl=reservation_ttl(cfg), max_concurrent=cfg.per_key_concurrent,
             quota_limit=quota_limit, quota_models=billing.free_limit_models(settings))
         admitted = True
@@ -1160,11 +1174,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
     resp = await _send(state, ticket, client, f"{base}/chat/completions", headers, payload, False, model)
     resp = await _retry_if_starved(state, ticket, client, f"{base}/chat/completions", headers, payload, model, resp)
     ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
-    try:
-        data = resp.json()
-    except Exception:
-        await ticket.finish(status_code=502, error="bad_upstream_json")
-        raise ApiError(502, "upstream_error", "Model serveri noto'g'ri javob qaytardi.", "server_error")
+    data = await _read_completion(resp, ticket)
     await run_in_threadpool(admission.release, state.db, ticket.request_id, "primary")
     ticket.release_sem()   # the GPU is free now: verification runs externally
 
@@ -1317,13 +1327,47 @@ def _replay_stream(data: dict, wants_usage: bool, usage: tuple[int, int]):
 IMAGE_USAGE_TOKENS = 1000   # one picture, as the cluster bills it (frontend: ImageStudio IMAGE_TOKENS)
 
 
-async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str) -> JSONResponse:
-    ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+async def _read_completion(resp: httpx.Response, ticket: Ticket) -> dict:
     try:
         data = resp.json()
-    except Exception:
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError:
         await ticket.finish(status_code=502, error="bad_upstream_json")
         raise ApiError(502, "upstream_error", "Model serveri noto'g'ri javob qaytardi.", "server_error")
+    if ticket.endpoint in routing.IMAGE_ENDPOINTS:
+        items = data.get("data")
+        success = isinstance(items, list) and any(
+            isinstance(item, dict) and (item.get("b64_json") or item.get("url")) for item in items
+        )
+        code = "generation_failed"
+        error = "no_image"
+    else:
+        choices = data.get("choices")
+        success = False
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                msg = choice.get("message")
+                parts = [choice.get("text")]
+                if isinstance(msg, dict):
+                    parts.extend(msg.get(k) for k in
+                                 ("content", "tool_calls", "function_call", "refusal", "reasoning", "reasoning_content"))
+                if any(part.strip() if isinstance(part, str) else part for part in parts):
+                    success = True
+                    break
+        code = error = "upstream_failed"
+    if data.get("error") or not success:
+        await ticket.finish(status_code=502, error=error)
+        raise ApiError(502, code, "Model javob qaytarmadi.", "server_error",
+                       en="The model did not return an answer." if code == "upstream_failed" else "No image was generated.")
+    return data
+
+
+async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str) -> JSONResponse:
+    ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+    data = await _read_completion(resp, ticket)
     attribution.observe(ticket.attribution, data)
     if ticket.attribution.get("provider") == "local":
         messages = [ch.get("message") or {} for ch in data.get("choices") or []]
@@ -1394,6 +1438,9 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                     if error in (None, "fallback_model") and (not seen_choices or not seen_choices.issubset(finished_choices)):
                         error = "stream_incomplete"
                         yield b'data: {"error":{"message":"The model stream ended before its answer completed.","type":"server_error","code":"stream_incomplete"}}\n\n'
+                    elif error in (None, "fallback_model") and chars == 0:
+                        error = "stream_incomplete"
+                        yield b'data: {"error":{"message":"The model returned no reply.","type":"server_error","code":"stream_incomplete"}}\n\n'
                     yield b"data: [DONE]\n\n"
                     break
                 if payload and payload != "[DONE]":
@@ -1427,7 +1474,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                                 # into a 200 billed at the full prompt price (2026-10-25:
                                 # two upstream_failed requests charged ~515 so'm each).
                                 reasoning = ""
-                            chars += len(d.get("content") or "") + len(reasoning)
+                            chars += len(d.get("content") or "") + len(d.get("refusal") or "") + len(reasoning)
                             for kind, text in (("content", d.get("content")), ("reasoning", d.get("reasoning") or d.get("reasoning_content"))):
                                 if text:
                                     tails[kind] = (tails[kind] + text)[-loops.TAIL:]
@@ -1496,7 +1543,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                 await resp.aclose()
             except Exception:
                 pass
-        if usage is not None and not looped:
+        if chars > 0 and usage is not None and not looped:
             await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1],
                                 estimated=ticket.attribution.get("provider") == "cluster", error=error)
         elif chars > 0:
@@ -1504,8 +1551,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                                 completion_tokens=max(1, math.ceil(chars / CHARS_PER_TOKEN_EST)),
                                 estimated=True, error=error)
         else:
-            await ticket.finish(status_code=502 if error and error.startswith("stream_") else 499,
-                                error=error or "empty_stream")
+            cancelled = error in ("cancelled", "client_disconnected")
+            await ticket.finish(status_code=499 if cancelled else 502, error=error or "empty_stream")
 
 
 # --- routes ----------------------------------------------------------------------------------------------------

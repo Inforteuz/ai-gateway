@@ -292,16 +292,20 @@ def settle(
     refine_ms: int | None = None,
     attribution: dict | None = None,
 ) -> Settled:
-    """Finalises a request: logs it, charges the wallet, releases its reservation. `reserved` is kept for
-    callers' bookkeeping; the amount released is the one stored in the reservation row (so a request whose
-    reservation was swept is not subtracted from `held` twice). A second settle of the same request_id fails
-    on the usage_logs unique constraint and rolls back entirely."""
+    """Settle actual usage up to the admitted hold, releasing the stored reservation once."""
     # Only successful (2xx) responses are charged. Even with `error` set (e.g. the client dropped the stream),
     # tokens the model has already produced are paid for.
     ok = 200 <= status_code < 300
-    cost = 0 if (free or not ok) else cost_for(prompt_tokens, price_in) + cost_for(completion_tokens, price_out)
+    measured_cost = 0 if (free or not ok) else cost_for(prompt_tokens, price_in) + cost_for(completion_tokens, price_out)
     ts = now()
     with db.tx() as c:
+        ensure_wallet(c, user_id)
+        _drop_reservation(c, request_id, user_id, ts)
+        w = c.execute("SELECT balance, held FROM wallets WHERE user_id=?", (user_id,)).fetchone()
+        # The wallet may have changed after a swept hold. Preserve money held for other requests.
+        cost = min(measured_cost, max(0, reserved), max(0, w["balance"] - w["held"]))
+        if cost < measured_cost:
+            attribution = {**(attribution or {}), "charge_capped": True}
         cur = c.execute(
             """INSERT INTO usage_logs(request_id, user_id, key_id, model, endpoint, prompt_tokens, completion_tokens,
                    cost, status_code, stream, estimated, latency_ms, ttfb_ms, error, category, ip, reasoning, refined, refine_ms, created_at)
@@ -313,12 +317,6 @@ def settle(
         if attribution:
             c.execute("UPDATE usage_logs SET attribution=? WHERE id=?",
                       (json.dumps(attribution, ensure_ascii=False), usage_id))
-        ensure_wallet(c, user_id)
-        _drop_reservation(c, request_id, user_id, ts)
-        w = c.execute("SELECT balance FROM wallets WHERE user_id=?", (user_id,)).fetchone()
-        # The hold covers the worst case for the estimated prompt; if the provider reports more prompt tokens
-        # than estimated the balance may go slightly negative. Such a debt blocks the next paid request
-        # (balance - held < hold) until the user tops up.
         balance = w["balance"] - cost
         c.execute("UPDATE wallets SET balance=?, updated_at=? WHERE user_id=?", (balance, ts, user_id))
         if cost:

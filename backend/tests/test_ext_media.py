@@ -75,7 +75,7 @@ def test_a_picture_comes_back_as_bytes_and_is_billed_per_picture(env, source):
     uid = add_user(env, balance_som=5_000)
     key, _ = add_key(env, uid)
     r = env.client.post("/v1/images/generations", headers=bearer(key),
-                        json={"model": "image-x", "prompt": "a red apple", "size": "1536x1024", "n": 2})
+                        json={"model": "image-x", "prompt": "a red apple", "size": "1536x1024", "n": 2, "max_tokens": 1})
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert len(data) == 2 and all(base64.b64decode(p["b64_json"]) == PNG for p in data)

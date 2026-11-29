@@ -83,6 +83,28 @@ def test_model_error_is_not_charged_and_hold_released(env):
     assert env.db.scalar("SELECT COUNT(*) FROM ledger WHERE kind='usage'") == 0
 
 
+def test_empty_nonstream_completion_does_not_charge(env):
+    env.app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"choices": [{"message": {"content": " "}}],
+                                                 "usage": {"prompt_tokens": 11, "completion_tokens": 7}})
+    ))
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    response = env.client.post("/v1/chat/completions", headers=bearer(key), json=CHAT)
+    assert response.status_code == 502
+    assert wallet(env, uid) == (1000 * SOM, 0)
+
+
+def test_multiple_completions_cannot_exceed_single_completion_hold(env):
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    for field in ("n", "best_of"):
+        response = env.client.post("/v1/chat/completions", headers=bearer(key), json={**CHAT, field: 2})
+        assert response.status_code == 400
+    assert env.up.get("calls", 0) == 0
+    assert wallet(env, uid) == (1000 * SOM, 0)
+
+
 def test_model_rejecting_request_returns_400_without_charge(env):
     env.up["mode"] = "400"
     uid = add_user(env, balance_som=1000)
@@ -207,8 +229,9 @@ def test_settle_is_atomic_and_finish_is_idempotent(env):
     uid = add_user(env, balance_som=100)
     _, key_id = add_key(env, uid)
     key = {"id": key_id, "user_id": uid, "free": 0}
+    reserve(env, uid, key_id, 5 * SOM, request_id="req_x")
     t = Ticket(state=env.app.state, request_id="req_x", key=key, model_id="model-1.0", endpoint="chat/completions",
-               price_in=10_000 * SOM, price_out=30_000 * SOM, reserved=0, stream=False, ip="1.1.1.1", t0=0.0, est_prompt=5)
+               price_in=10_000 * SOM, price_out=30_000 * SOM, reserved=5 * SOM, stream=False, ip="", t0=0.0, est_prompt=5)
 
     async def run():
         a = await t.finish(status_code=200, prompt_tokens=100, completion_tokens=100)

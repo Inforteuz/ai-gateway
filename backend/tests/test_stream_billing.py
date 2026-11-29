@@ -41,7 +41,8 @@ def _ask(env, key):
 
 
 def test_failed_stream_with_only_the_waiting_note_is_free(env):
-    uid, key = _cluster(env, [ROLE, WAIT, FAIL, DONE])
+    usage = 'data: {"choices":[],"usage":{"prompt_tokens":200,"completion_tokens":0}}\n\n'
+    uid, key = _cluster(env, [ROLE, WAIT, usage, FAIL, DONE])
     before = wallet(env, uid)
     r = _ask(env, key)
     assert '"upstream_failed"' in r.text

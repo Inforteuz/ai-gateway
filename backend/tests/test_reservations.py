@@ -190,9 +190,8 @@ def test_cli_process_does_not_touch_holds(env):
 
 
 # --- AG-10: settle edge cases -------------------------------------------------------------------------------------
-def test_usage_above_hold_makes_debt_and_blocks_next_paid_request(env):
-    """The provider may report more prompt tokens than estimated: the real cost is charged (no
-    under-billing), the balance can go below zero, and the next paid request is refused until top-up."""
+def test_usage_above_hold_cannot_create_debt_or_overspend_the_key_limit(env):
+    """An upstream usage report cannot charge money that the gateway never admitted."""
     uid = add_user(env, balance_som=2)
     key, key_id = add_key(env, uid)
     reserve(env, uid, key_id, 1 * SOM, request_id="req_big")
@@ -200,9 +199,9 @@ def test_usage_above_hold_makes_debt_and_blocks_next_paid_request(env):
                    endpoint="chat/completions", reserved=1 * SOM, free=False, price_in=10_000 * SOM,
                    price_out=0, prompt_tokens=500, completion_tokens=0, status_code=200, stream=False)
     balance, held = wallet(env, uid)
-    assert balance == 2 * SOM - 500 * 10_000 and balance < 0 and held == 0
-    r = env.client.post("/v1/chat/completions", json=CHAT, headers=bearer(key))
-    assert r.status_code == 402 and r.json()["error"]["code"] == "insufficient_balance"
+    assert (balance, held) == (SOM, 0)
+    row = env.db.one("SELECT prompt_tokens, cost, attribution FROM usage_logs WHERE request_id='req_big'")
+    assert row["prompt_tokens"] == 500 and row["cost"] == SOM and "charge_capped" in row["attribution"]
 
 
 def test_double_settle_is_rejected_and_charges_once(env):
