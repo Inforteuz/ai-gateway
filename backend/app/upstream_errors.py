@@ -23,6 +23,9 @@ MESSAGES = {
     "upstream_rejected": ("Model so'rovni qabul qilmadi.", "The model rejected the request."),
     "upstream_error": ("Model vaqtincha xato qaytardi.", "The model returned an error. Try again shortly."),
     "context_length_exceeded": ("So'rov modelning kontekst chegarasidan oshdi.", "The request exceeds the model's context length."),
+    "stream_interrupted": ("Model bilan aloqa uzildi.", "The connection to the model was lost."),
+    "stream_stalled": ("Model vaqtida javob bermadi.", "The model stopped responding."),
+    "stream_incomplete": ("Model javobi to'liq kelmadi.", "The model's answer is incomplete."),
     "invalid_output": ("Model javobidan foydalanib bo'lmadi. Qayta urinib ko'ring.", "The model's answer could not be used. Try again."),
 }
 
