@@ -83,6 +83,7 @@ export default {
   'footer.usage': "Iste'mol",
   'footer.privacy': 'Maxfiylik',
   'footer.terms': 'Shartlar',
+  'privacy.outageProcessing': 'Model vaqtincha ishlamasa, so‘rov hamkor xizmat orqali qayta ishlanishi mumkin.',
   'footer.privacyNote': "So'rov matnlari saqlanmaydi. Faqat token soni va narx yoziladi.",
 
   'shell.navLabel': 'Panel',

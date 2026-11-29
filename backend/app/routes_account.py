@@ -1,6 +1,7 @@
 """/portal/*: account, keys, usage, top-up requests, public pricing and status for users."""
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime, timedelta
 
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import attribution, security
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
-from . import catalog, model_probe, monitor, topup_telegram
+from . import capacity, catalog, model_probe, monitor, topup_telegram
 from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
@@ -18,6 +19,7 @@ from .db import Database, now
 router = APIRouter(prefix="/portal", dependencies=[Depends(csrf_guard)], tags=["account"])
 
 MAX_ACTIVE_KEYS = 20
+log = logging.getLogger("gateway.account")
 
 
 def page_args(limit: int, offset: int) -> tuple[int, int]:
@@ -189,13 +191,14 @@ def public_models(request: Request, db: Database = Depends(get_db)):
     rows = db.all("SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
     s = db.get_settings()
     speeds = _real_speed(db)
+    local_outage_cover = capacity.cover_state(s)["local"]
     maintenance = frozenset(x.strip() for x in (s.get("maintenance_models") or "").split(",") if x.strip())
     health = catalog.health_map(db, (getattr(request.app.state, "health", None) or {}).get("state"))
     items = []
     for r in rows:
         if catalog.internal_reserve(r):
             continue
-        m = catalog.public_model(r, int(s["max_max_tokens"]), maintenance, health)
+        m = catalog.public_model(r, int(s["max_max_tokens"]), maintenance, health, local_outage_cover=local_outage_cover)
         measured = speeds.get(m["id"])
         if measured:
             m["measured"] = measured
@@ -364,16 +367,23 @@ def patch_key(key_id: int, body: KeyPatch, user=Depends(require_user), db: Datab
 
 
 @router.get("/keys/{key_id}/reveal")
-def reveal_key(key_id: int, user=Depends(require_user), db: Database = Depends(get_db)):
+def reveal_key(key_id: int, request: Request, user=Depends(require_user), db: Database = Depends(get_db)):
     """The owner's own key in full, so they can copy it again.
 
     Only ever the caller's own key (`_own_key` filters by user_id). Returns null for
     keys made before this existed, and when SF_KEY_SECRET is not configured — the
     caller shows "revoke it and make a new one" in that case.
     """
+    ok, retry = request.app.state.rpm.allow(("key-reveal", user["id"]), MAX_ACTIVE_KEYS)
+    if not ok:
+        raise ApiError(429, "rate_limit_exceeded", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
+                       "rate_limit_error", {"Retry-After": str(retry)})
     row = _own_key(db, key_id, user["id"])
-    enc = row["secret_enc"] if "secret_enc" in row.keys() else None
-    return {"key": security.decrypt_secret(enc)}
+    if row["status"] != "active":
+        raise ApiError(404, "key_not_found", "Kalit topilmadi.")
+    key = security.decrypt_secret(row["secret_enc"])
+    log.info("api key reveal user_id=%s key_id=%s returned=%s", user["id"], key_id, bool(key))
+    return {"key": key}
 
 
 @router.post("/keys/{key_id}/revoke")

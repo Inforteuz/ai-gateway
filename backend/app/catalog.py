@@ -9,11 +9,13 @@ from .db import now
 REASONING_LEVELS = ["none", "low", "medium", "high"]
 
 
-def provision_fable_aliases(db) -> None:
-    """Create disabled platform aliases while preserving existing operator changes."""
+def provision_fable_aliases(db, *, reprice: bool = False) -> None:
+    """Create disabled platform aliases, with an explicit option to update their tariffs."""
+    # Standard reference tariffs divided by 1.5 at the CBU rate of 12,017.70 UZS/USD
+    # on 2026-11-28. Round down to whole UZS per million tokens.
     aliases = (
-        ("fable-5.1", "qwen3.8-max", "Fable 5.1", 120_000, 600_000),
-        ("fable-5.2", "qwen4-max", "Fable 5.2", 180_000, 900_000),
+        ("fable-5.1", "qwen3.8-max", "Fable 5.1", 80_118, 400_590),
+        ("fable-5.2", "qwen4-max", "Fable 5.2", 64_094, 320_472),
     )
     with db.tx() as c:
         for model_id, upstream, name, price_in, price_out in aliases:
@@ -21,10 +23,16 @@ def provision_fable_aliases(db) -> None:
                          (id, upstream_name, display_name, family, description, description_ru, description_en,
                           price_in_per_1m, price_out_per_1m, provider, enabled, created_at)
                          VALUES (?, ?, ?, 'claude', ?, ?, ?, ?, ?, 'omni', 0, ?)
-                         ON CONFLICT (id) DO NOTHING""",
+                         ON CONFLICT (id) DO UPDATE SET
+                           price_in_per_1m=excluded.price_in_per_1m,
+                           price_out_per_1m=excluded.price_out_per_1m,
+                           ref_price_in_usd=0,
+                           ref_price_out_usd=0
+                         WHERE ?=1 AND models.provider=excluded.provider
+                                 AND models.upstream_name=excluded.upstream_name""",
                       (model_id, upstream, name, "AI Collections platformasining model taxallusi.",
                        "Псевдоним модели на платформе AI Collections.", "AI Collections platform model alias.",
-                       price_in * billing.MICRO, price_out * billing.MICRO, now()))
+                       price_in * billing.MICRO, price_out * billing.MICRO, now(), int(reprice)))
 
 
 def reserved_id(model_id: str) -> bool:
@@ -108,7 +116,7 @@ IMAGE_PRO_UPSTREAM = "image-pro"
 
 
 def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
-                 health: dict | None = None) -> dict:
+                 health: dict | None = None, *, local_outage_cover: bool = False) -> dict:
     """Public description. The internal name (upstream_name), provider and parameter count are NOT included.
 
     `maintenance` — maintenance flagged manually by an administrator (planned).
@@ -174,6 +182,8 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         "price_in_per_1m": r["price_in_per_1m"], "price_out_per_1m": r["price_out_per_1m"],
         "enabled": bool(r["enabled"]),
     }
+    if local_outage_cover and r["provider"] == "local" and out["data_processing"] == "private":
+        out["outage_data_processing"] = "third_party"
     if checked:
         out["verification"] = VERIFICATION_POLICY
     return out
@@ -201,8 +211,9 @@ def is_free(r, free_mode: bool) -> bool:
 
 
 def openai_model(r, hard_max: int, free: bool = False,
-                 maintenance: frozenset = frozenset(), health: dict | None = None) -> dict:
-    m = public_model(r, hard_max, maintenance, health)
+                 maintenance: frozenset = frozenset(), health: dict | None = None, *,
+                 local_outage_cover: bool = False) -> dict:
+    m = public_model(r, hard_max, maintenance, health, local_outage_cover=local_outage_cover)
     free = is_free(r, free)
     return {
         "id": m["id"], "object": "model", "created": r["created_at"], "owned_by": "gateway",
@@ -211,6 +222,7 @@ def openai_model(r, hard_max: int, free: bool = False,
         "capabilities": m["capabilities"], "data_processing": m["data_processing"],
         "maintenance": m["maintenance"], "health": m["health"],
         **({"verification": m["verification"]} if "verification" in m else {}),
+        **({"outage_data_processing": m["outage_data_processing"]} if "outage_data_processing" in m else {}),
         "pricing": {"currency": "UZS", "free": free,
                     "input_per_1m_tokens": 0 if free else m["price_in_per_1m"] / billing.MICRO,
                     "output_per_1m_tokens": 0 if free else m["price_out_per_1m"] / billing.MICRO},

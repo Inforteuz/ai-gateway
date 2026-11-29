@@ -145,3 +145,17 @@ def test_v1_speaks_english_while_the_panel_stays_uzbek(env):
     login(env.client, "til@test.uz")
     r = env.client.get("/portal/keys/999999/reveal")
     assert r.status_code == 404 and r.json()["error"]["message"] == "Kalit topilmadi."
+
+
+def test_revoked_key_cannot_be_revealed(env, monkeypatch):
+    from app import security
+
+    uid = add_user(env)
+    _, key_id = add_key(env, uid)
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    login(env.client, email)
+    monkeypatch.setattr(security, "decrypt_secret", lambda encrypted: "fixture-value")
+    path = f"/portal/keys/{key_id}/reveal"
+    assert env.client.get(path).json()["key"] == "fixture-value"
+    assert env.client.post(f"/portal/keys/{key_id}/revoke", headers=CSRF).status_code == 200
+    assert env.client.get(path).status_code == 404

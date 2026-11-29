@@ -1,4 +1,4 @@
-import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, modelDescription, translate } from '../i18n/index.jsx'
 import { isVideoModel, isImageOnlyModel } from '../site.js'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api.js'
@@ -262,11 +262,13 @@ export default function ModelDetail() {
         )}
       </div>
 
-      {m.data_processing === 'third_party' && (
+      {(m.data_processing === 'third_party' || m.outage_data_processing === 'third_party') && (
         <div className="block">
           <div className="block-head"><h2>{tr("Maxfiylik")}</h2></div>
           <div className="panel">
-            <p className="muted small" style={{ margin: 0 }}> {tr("Bu modelda so'rov mazmuni javob tayyorlash uchun hamkor xizmatga ham yuboriladi. Matnlar bizda saqlanmaydi, lekin maxfiy ma'lumot yuborishdan oldin shuni hisobga oling. Faqat o'z serverimizda ishlaydigan modellar uchun bu yozuv ko'rinmaydi.")} </p>
+            {m.outage_data_processing === 'third_party' ? (
+              <p className="muted small" style={{ margin: 0 }}>{translate('privacy.outageProcessing')}</p>
+            ) : <p className="muted small" style={{ margin: 0 }}> {tr("Bu modelda so'rov mazmuni javob tayyorlash uchun hamkor xizmatga ham yuboriladi. Matnlar bizda saqlanmaydi, lekin maxfiy ma'lumot yuborishdan oldin shuni hisobga oling. Faqat o'z serverimizda ishlaydigan modellar uchun bu yozuv ko'rinmaydi.")} </p>}
           </div>
         </div>
       )}

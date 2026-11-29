@@ -566,6 +566,9 @@ export default function Playground() {
               ))}
             </div>
             <form className="pg-composer" onSubmit={send}>
+              {current?.outage_data_processing === 'third_party' && (
+                <p className="muted small">{translate('privacy.outageProcessing')}</p>
+              )}
               {low && <div className="pg-low">{tr('Hisobingizda mablag‘ yo‘q.')} <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></div>}
               <div className="pg-composer__box">
                 {(attachment || attachError) && (

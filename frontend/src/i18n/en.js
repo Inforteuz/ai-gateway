@@ -83,6 +83,7 @@ export default {
   'footer.usage': 'Usage',
   'footer.privacy': 'Privacy',
   'footer.terms': 'Terms',
+  'privacy.outageProcessing': 'If the model is temporarily unavailable, a partner service may process your request.',
   'footer.privacyNote': 'Prompt text is never stored. Only token counts and cost are recorded.',
 
   'shell.navLabel': 'Dashboard',

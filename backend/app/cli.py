@@ -34,14 +34,15 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--email", required=True)
     k.add_argument("--name", default="Eski kalit (nginx)")
 
-    sub.add_parser("provision-fable")
+    fable = sub.add_parser("provision-fable")
+    fable.add_argument("--reprice", action="store_true", help="update tariffs of existing Fable aliases")
 
     args = p.parse_args(argv)
     db = from_config(Config())
 
     if args.cmd == "provision-fable":
         try:
-            catalog.provision_fable_aliases(db)
+            catalog.provision_fable_aliases(db, reprice=args.reprice)
         finally:
             db.close()
         print("Fable catalog entries provisioned. New entries start disabled.")

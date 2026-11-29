@@ -1713,6 +1713,7 @@ async def list_models(request: Request):
     s = await run_in_threadpool(db.get_settings)
     hard_max = int(s["max_max_tokens"])
     free = s.get("free_mode") == "1"
+    local_outage_cover = capacity.cover_state(s)["local"]
     maintenance = frozenset(x.strip() for x in (s.get("maintenance_models") or "").split(",") if x.strip())
     health = await run_in_threadpool(
         catalog.health_map, db, (getattr(request.app.state, "health", None) or {}).get("state"))
@@ -1722,12 +1723,14 @@ async def list_models(request: Request):
     # Directions (model-free/core/code/pro): with the primary row's price, capabilities and privacy terms
     for d in directions.DIRECTIONS.values():
         if d.primary in by_id:
-            m = catalog.openai_model(by_id[d.primary], hard_max, free=free, maintenance=maintenance, health=health)
+            m = catalog.openai_model(by_id[d.primary], hard_max, free=free, maintenance=maintenance, health=health,
+                                     local_outage_cover=local_outage_cover)
             m.update(id=d.id, display_name=d.title, description=d.summary, replaces=list(d.replaces))
             m["maintenance"] = d.id in maintenance or m["maintenance"]
             data.append(m)
     for r in rows:
-        m = catalog.openai_model(r, hard_max, free=free, maintenance=maintenance, health=health)
+        m = catalog.openai_model(r, hard_max, free=free, maintenance=maintenance, health=health,
+                                     local_outage_cover=local_outage_cover)
         rep = directions.replacement(r["id"])
         if rep:
             m["replacement"] = rep

@@ -12,8 +12,8 @@ def aliases(env):
 
 
 @pytest.mark.parametrize("model_id, upstream, name, price_in, price_out", [
-    ("fable-5.1", "qwen3.8-max", "Fable 5.1", 120_000, 600_000),
-    ("fable-5.2", "qwen4-max", "Fable 5.2", 180_000, 900_000),
+    ("fable-5.1", "qwen3.8-max", "Fable 5.1", 80_118, 400_590),
+    ("fable-5.2", "qwen4-max", "Fable 5.2", 64_094, 320_472),
 ])
 def test_alias_routes_at_its_fixed_catalog_price(aliases, model_id, upstream, name, price_in, price_out):
     env = aliases
@@ -51,3 +51,21 @@ def test_alias_routes_at_its_fixed_catalog_price(aliases, model_id, upstream, na
     assert public["pricing"]["output_per_1m_tokens"] == price_out
     usage = env.db.one("SELECT model, cost FROM usage_logs WHERE status_code=200")
     assert usage["model"] == model_id and usage["cost"] == (price_in * 11 + price_out * 7) * SOM // 1_000_000
+
+
+def test_fable_repricing_preserves_existing_routing_and_activation(aliases):
+    db = aliases.db
+    with db.tx() as c:
+        c.execute("UPDATE models SET enabled=1, price_in_per_1m=?, ref_price_in_usd=? WHERE id='fable-5.1'",
+                  (120_000 * SOM, 10 * SOM))
+        c.execute("UPDATE models SET upstream_name='operator-configured' WHERE id='fable-5.2'")
+        c.execute("UPDATE models SET price_in_per_1m=? WHERE id='fable-5.2'", (180_000 * SOM,))
+    catalog.provision_fable_aliases(db)
+    assert db.scalar("SELECT price_in_per_1m FROM models WHERE id='fable-5.1'") == 120_000 * SOM
+    catalog.provision_fable_aliases(db, reprice=True)
+
+    row = db.one("SELECT * FROM models WHERE id='fable-5.1'")
+    assert row["enabled"] and row["upstream_name"] == "qwen3.8-max"
+    assert (row["price_in_per_1m"], row["price_out_per_1m"]) == (80_118 * SOM, 400_590 * SOM)
+    assert row["ref_price_in_usd"] == row["ref_price_out_usd"] == 0
+    assert db.scalar("SELECT price_in_per_1m FROM models WHERE id='fable-5.2'") == 180_000 * SOM

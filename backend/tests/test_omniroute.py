@@ -169,6 +169,20 @@ def test_failed_local_model_answers_from_omniroute(env):
     assert calls["omni"] == 1 and calls["cluster"] == 0                  # OmniRoute replaces the own fallback
 
 
+def test_local_cover_is_disclosed_before_sending_a_request(env):
+    _calls, key = _env(env)
+    add_model(env, "sable-1.0", provider="local")
+    portal = env.client.get("/portal/models").json()["items"]
+    public = env.client.get("/v1/models", headers=bearer(key)).json()["data"]
+    for models in (portal, public):
+        model = next(row for row in models if row["id"] == "sable-1.0")
+        assert model["data_processing"] == "private"
+        assert model["outage_data_processing"] == "third_party"
+    env.db.set_setting("omni_cover_local", "0")
+    portal = env.client.get("/portal/models").json()["items"]
+    assert "outage_data_processing" not in next(row for row in portal if row["id"] == "sable-1.0")
+
+
 def test_local_cover_can_be_turned_off(env):
     calls, key = _env(env)
     env.db.set_setting("omni_cover_local", "0")
