@@ -15,10 +15,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import time
 from urllib.parse import urlsplit
 
 import httpx
+from fastapi.concurrency import run_in_threadpool
+
+from cluster.attachments import AttachmentError, _fetch_public
 
 from .common import ApiError
 
@@ -98,21 +102,19 @@ def _upstream_failure(status: int, label: str) -> ApiError:
                     en="The model did not return an answer.")
 
 
-async def _download(client: httpx.AsyncClient, url: str) -> bytes:
-    if urlsplit(url).scheme != "https":
-        raise ApiError(502, "upstream_failed", "Model fayl qaytarmadi.", "server_error",
-                       en="The model returned no file.")
-    async with client.stream("GET", url, timeout=httpx.Timeout(60.0, connect=10.0)) as resp:
-        if resp.status_code != 200:
-            raise ApiError(502, "upstream_failed", "Model fayli yuklab olinmadi.", "server_error",
-                           en="The model's file could not be fetched.")
-        data = bytearray()
-        async for chunk in resp.aiter_bytes():
-            data += chunk
-            if len(data) > MAX_FILE_BYTES:
-                raise ApiError(502, "upstream_failed", "Model fayli juda katta.", "server_error",
-                               en="The model's file is too large.")
-    return bytes(data)
+async def _download(url: str) -> bytes:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname or parts.username is not None:
+            raise ValueError
+        data, _ = await run_in_threadpool(_fetch_public, url, MAX_FILE_BYTES, 60.0)
+    except (AttachmentError, ValueError):
+        raise ApiError(502, "upstream_failed", "Model fayli yuklab olinmadi.", "server_error",
+                       en="The model's file could not be fetched.") from None
+    if len(data) > MAX_FILE_BYTES:
+        raise ApiError(502, "upstream_failed", "Model fayli juda katta.", "server_error",
+                       en="The model's file is too large.")
+    return data
 
 
 async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
@@ -140,7 +142,7 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
         urls = []
     pictures = []
     for url in urls[:n]:
-        pictures.append({"b64_json": base64.b64encode(await _download(client, url)).decode()})
+        pictures.append({"b64_json": base64.b64encode(await _download(url)).decode()})
     # An empty list is billed as nothing: gateway._respond_json fails it as "no_image".
     return {"created": int(time.time()), "data": pictures}
 
@@ -162,7 +164,9 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
     if resp.status_code != 200:
         raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}")
     try:
-        task_id = str(resp.json()["output"]["task_id"])
+        task_id = resp.json()["output"]["task_id"]
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
+            raise ValueError
     except (ValueError, KeyError, TypeError):
         raise ApiError(502, "upstream_failed", "Model vazifa yaratmadi.", "server_error",
                        en="The video model did not start the clip.")
@@ -177,7 +181,7 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
             continue        # one failed poll is not a failed clip
         status = out.get("task_status")
         if status == "SUCCEEDED" and isinstance(out.get("video_url"), str):
-            return await _download(client, out["video_url"])
+            return await _download(out["video_url"])
         if status in ("FAILED", "CANCELED", "UNKNOWN"):
             raise ApiError(502, "upstream_failed", "Video chiqmadi.", "server_error",
                            en="The video model returned no video.")

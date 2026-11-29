@@ -3,12 +3,17 @@
 The source is a fake FastAPI app behind httpx.ASGITransport: the native picture route answers
 with a link to its file store, the clip route starts a task that the poll route finishes.
 """
+import asyncio
 import base64
+import socket
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse
+
+from cluster import attachments
+from app.common import ApiError
 
 from app import catalog, ext_media, gateway
 from .conftest import SOM, add_key, add_model, add_user, bearer, wallet
@@ -38,7 +43,8 @@ def source(env, monkeypatch):
     @app.post(ext_media.VIDEO_PATH)
     async def clip(request: Request):
         state["clips"].append({"body": await request.json(), "async": request.headers.get("x-dashscope-async")})
-        return {"output": {"task_id": "task-1", "task_status": "PENDING"}}
+        task_id = "../other" if state["mode"] == "invalid-id" else "task-1"
+        return {"output": {"task_id": task_id, "task_status": "PENDING"}}
 
     @app.get(ext_media.TASK_PATH + "{task_id}")
     async def poll(task_id: str):
@@ -49,13 +55,8 @@ def source(env, monkeypatch):
             return {"output": {"task_status": "RUNNING"}}
         return {"output": {"task_status": "SUCCEEDED", "video_url": "https://files.example/c.mp4"}}
 
-    @app.get("/p.png")
-    async def png():
-        return Response(PNG, media_type="image/png")
-
-    @app.get("/c.mp4")
-    async def mp4():
-        return Response(MP4, media_type="video/mp4")
+    files = {"/p.png": (PNG, "image/png"), "/c.mp4": (MP4, "video/mp4")}
+    monkeypatch.setattr(ext_media, "_fetch_public", lambda url, limit, timeout: files[httpx.URL(url).path])
 
     env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://external")
     env.db.set_setting("external_base_url", "https://plan.example/compatible-mode/v1")
@@ -64,6 +65,30 @@ def source(env, monkeypatch):
     add_model(env, "image-x", upstream="wan2.7-image-pro", provider="external", price_in=0, price_out=PICTURE)
     add_model(env, "clip-x", upstream="wan3.0-video", provider="external", price_in=0, price_out=CLIP)
     return state
+
+
+def test_result_download_rejects_a_host_resolving_to_loopback(monkeypatch):
+    def resolve(*args, **kwargs):
+        addr = socket.inet_ntoa(bytes((127, 0, 0, 1)))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (addr, 443))]
+
+    def connect(*args, **kwargs):
+        pytest.fail("A result download must not connect to a loopback address")
+
+    monkeypatch.setattr(attachments.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(attachments.socket, "create_connection", connect)
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(ext_media._download("https://files.example/p.png?signature=example"))
+    assert exc.value.code == "upstream_failed"
+
+
+def test_video_task_id_cannot_change_the_poll_path(env, source):
+    source["mode"] = "invalid-id"
+    with pytest.raises(ApiError) as exc:
+        asyncio.run(ext_media.render_video(env.app.state.ext_http, env.db.get_settings(),
+                                           "wan3.0-video", "a paper boat", "1280x720"))
+    assert exc.value.code == "upstream_failed"
+    assert source["polls"] == 0
 
 
 def test_the_sets_match_the_catalog():
