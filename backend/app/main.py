@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import billing, branding, fastpath, fx, model_probe
+from . import billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
 from . import avatar, videos
 from . import topup_telegram
@@ -71,6 +71,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
             tasks.append(asyncio.create_task(monitor.loop(app)))
             # hourly speed check of the second source's models (app/model_probe.py)
             tasks.append(asyncio.create_task(model_probe.loop(app)))
+            # the flagships draw the same picture every hour (app/pelican.py)
+            tasks.append(asyncio.create_task(pelican.loop(app)))
             # Cluster providers can fail independently — monitor them
             # separately from ollama and announce outages.
             tasks.append(asyncio.create_task(cluster_watch.loop(app)))
@@ -137,7 +139,10 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
-        response.headers.setdefault("X-Frame-Options", "DENY")
+        # A pelican drawing (app/pelican.py) sets its own frame-ancestors: X-Frame-Options
+        # would compare against its sandboxed, opaque origin and block our own status page.
+        if "frame-ancestors" not in response.headers.get("content-security-policy", ""):
+            response.headers.setdefault("X-Frame-Options", "DENY")
         if request.url.path.startswith("/portal"):
             response.headers.setdefault("Cache-Control", "no-store")
         return response

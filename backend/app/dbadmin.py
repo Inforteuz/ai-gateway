@@ -58,7 +58,8 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:
 # the old code recomputes `held` from reservations only, so the client is not charged.
 # Speed checks (v15): only a catalog fallback, refilled within an hour.
-DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes"}
+# Pelican drawings (v17): redrawn within an hour.
+DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs"}
 
 
 class Abort(Exception):

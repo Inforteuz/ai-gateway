@@ -1,9 +1,11 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { Loading, useLoad } from '../components/ui.jsx'
 import { IconClock } from '../components/icons.jsx'
 import ChannelStatus from '../components/ChannelStatus.jsx'
+import PelicanMonitor from '../components/PelicanMonitor.jsx'
 import { fmtDateTime, fmtDay, fmtDuration, fmtPct, fmtTime } from '../format.js'
 
 // The status page refreshes itself. While the page is hidden (another tab,
@@ -17,10 +19,14 @@ export default function Status({ inApp = false }) {
   const hist = useLoad(() => api.get('/portal/status/history'), [])
   const mods = useLoad(() => api.get('/portal/status/models'), [])
   const chan = useLoad(() => api.get('/portal/status/channels'), [])
+  const pel = useLoad(() => api.get('/portal/status/pelican'), [])
+  const [params, setParams] = useSearchParams()
+  const tab = params.get('tab') === 'pelican' ? 'pelican' : 'channels'
+  const pickTab = (t) => setParams((p) => { const n = new URLSearchParams(p); if (t === 'channels') n.delete('tab'); else n.set('tab', t); return n }, { replace: true })
   const c = cur.data, h = hist.data, m = mods.data
   const [updatedAt, setUpdatedAt] = useState(null)
 
-  const refresh = useCallback(() => { cur.reload(); hist.reload(); mods.reload(); chan.reload() }, [cur.reload, hist.reload, mods.reload, chan.reload])
+  const refresh = useCallback(() => { cur.reload(); hist.reload(); mods.reload(); chan.reload(); pel.reload() }, [cur.reload, hist.reload, mods.reload, chan.reload, pel.reload])
 
   useEffect(() => { if (c) setUpdatedAt(Date.now() / 1000) }, [c])
 
@@ -80,7 +86,13 @@ export default function Status({ inApp = false }) {
           </button>
         </div>
       </section>
-      <ChannelStatus data={chan.data} />
+      <div className="status-tabs" role="tablist" aria-label={tr('Holat bo‘limlari')}>
+        <button type="button" role="tab" id="tab-channels" aria-controls="panel-channels" aria-selected={tab === 'channels'} className={tab === 'channels' ? 'is-on' : ''} onClick={() => pickTab('channels')}>{tr('Kanal holati')}</button>
+        <button type="button" role="tab" id="tab-pelican" aria-controls="panel-pelican" aria-selected={tab === 'pelican'} className={tab === 'pelican' ? 'is-on' : ''} onClick={() => pickTab('pelican')}>{tr('Pelican monitor')}</button>
+      </div>
+      <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
+        {tab === 'channels' ? <ChannelStatus data={chan.data} /> : (pel.data ? <PelicanMonitor data={pel.data} /> : <Loading rows={3} />)}
+      </div>
 
       {!h && <Loading rows={3} />}
       {h && (

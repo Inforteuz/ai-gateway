@@ -7,12 +7,12 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 
 from . import admission, branding, monitor
 from .billing import MICRO, TASHKENT
 from .common import ApiError, csrf_guard, get_db, require_admin
-from . import channels, cluster_watch, or_status
+from . import channels, cluster_watch, or_status, pelican
 from .db import Database, now
 from .failures import CATEGORY_LABELS, error_label
 from .routes_account import page_args
@@ -81,6 +81,21 @@ async def status_models(request: Request):
 async def status_channels(request: Request):
     """Per-model channel cards for the status page: state, speed, uptime and hourly history."""
     return await run_in_threadpool(channels.cached, request.app.state.db)
+
+
+@public_router.get("/status/pelican")
+async def status_pelican(request: Request):
+    """Pelican monitor: the flagships' latest drawings of the same prompt."""
+    return await run_in_threadpool(pelican.cached, request.app.state.db)
+
+
+@public_router.get("/status/pelican/{run_id}.html", response_class=HTMLResponse)
+async def status_pelican_art(run_id: int, request: Request):
+    """One drawing, served in a CSP sandbox: the page was written by a model."""
+    page = await run_in_threadpool(pelican.art, request.app.state.db, run_id)
+    if page is None:
+        raise ApiError(404, "not_found", "Rasm topilmadi.", "invalid_request_error")
+    return HTMLResponse(page, headers=pelican.ART_HEADERS)
 
 
 @public_router.get("/status/history")
