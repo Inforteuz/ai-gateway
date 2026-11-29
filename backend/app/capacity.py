@@ -185,7 +185,9 @@ def omni_image_stand_in(db, model) -> str | None:
         return None
     s = db.get_settings()
     name = _image_row_name(s)
-    return name if name and omni_ready(s) else None
+    if name and omni_ready(s) and db.one("SELECT 1 FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,)):
+        return name
+    return None
 
 
 def cover_state(settings) -> dict:
@@ -242,4 +244,7 @@ def omni_stand_in(db, model) -> str | None:
         return None
     s = db.get_settings()
     name = (s.get("omni_spill_model") or "").strip()
-    return name if name and omni_ready(s) and name != (model or {}).get("id") else None
+    if not name or not omni_ready(s) or name in ((model or {}).get("id"), _image_row_name(s)):
+        return None
+    row = db.one("SELECT id FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
+    return row["id"] if row else None

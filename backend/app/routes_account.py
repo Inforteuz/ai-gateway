@@ -155,6 +155,8 @@ def benchmark_results(db: Database = Depends(get_db)):
     categories: list[str] = []
     updated = 0
     for r in rows:
+        if catalog.reserved_id(r["model"]):
+            continue
         m = models.setdefault(r["model"], {"id": r["model"], "scores": {},
                                            "total": 0, "correct": 0})
         ratio = round(r["togri"] / r["jami"], 3) if r["jami"] else 0

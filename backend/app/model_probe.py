@@ -20,7 +20,7 @@ import time
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import capacity, refine
+from . import capacity, catalog, refine
 from .db import Database
 
 log = logging.getLogger("gateway.model_probe")
@@ -35,8 +35,8 @@ PROMPT = "Reply with exactly one word: ok"
 
 
 def targets(db: Database) -> list[dict]:
-    return [dict(r) for r in db.all(
-        "SELECT id, upstream_name FROM models WHERE enabled=1 AND listed=1 AND provider='omni' ORDER BY id")]
+    rows = db.all("SELECT id, upstream_name FROM models WHERE enabled=1 AND listed=1 AND provider='omni' ORDER BY id")
+    return [dict(r) for r in rows if not catalog.reserved_id(r["id"])]
 
 
 def record(db: Database, model_id: str, ok: bool, latency_ms: int | None, error: str | None) -> None:

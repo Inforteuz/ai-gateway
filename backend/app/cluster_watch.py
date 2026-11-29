@@ -291,7 +291,7 @@ def public_status(db: Database, local_state: str | None = None) -> dict:
       - cluster models from the `model_health` table (written by cluster_watch);
       - local models from the ollama gateway state (`local_state`).
     """
-    from . import capacity
+    from . import capacity, catalog
     cover = capacity.cover_state(db.get_settings())
     states = {r["upstream"]: r for r in db.all(
         "SELECT upstream, state, since FROM model_health")}
@@ -302,6 +302,8 @@ def public_status(db: Database, local_state: str | None = None) -> dict:
     items: list[dict] = []
     faulty = _recently_faulty(db)
     for m in models:
+        if catalog.reserved_id(m["id"]):
+            continue
         if m["provider"] == "cluster":
             upstream = m["upstream_name"]
             r = states.get("deepseek" if upstream in DEEPSEEK_CHANNELS else upstream)
@@ -314,7 +316,7 @@ def public_status(db: Database, local_state: str | None = None) -> dict:
                 state, since = "down", faulty[m["id"]]
             if state == "down" and cover["browser"]:
                 state = "fallback"          # still answers, through the background layer
-        elif m["provider"] == "external":
+        elif m["provider"] in ("external", "omni", "pool"):
             # Ollama/Chrome health says nothing about independent HTTP providers.
             state = "down" if m["id"] in faulty else "unknown"
             since = faulty.get(m["id"])

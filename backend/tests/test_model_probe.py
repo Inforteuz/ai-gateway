@@ -37,7 +37,9 @@ def test_only_listed_models_of_the_second_source_are_checked(env, monkeypatch):
     seen = _source(env)
     add_model(env, "claude-opus-4-6", upstream="claude-opus-4-6", provider="omni")
     add_model(env, "claude-opus-4-6-zaxira", upstream="backup/claude-opus-4-6", provider="omni", listed=0)
+    add_model(env, "reserve-accidentally-listed", provider="omni")
     add_model(env, "sable-3.5", upstream="gemini", provider="cluster")
+    assert "reserve-accidentally-listed" not in env.client.get("/portal/status/models").text
     assert _run(env, monkeypatch) == 1
     assert [b["model"] for _, b in seen] == ["claude-opus-4-6"]
     assert seen[0][0] == "Bearer omni-key" and seen[0][1]["max_tokens"] <= 16
