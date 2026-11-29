@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, captcha, security, topup_telegram, topups
+from . import audit, captcha, fx, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -273,6 +273,11 @@ class ModelIn(BaseModel):
     fallback_price_from: str | None = Field(default=None, max_length=80)
     fallback_to: str | None = Field(default=None, max_length=80)
     allow_thinking: bool = True
+    family: str = Field(default="", max_length=40, pattern=r"^[a-z0-9-]*$")
+    # Reference price per 1M tokens in micro-USD. Non-zero means the UZS price is
+    # recomputed from the day's rate (app/fx.py) and this row's price fields are derived.
+    ref_price_in_usd: int = Field(default=0, ge=0)
+    ref_price_out_usd: int = Field(default=0, ge=0)
 
 
 CLUSTER_CHANNELS = {"auto", "chatgpt", "deepseek", "deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1", "qwen", "gemini", "genspark", "deepai", "zai", "grok", "chatbotapp", "chatbotchatapp", "venice"}
@@ -301,13 +306,15 @@ def add_model(body: ModelIn, db: Database = Depends(get_db)):
         c.execute("""INSERT INTO models(id, upstream_name, display_name, description, description_ru, description_en,
                          price_in_per_1m, price_out_per_1m,
                          context_window, enabled, created_at, provider, refine, listed, default_reasoning, fallback_price_from,
-                         fallback_to, allow_thinking)
-                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                         fallback_to, allow_thinking, family, ref_price_in_usd, ref_price_out_usd)
+                     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (body.id, body.upstream_name, body.display_name, body.description, body.description_ru,
                    body.description_en, body.price_in_per_1m,
                    body.price_out_per_1m, body.context_window, int(body.enabled), now(), body.provider, int(body.refine),
                    int(body.listed), body.default_reasoning, body.fallback_price_from, body.fallback_to,
-                   int(body.allow_thinking)))
+                   int(body.allow_thinking), body.family, body.ref_price_in_usd, body.ref_price_out_usd))
+    if body.ref_price_in_usd or body.ref_price_out_usd:
+        fx.reprice(db)
     return {"ok": True}
 
 
@@ -332,6 +339,9 @@ class ModelPatch(BaseModel):
     fallback_price_from: str | None = Field(default=None, max_length=80)
     fallback_to: str | None = Field(default=None, max_length=80)
     allow_thinking: bool | None = None
+    family: str | None = Field(default=None, max_length=40, pattern=r"^[a-z0-9-]*$")
+    ref_price_in_usd: int | None = Field(default=None, ge=0)
+    ref_price_out_usd: int | None = Field(default=None, ge=0)
 
 
 @router.patch("/models/{model_id:path}")
@@ -351,13 +361,17 @@ def patch_model(model_id: str, body: ModelPatch, db: Database = Depends(get_db))
         c.execute("""UPDATE models SET upstream_name=?, display_name=?, description=?, description_ru=?, description_en=?,
                          price_in_per_1m=?, price_out_per_1m=?,
                          context_window=?, enabled=?, provider=?, refine=?, listed=?, default_reasoning=?, fallback_price_from=?,
-                         fallback_to=?, allow_thinking=?
+                         fallback_to=?, allow_thinking=?, family=?, ref_price_in_usd=?, ref_price_out_usd=?
                      WHERE id=?""",
                   (new["upstream_name"], new["display_name"], new["description"], new.get("description_ru") or "",
                    new.get("description_en") or "", new["price_in_per_1m"], new["price_out_per_1m"],
                    new["context_window"], new["enabled"], new["provider"], new["refine"], new["listed"],
                    new["default_reasoning"], new["fallback_price_from"], new["fallback_to"],
-                   new["allow_thinking"], model_id))
+                   new["allow_thinking"], new.get("family") or "", new.get("ref_price_in_usd") or 0,
+                   new.get("ref_price_out_usd") or 0, model_id))
+    # A reference price overrides whatever UZS price the request carried.
+    if new.get("ref_price_in_usd") or new.get("ref_price_out_usd"):
+        fx.reprice(db)
     return {"ok": True}
 
 

@@ -199,6 +199,8 @@ def model_out(r) -> dict:
         "upstream_name": r["upstream_name"], "provider": r["provider"], "refine": bool(r["refine"]),
         "listed": bool(r["listed"]), "default_reasoning": r["default_reasoning"],
         "fallback_price_from": r["fallback_price_from"], "allow_thinking": bool(r["allow_thinking"]),
+        "ref_price_in_usd": catalog.column(r, "ref_price_in_usd", 0),
+        "ref_price_out_usd": catalog.column(r, "ref_price_out_usd", 0),
     }
 
 

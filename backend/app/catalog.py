@@ -1,17 +1,24 @@
 """Model catalog: the client-facing description (does not reveal the real model name or size)."""
 from __future__ import annotations
 
+from typing import Any
+
 from . import billing
 
 REASONING_LEVELS = ["none", "low", "medium", "high"]
 
 
-def _get(r, key: str) -> str:
+def column(r, key: str, default: Any = "") -> Any:
     """A column that older rows or test fixtures may not have yet."""
     try:
-        return r[key] or ""
+        value = r[key]
     except (KeyError, IndexError):
-        return ""
+        return default
+    return default if value is None or value == "" else value
+
+
+def _get(r, key: str) -> str:
+    return column(r, key, "")
 
 
 def processing_class(model) -> str:
@@ -106,6 +113,8 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         "maintenance": r["id"] in maintenance,
         "health": (health or {}).get(r["id"], "unknown"),
         "id": r["id"], "display_name": r["display_name"], "description": r["description"],
+        # Brand group the catalog lists the model under; "" = ungrouped.
+        "family": _get(r, "family"),
         # Per-language descriptions; the frontend falls back to the Uzbek one
         "description_ru": _get(r, "description_ru"), "description_en": _get(r, "description_en"),
         "context_window": r["context_window"], "max_output_tokens": hard_max,
@@ -158,7 +167,7 @@ def openai_model(r, hard_max: int, free: bool = False,
     free = is_free(r, free)
     return {
         "id": m["id"], "object": "model", "created": r["created_at"], "owned_by": "gateway",
-        "display_name": m["display_name"], "description": m["description"],
+        "display_name": m["display_name"], "description": m["description"], "family": m["family"],
         "context_window": m["context_window"], "max_output_tokens": m["max_output_tokens"],
         "capabilities": m["capabilities"], "data_processing": m["data_processing"],
         "maintenance": m["maintenance"], "health": m["health"],

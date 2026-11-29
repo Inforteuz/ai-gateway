@@ -94,6 +94,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "default_max_tokens": "4096",   # when max_tokens is not given
     "max_max_tokens": "16384",      # upper bound for max_tokens
     "min_topup_micro": "10000000000",  # 10 000 UZS
+    # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
+    # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.
+    "price_ref_pct": "50",          # % of the reference price a client pays
+    "fx_usd_uzs": "",               # last accepted USD rate, micro-UZS per USD; "" = never fetched
+    "fx_usd_date": "",              # the bank's own date for that rate (DD.MM.YYYY)
     "default_reasoning_effort": "low",   # when neither the request nor the key sets it: none|low|medium|high; "" = the model decides
     "external_base_url": "",  # external provider (OpenAI-compatible)
     "external_api_key": "",         # external provider key (write-only, never returned)

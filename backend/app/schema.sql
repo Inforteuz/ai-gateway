@@ -105,7 +105,12 @@ CREATE TABLE IF NOT EXISTS models (
   -- is retried once on this one. NULL = the request simply fails. One hop only.
   fallback_to   TEXT REFERENCES models(id),
   fallback_price_from TEXT,                          -- this model's price applies when verification does not run
-  allow_thinking     BIGINT NOT NULL DEFAULT 1       -- 0 = thinking (reasoning) always off, even if the client asks
+  allow_thinking     BIGINT NOT NULL DEFAULT 1,      -- 0 = thinking (reasoning) always off, even if the client asks
+  family             TEXT NOT NULL DEFAULT '',       -- brand group the catalog lists the model under; '' = ungrouped
+  -- Reference price per 1M tokens in micro-USD. price_*_per_1m (micro-UZS) is derived
+  -- from these and the day's rate; 0 means the UZS price is maintained by hand instead.
+  ref_price_in_usd   BIGINT NOT NULL DEFAULT 0,
+  ref_price_out_usd  BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS usage_logs (

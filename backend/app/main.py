@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import billing, branding, fastpath
+from . import billing, branding, fastpath, fx
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
 from . import avatar, videos
 from . import topup_telegram
@@ -64,7 +64,9 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     async def lifespan(app: FastAPI):
         tasks = [asyncio.create_task(gateway.janitor(app)), asyncio.create_task(_lease_loop(app)),
                  # /v1/videos queue; its first pass also fails jobs a previous process left running
-                 asyncio.create_task(videos.worker(app))]
+                 asyncio.create_task(videos.worker(app)),
+                 # keeps catalog prices at the day's USD rate (app/fx.py)
+                 asyncio.create_task(fx.loop(app))]
         if config.monitor_enabled:
             tasks.append(asyncio.create_task(monitor.loop(app)))
             # Cluster providers can fail independently — monitor them

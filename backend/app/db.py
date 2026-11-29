@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -127,6 +127,13 @@ MIGRATIONS: dict[int, list[str]] = {
     12: [],
     # v13: profile photos — user_avatars is a new table, created in schema.sql.
     13: [],
+    # v14: brand families and reference pricing. `family` groups the catalog for the
+    # client-facing list. The reference prices are in micro-USD per 1M tokens; the
+    # UZS columns the billing actually charges are derived from them and the day's
+    # exchange rate (app/fx.py), so a rate move does not need a manual price edit.
+    14: ["ALTER TABLE models ADD COLUMN IF NOT EXISTS family TEXT NOT NULL DEFAULT ''",
+         "ALTER TABLE models ADD COLUMN IF NOT EXISTS ref_price_in_usd BIGINT NOT NULL DEFAULT 0",
+         "ALTER TABLE models ADD COLUMN IF NOT EXISTS ref_price_out_usd BIGINT NOT NULL DEFAULT 0"],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

@@ -49,7 +49,10 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
                        ("topup_requests", "tg_chat_id"), ("topup_requests", "tg_message_id"),
                        ("api_keys", "secret_enc"), ("models", "fallback_to"),
                        ("models", "description_ru"), ("models", "description_en"),
-                       ("api_keys", "kind")}
+                       ("api_keys", "kind"),
+                       # v14: `family` only groups the catalog list, and the reference prices
+                       # are re-seeded. The UZS columns billing charges from are exported.
+                       ("models", "family"), ("models", "ref_price_in_usd"), ("models", "ref_price_out_usd")}
 # Whole tables dropped in an export when the old schema lacks them.
 # Video jobs and clips (v12): what a finished clip cost is already in usage_logs and the
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:
