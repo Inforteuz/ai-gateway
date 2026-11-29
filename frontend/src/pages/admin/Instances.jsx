@@ -14,7 +14,7 @@ const STATE = {
   captcha: { label: 'Bot tekshiruvi — ekran orqali yeching', tone: 'is-cool', dot: 'dot--off' },
   crashed: { label: 'Sahifa qulagan', tone: 'is-cool', dot: 'dot--off' },
   no_tab: { label: 'Provayder tabi topilmadi', tone: 'is-cool', dot: 'dot--off' },
-  down: { label: 'Brauzer javob bermayapti', tone: 'is-cool', dot: 'dot--off' },
+  down: { label: 'BK javob bermayapti', tone: 'is-cool', dot: 'dot--off' },
 }
 
 const ACTIONS = {

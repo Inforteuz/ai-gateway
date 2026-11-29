@@ -590,7 +590,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         # OmniRoute's hidden row stands in under the requested name, as on the balance and spill paths
         model["public_id"] = price_source.get("public_id") or price_source["id"]
     if body.get("web_search") is not None and model["provider"] != "cluster":
-        raise ApiError(400, "unsupported_search", "Web search requires a browser-backed model.", en="Web search requires a browser-backed model.")
+        raise ApiError(400, "unsupported_search", "Bu model veb-qidiruvni qo'llamaydi.", en="This model does not support web search.")
     # Media-only models: video rows answer only /v1/videos, the image-pro row only image generation.
     # Without this a chat sent to them reached the cluster as "auto" and was billed at the media price.
     if model["provider"] == "cluster" and model["upstream_name"] in catalog.VIDEO_UPSTREAMS:

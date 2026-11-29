@@ -156,12 +156,12 @@ async def connect_upstream(host: str, port: int, password: str, timeout: float =
 
         version = await read(12)
         if not version.startswith(b"RFB 003.") or version[8:11] < b"007":
-            raise VncError("VNC server RFB 3.7+ emas")
+            raise VncError("ekran serveri RFB 3.7+ emas")
         writer.write(b"RFB 003.008\n")
         await writer.drain()
         n = (await read(1))[0]
         if n == 0:
-            raise VncError("VNC server ulanishni rad etdi")
+            raise VncError("ekran serveri ulanishni rad etdi")
         types = await read(n)
         if password and 2 in types:
             writer.write(b"\x02")
@@ -173,7 +173,7 @@ async def connect_upstream(host: str, port: int, password: str, timeout: float =
             raise VncError("mos xavfsizlik turi yo'q")
         await writer.drain()
         if int.from_bytes(await read(4), "big") != 0:
-            raise VncError("VNC autentifikatsiyasi o'tmadi")
+            raise VncError("ekran autentifikatsiyasi o'tmadi")
         return reader, writer
     except BaseException:
         writer.close()
@@ -190,7 +190,7 @@ class WsReader:
         while len(self.buf) < n:
             msg = await self.ws.receive()
             if msg["type"] == "websocket.disconnect":
-                raise VncError("brauzer uzildi")
+                raise VncError("ekran oynasi uzildi")
             self.buf += msg.get("bytes") or (msg.get("text") or "").encode()
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
@@ -205,10 +205,10 @@ async def client_handshake(ws, timeout: float = 15.0) -> bytes:
     await ws.send_bytes(b"RFB 003.008\n")
     version = await asyncio.wait_for(r.readexactly(12), timeout)
     if version != b"RFB 003.008\n":
-        raise VncError("brauzer RFB 3.8 emas")
+        raise VncError("ekran oynasi RFB 3.8 emas")
     await ws.send_bytes(b"\x01\x01")                # 1 type: None
     if await asyncio.wait_for(r.readexactly(1), timeout) != b"\x01":
-        raise VncError("brauzer None turini tanlamadi")
+        raise VncError("ekran oynasi None turini tanlamadi")
     await ws.send_bytes(b"\x00\x00\x00\x00")        # SecurityResult: OK
     return r.buf
 

@@ -855,3 +855,17 @@ def test_chatgpt_cleanup_with_broken_registry_deletes_nothing(chatgpt_sidebar):
     s["ledger"].write_text("{broken json")
     n = asyncio.run(ChatGPTAdapter().delete_old_chats(DummyWS(), keep=0))
     assert n == 0 and s["deleted"] == []
+
+
+def test_cluster_notes_reach_the_panel_without_infrastructure_words():
+    from app.branding import panel_text
+    data = {"items": [{"model": "sable-3.5", "port": 9223, "status": "down",
+                       "reason": "Brauzer javob bermayapti — VNC orqali tekshiring.",
+                       "memory": {"summary": "sayt tabi qayta ochilmadi — VNC orqali oching"}}],
+            "note": "VNC orqali kirib, brauzerni tekshiring", "count": 3}
+    out = panel_text(data)
+    text = repr(out)
+    assert "VNC" not in text and "rauzer" not in text
+    assert out["items"][0]["reason"] == "BK javob bermayapti — ekran orqali tekshiring."
+    assert out["note"].startswith("Ekran orqali kirib, BKni")
+    assert out["items"][0]["model"] == "sable-3.5" and out["items"][0]["port"] == 9223 and out["count"] == 3

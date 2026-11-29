@@ -95,7 +95,7 @@ async def _memory_events(app, db: Database, base: str, headers: dict) -> list[st
             messages.append(
                 f"DIQQAT: instansiya #{ev.get('instance')} ({ev.get('model') or '?'}) — xotira tiklashi:\n"
                 f"{ev.get('summary') or ''}\n\n"
-                "Shu instansiyada avto-tiklash to'xtatildi. VNC orqali tekshiring; sessiya joyida bo'lsa, "
+                "Shu instansiyada avto-tiklash to'xtatildi. Ekran orqali tekshiring; sessiya joyida bo'lsa, "
                 "admin paneldagi \"Tabni tiklash\" tugmasi blokni olib tashlaydi."
             )
     return messages
@@ -213,7 +213,7 @@ async def _check(app) -> None:
                 messages.append(
                     "DIQQAT: instansiya o'zi tiklana olmadi — qo'lda aralashuv kerak\n"
                     f"{lines}\n\n"
-                    "VNC orqali kirib, brauzerni tekshiring (sessiya tugagan bo'lishi mumkin)."
+                    "Ekran orqali kirib, sessiyani tekshiring (tugagan bo'lishi mumkin)."
                 )
             elif not stuck and heal["stuck"]:
                 messages.append("Barcha instansiyalar yana normal ishlayapti.")

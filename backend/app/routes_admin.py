@@ -12,6 +12,7 @@ from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
 from . import tiers
+from .branding import panel_text
 from .routes_account import (daily_series, key_out, keys_with_spend, model_out, page_args, topup_out, upstream_online,
                              usage_out)
 
@@ -456,7 +457,7 @@ async def cluster_status(request: Request, db: Database = Depends(get_db)):
         raise ApiError(400, "cluster_bad_key", "Cluster shlyuzi kalitni qabul qilmadi.")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 @router.post("/cluster/refresh")
@@ -468,7 +469,7 @@ async def cluster_refresh(request: Request, db: Database = Depends(get_db)):
         raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 @router.get("/cluster/models")
@@ -499,7 +500,7 @@ async def cluster_probe(request: Request, db: Database = Depends(get_db)):
         raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 @router.get("/cluster/metrics")
@@ -512,7 +513,7 @@ async def cluster_metrics_proxy(request: Request, db: Database = Depends(get_db)
         raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 @router.get("/cluster/proxies")
@@ -525,7 +526,7 @@ async def cluster_proxies_status(request: Request, db: Database = Depends(get_db
         raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 class ProxyRefreshIn(BaseModel):
@@ -545,7 +546,7 @@ async def cluster_proxies_refresh(body: ProxyRefreshIn, request: Request, db: Da
         raise ApiError(502, "cluster_unreachable", "BK bilan aloqa yo'q.", "server_error")
     if r.status_code != 200:
         raise ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
-    return r.json()
+    return panel_text(r.json())
 
 
 # --- quality samples ----------------------------------------------------------------------------------------------------

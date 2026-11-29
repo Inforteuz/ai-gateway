@@ -20,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from . import audit, vnc
+from .branding import panel_text
 from .common import ApiError, client_ip, csrf_guard, get_db, optional_user, require_admin
 from .db import Database
 from .routes_admin import _cluster_target
@@ -43,14 +44,14 @@ def _target(n: int) -> str:
 
 def _cluster_error(r) -> ApiError:
     if r.status_code in (401, 403):
-        return ApiError(400, "cluster_bad_key", "Cluster shlyuzi kalitni qabul qilmadi.")
+        return ApiError(400, "cluster_bad_key", "BK shlyuzi kalitni qabul qilmadi.")
     try:
         err = (r.json() or {}).get("error") or {}
     except Exception:
         err = {}
     if r.status_code in (404, 409) and err.get("message"):
-        return ApiError(r.status_code, err.get("code") or "instance_error", err["message"])
-    return ApiError(502, "cluster_error", f"Cluster javobi: HTTP {r.status_code}.", "server_error")
+        return ApiError(r.status_code, err.get("code") or "instance_error", panel_text(err["message"]))
+    return ApiError(502, "cluster_error", f"BK javobi: HTTP {r.status_code}.", "server_error")
 
 
 async def _cluster(request: Request, db: Database, method: str, path: str, *, json=None, timeout: float = 55.0):
@@ -63,7 +64,7 @@ async def _cluster(request: Request, db: Database, method: str, path: str, *, js
                        "server_error")
     if r.status_code != 200:
         raise _cluster_error(r)
-    return r.json()
+    return panel_text(r.json())
 
 
 async def _audited(request: Request, db: Database, admin: dict, action: str, n: int, call):
@@ -84,7 +85,7 @@ async def _audited(request: Request, db: Database, admin: dict, action: str, n: 
 async def list_instances(request: Request, db: Database = Depends(get_db)):
     data = await _cluster(request, db, "GET", "/cluster/instances", timeout=15.0)
     data["vnc_enabled"] = bool(request.app.state.config.vnc_password)
-    data["audit"] = await run_in_threadpool(audit.recent, db, target_prefix="instance:", limit=30)
+    data["audit"] = panel_text(await run_in_threadpool(audit.recent, db, target_prefix="instance:", limit=30))
     return data
 
 
@@ -168,7 +169,7 @@ async def vnc_ticket(request: Request, n: int = Instance, admin=Depends(require_
                      db: Database = Depends(get_db)):
     """One-time (60 s) VNC ticket; also brings the instance window to the front."""
     if not request.app.state.config.vnc_password:
-        raise ApiError(503, "vnc_disabled", "VNC sozlanmagan (SF_VNC_PASSWORD).", "server_error")
+        raise ApiError(503, "vnc_disabled", "Ekran sozlanmagan: serverda ekran paroli berilmagan.", "server_error")
     try:
         focus = await _cluster(request, db, "POST", f"/cluster/instances/{n}/focus", timeout=15.0)
         detail = "tiket berildi; " + str(focus.get("summary") or "")

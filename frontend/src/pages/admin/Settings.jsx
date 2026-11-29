@@ -246,14 +246,14 @@ export default function Settings() {
             <label className="field">{tr('Pool manzili')}<input className="input" value={f.poolBase} onChange={set('poolBase')} placeholder="http://gp:8088/v1" /></label>
             <label className="field" style={{ marginTop: 12 }}>{tr('Pool tokeni (Bearer)')} <PasswordInput autoComplete="off" value={f.poolKey} onChange={set('poolKey')} placeholder={f.poolSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : 'pool-token'} /></label>
             <label className="field" style={{ marginTop: 12, maxWidth: 320 }}>{tr('Yuklama zaxirasi (pool modeli)')} <input className="input" value={f.poolSpill} onChange={set('poolSpill')} placeholder="gemini-zaxira" />
-              <span className="hint">{tr("Brauzer modelida bo'sh tab qolmasa, so'rov navbatda kutmasdan shu modelga ketadi. Narx so'ralgan modelniki. Bo'sh qoldirilsa o'chadi.")}</span>
+              <span className="hint">{tr("BK modelida bo'sh joy qolmasa, so'rov navbatda kutmasdan shu modelga ketadi. Narx so'ralgan modelniki. Bo'sh qoldirilsa o'chadi.")}</span>
             </label>
             {f.poolSet && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearPoolKey}>{tr("Kalitni o'chirish")}</button></div>}
           </div>
 
           <div className="panel">
             <div className="panel-head"><h2>OR</h2></div>
-            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Ikkinchi manba: brauzer modellariga kelgan chat so'rovlari OR bilan navbatma-navbat bo'linadi. Akkauntlar OR panelida qo'shiladi; katalogda model bo'lib ko'rinmaydi.")}</p>
+            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Ikkinchi manba: BK modellariga kelgan chat so'rovlari OR bilan navbatma-navbat bo'linadi. Akkauntlar OR panelida qo'shiladi; katalogda model bo'lib ko'rinmaydi.")}</p>
             <label className="field">{tr('OR manzili')}<input className="input" value={f.omniBase} onChange={set('omniBase')} placeholder="http://or:20128/v1" /></label>
             <label className="field" style={{ marginTop: 12 }}>{tr('OR API kaliti')} <PasswordInput autoComplete="off" value={f.omniKey} onChange={set('omniKey')} placeholder={f.omniSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : 'sk-...'} /></label>
             <label className="field" style={{ marginTop: 12, maxWidth: 320 }}>{tr("OR ulushi (%)")} <input className="input" type="number" min="0" max="100" value={f.omniShare} onChange={set('omniShare')} />

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 BRAND_NAME = os.getenv("SF_BRAND_NAME", "AI Gateway").strip() or "AI Gateway"
 # How the assistant introduces itself ("I am <ASSISTANT_NAME> ...")
@@ -75,3 +76,28 @@ def with_identity(messages: list, note: str | None = None) -> list:
         if isinstance(content, list):
             return [{**first, "content": [{"type": "text", "text": note}, *content]}, *messages[1:]]
     return [{"role": "system", "content": note}, *messages]
+
+
+# The cluster writes its notes for whoever runs it ("Brauzer javob bermayapti — VNC orqali
+# tekshiring"). The panel shows only the codes (owner's rule: no infrastructure names in any
+# UI text, admin included), so every string from the cluster passes through here: notes,
+# summaries and errors. Only whole words change; model ids, ports and codes stay as they are.
+_PANEL_WORDS = [
+    (re.compile(r"\bVNC\b"), "ekran"),
+    (re.compile(r"\b[Bb]rauzer"), "BK"),
+    (re.compile(r"\b[Bb]rowser"), "BK"),
+    (re.compile(r"\bChrom(e|ium)\b"), "BK"),
+]
+
+
+def panel_text(value):
+    """`value` with infrastructure words replaced; dicts and lists are walked, other types kept."""
+    if isinstance(value, str):
+        for pattern, word in _PANEL_WORDS:
+            value = pattern.sub(word, value)
+        return re.sub(r"(^|[.!?]\s+)ekran", lambda m: m.group(1) + "Ekran", value)
+    if isinstance(value, dict):
+        return {k: panel_text(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [panel_text(v) for v in value]
+    return value

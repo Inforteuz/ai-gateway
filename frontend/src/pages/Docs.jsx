@@ -105,7 +105,7 @@ export default function Docs({ inApp }) {
       <CodeTabs tabs={snippets(base, 'sk-sf-...', model)} />
 
       <h2 id="autentifikatsiya">{tr("Autentifikatsiya")}</h2>
-      <p>{tr("Har bir so'rovda kalit")} <code>Authorization</code> {tr("sarlavhasida yuboriladi. Kalitni brauzer kodiga yoki ommaviy repozitoriyga qo'ymang: u hisobingizdan pul sarflaydi.")}</p>
+      <p>{tr("Har bir so'rovda kalit")} <code>Authorization</code> {tr("sarlavhasida yuboriladi. Kalitni sayt yoki ilovaning ochiq kodiga, ommaviy repozitoriyga qo'ymang: u hisobingizdan pul sarflaydi.")}</p>
       <CodeBlock code={'Authorization: Bearer sk-sf-...'} />
 
       <h2 id="chat">{tr("Chat so'rovi")}</h2>
