@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Остаток",
   "API katalogi": "Каталог API",
   "Rasm va video": "Изображения и видео",
+  "(tekshiruvda)": "(по проверке)",
+  "Kalit buferga nusxalandi. Uni xavfsiz joyga saqlang.": "Ключ скопирован в буфер обмена. Сохраните его в надёжном месте.",
   "Valyuta": "Валюта",
   "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Счёт ведётся в сумах. Доллары только для отображения, по курсу Центрального банка: 1 $ = {v0} сум.",
   "Tejamkor": "Эконом",

@@ -435,7 +435,7 @@ export default {
   // ---------- API keys ----------
   'keys.readyTitle': 'Kalit tayyor',
   'keys.savedClose': 'Saqladim, yopish',
-  'keys.readyWarn': "Kalitni hozir nusxalang. Xavfsizlik uchun uni qayta ko'rsatib bo'lmaydi. Yo'qotsangiz, yangisini yaratasiz.",
+  'keys.readyWarn': "Kalitni hech kimga bermang. Keyin uni API kalitlari sahifasida yana ko'rsatib, nusxalashingiz mumkin.",
   'keys.newTitle': 'Yangi API kalit',
   'keys.creating': 'Yaratilmoqda...',
   'keys.create': 'Kalit yaratish',

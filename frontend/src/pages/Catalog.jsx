@@ -6,7 +6,12 @@ import { api } from '../api.js'
 import { useAuth } from '../auth.js'
 import { ErrorNote, Loading, PageHead, useLoad } from '../components/ui.jsx'
 import SpeedFigure from '../components/SpeedFigure.jsx'
-import { IconSearch } from '../components/icons.jsx'
+import { IconCoins, IconImage, IconSearch } from '../components/icons.jsx'
+import claudeMark from '../assets/brands/claude.svg?raw'
+import gptMark from '../assets/brands/gpt.svg?raw'
+import grokMark from '../assets/brands/grok.svg?raw'
+import geminiMark from '../assets/brands/gemini.svg?raw'
+import deepseekMark from '../assets/brands/deepseek.svg?raw'
 import { MICRO, fmtNumber, fmtPrice } from '../format.js'
 
 // Short hints: which model to pick when.
@@ -52,6 +57,14 @@ const FAMILY_LABELS = {
   economy: 'Tejamkor',
 }
 const FAMILY_ORDER = ['claude', 'gpt', 'grok', 'gemini', 'deepseek', 'economy']
+// Each brand's own mark (src/assets/brands, MIT-licensed files). Inline SVG, so the
+// one-colour marks (GPT, Grok) take the text colour and stay visible in both themes.
+const FAMILY_MARKS = { claude: claudeMark, gpt: gptMark, grok: grokMark, gemini: geminiMark, deepseek: deepseekMark }
+function FamilyMark({ family }) {
+  const svg = FAMILY_MARKS[family]
+  if (svg) return <span className="fam-mark" aria-hidden="true" dangerouslySetInnerHTML={{ __html: svg }} />
+  return <span className="fam-mark fam-mark--plain" aria-hidden="true">{family === 'economy' ? <IconCoins /> : <IconImage />}</span>
+}
 const FAMILY_NOTES = {
   economy: "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.",
 }
@@ -174,6 +187,7 @@ export default function Catalog() {
       {groups.map(({ key, items }) => (
         <section key={key || 'other'}>
           <div className="fam-head">
+            <FamilyMark family={key} />
             <h3>{key ? tr(FAMILY_LABELS[key] || key) : tr("Rasm va video")}</h3>
             <i>{items.length}</i>
           </div>

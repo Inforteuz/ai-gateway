@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Leftover",
   "API katalogi": "API directory",
   "Rasm va video": "Images and video",
+  "(tekshiruvda)": "(health check)",
+  "Kalit buferga nusxalandi. Uni xavfsiz joyga saqlang.": "The key was copied to the clipboard. Keep it somewhere safe.",
   "Valyuta": "Currency",
   "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Your account is kept in so'm. Dollars are for display only, at the Central Bank rate: $1 = {v0} UZS.",
   "Tejamkor": "Economy",

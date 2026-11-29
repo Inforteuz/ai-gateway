@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -134,6 +134,8 @@ MIGRATIONS: dict[int, list[str]] = {
     14: ["ALTER TABLE models ADD COLUMN IF NOT EXISTS family TEXT NOT NULL DEFAULT ''",
          "ALTER TABLE models ADD COLUMN IF NOT EXISTS ref_price_in_usd BIGINT NOT NULL DEFAULT 0",
          "ALTER TABLE models ADD COLUMN IF NOT EXISTS ref_price_out_usd BIGINT NOT NULL DEFAULT 0"],
+    # v15: hourly speed checks (app/model_probe.py) — model_probes is a new table, created in schema.sql.
+    15: [],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

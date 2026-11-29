@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import billing, branding, fastpath, fx
+from . import billing, branding, fastpath, fx, model_probe
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
 from . import avatar, videos
 from . import topup_telegram
@@ -69,6 +69,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
                  asyncio.create_task(fx.loop(app))]
         if config.monitor_enabled:
             tasks.append(asyncio.create_task(monitor.loop(app)))
+            # hourly speed check of the second source's models (app/model_probe.py)
+            tasks.append(asyncio.create_task(model_probe.loop(app)))
             # Cluster providers can fail independently — monitor them
             # separately from ollama and announce outages.
             tasks.append(asyncio.create_task(cluster_watch.loop(app)))

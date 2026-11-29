@@ -22,7 +22,7 @@ export default function SpeedFigure({ measured, sub = true }) {
       <b className={look ? look.cls : 'speed'} title={before ? `${tr('Oldin')}: ${before} s` : undefined}>
         {secs} s{look && <span className="speed__mark" aria-hidden="true"> {look.mark}</span>}
       </b>
-      {sub && <span className={`sub ${look ? look.cls : ''}`}>{tr(look ? look.label : "(o'rtacha)")}</span>}
+      {sub && <span className={`sub ${look ? look.cls : ''}`}>{tr(look ? look.label : measured.source === 'probe' ? '(tekshiruvda)' : "(o'rtacha)")}</span>}
     </>
   )
 }

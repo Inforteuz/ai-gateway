@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Qoldiq",
   "API katalogi": "API katalogi",
   "Rasm va video": "Rasm va video",
+  "(tekshiruvda)": "(tekshiruvda)",
+  "Kalit buferga nusxalandi. Uni xavfsiz joyga saqlang.": "Kalit buferga nusxalandi. Uni xavfsiz joyga saqlang.",
   "Valyuta": "Valyuta",
   "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.",
   "Tejamkor": "Tejamkor",

@@ -435,7 +435,7 @@ export default {
   // ---------- API keys ----------
   'keys.readyTitle': 'Key ready',
   'keys.savedClose': "I've saved it, close",
-  'keys.readyWarn': "Copy the key now. For security, it can't be shown again. If you lose it, create a new one.",
+  'keys.readyWarn': "Keep the key private. You can show and copy it again later on the API keys page.",
   'keys.newTitle': 'New API key',
   'keys.creating': 'Creating...',
   'keys.create': 'Create key',

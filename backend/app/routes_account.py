@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from . import attribution, security
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
-from . import catalog, monitor, topup_telegram
+from . import catalog, model_probe, monitor, topup_telegram
 from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
@@ -114,6 +114,13 @@ def _real_speed(db: Database) -> dict[str, dict]:
             continue
         out[r["id"]] = {"typical_latency_ms": round(_median(done)), "previous_latency_ms": None, "trend": None,
                         "success_rate": round(len(done) / len(jobs), 3), "samples": len(done)}
+    # A model with too few real requests (new, or quiet) shows the hourly check instead, marked
+    # as such: a dash told clients nothing about a model that answers in two seconds.
+    for r in model_rows:
+        if r["id"] not in out and r["provider"] == "omni":
+            checked = model_probe.speed(db, r["id"])
+            if checked:
+                out[r["id"]] = checked
     return out
 
 

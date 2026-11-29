@@ -1,0 +1,66 @@
+"""Hourly speed check: new models without traffic show a measured speed instead of a dash."""
+import asyncio
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app import model_probe
+from .conftest import add_model
+
+
+def _source(env, *, status=200):
+    seen = []
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        seen.append((request.headers.get("authorization"), body))
+        if status != 200:
+            return JSONResponse({"error": {"message": "no"}}, status_code=status)
+        return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    env.db.set_setting("omni_base_url", "http://front-tunnel:20128/v1")
+    env.db.set_setting("omni_api_key", "omni-key")
+    return seen
+
+
+def _run(env, monkeypatch):
+    monkeypatch.setattr(model_probe, "GAP", 0)
+    return asyncio.run(model_probe.probe_once(env.app))
+
+
+def test_only_listed_models_of_the_second_source_are_checked(env, monkeypatch):
+    seen = _source(env)
+    add_model(env, "claude-opus-4-6", upstream="claude-opus-4-6", provider="omni")
+    add_model(env, "claude-opus-4-6-zaxira", upstream="backup/claude-opus-4-6", provider="omni", listed=0)
+    add_model(env, "sable-3.5", upstream="gemini", provider="cluster")
+    assert _run(env, monkeypatch) == 1
+    assert [b["model"] for _, b in seen] == ["claude-opus-4-6"]
+    assert seen[0][0] == "Bearer omni-key" and seen[0][1]["max_tokens"] <= 16
+
+
+def test_catalog_shows_the_check_when_there_is_no_traffic(env, monkeypatch):
+    _source(env)
+    add_model(env, "claude-opus-4-6", upstream="claude-opus-4-6", provider="omni")
+    _run(env, monkeypatch)
+    items = {m["id"]: m for m in env.client.get("/portal/models").json()["items"]}
+    measured = items["claude-opus-4-6"]["measured"]
+    assert measured["source"] == "probe" and measured["typical_latency_ms"] >= 0 and measured["samples"] == 1
+
+
+def test_a_failed_check_is_recorded_but_shows_no_speed(env, monkeypatch):
+    _source(env, status=401)
+    add_model(env, "gpt-6-astra", upstream="gpt-6-astra", provider="omni")
+    _run(env, monkeypatch)
+    row = env.db.one("SELECT ok, latency_ms, error FROM model_probes WHERE model='gpt-6-astra'")
+    assert row["ok"] == 0 and row["latency_ms"] is None and row["error"] == "HTTP 401"
+    assert model_probe.speed(env.db, "gpt-6-astra") is None
+
+
+def test_nothing_runs_without_the_second_source(env, monkeypatch):
+    add_model(env, "claude-opus-4-6", upstream="claude-opus-4-6", provider="omni")
+    assert _run(env, monkeypatch) == 0

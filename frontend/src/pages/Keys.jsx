@@ -61,6 +61,7 @@ function CreateKey({ onClose, onDone }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [created, setCreated] = useState(null)
+  const [copied, setCopied] = useState(false)
   const origin = apiOrigin(useSite())
 
   const submit = async (e) => {
@@ -68,12 +69,16 @@ function CreateKey({ onClose, onDone }) {
     try {
       const r = await api.post('/portal/keys', { name, monthly_limit: limit ? somToMicro(limit) : null, reasoning_effort: effort })
       setCreated(r.key); onDone()
+      // Copy it right away, so the key is not lost if the window is closed by mistake.
+      // A browser may refuse without a fresh click; the copy button below still works then.
+      try { await navigator.clipboard.writeText(r.key); setCopied(true) } catch { /* copy button stays */ }
     } catch (err) { setError(err.message) } finally { setBusy(false) }
   }
 
   if (created) {
     return (
       <Modal title={t('keys.readyTitle')} onClose={onClose} actions={<button className="btn btn--primary" onClick={onClose}>{t('keys.savedClose')}</button>}>
+        {copied && <div className="alert alert--ok" role="status">{tr("Kalit buferga nusxalandi. Uni xavfsiz joyga saqlang.")}</div>}
         <div className="alert alert--warn">{t('keys.readyWarn')}</div>
         <div className="keybox"><code>{created}</code><CopyButton text={created} small={false} /></div>
         <CodeBlock code={`curl ${origin}/v1/models \\\n  -H "Authorization: Bearer ${created}"`} />
