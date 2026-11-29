@@ -306,16 +306,21 @@ def test_google_links_to_existing_account_with_same_email(env):
                            headers=CSRF).status_code == 401
 
 
-def test_google_link_revokes_sessions_of_a_pre_registered_account(env):
+def test_google_link_revokes_credentials_of_a_pre_registered_account(env):
     """Someone registered the victim's email with their own password before the victim used Google."""
     attacker = TestClient(env.app)
     uid = add_user(env, email="victim@example.com", password="attacker-pass-1")
     open_signup(env)
     assert attacker.post("/portal/auth/login", json={"email": "victim@example.com", "password": "attacker-pass-1"},
                          headers=CSRF).status_code == 200
+    key_response = attacker.post("/portal/keys", json={"name": "Example"}, headers=CSRF)
+    assert key_response.status_code == 200
+    issued_key = key_response.json()["key"]
     configure_google(env, claims={"email": "victim@example.com"})
     assert google_login(env).headers["location"] == "/app" and logged_in(env)["id"] == uid
-    assert attacker.get("/portal/auth/me").json()["user"] is None          # attacker's session is gone
+    assert attacker.get("/portal/auth/me").json()["user"] is None
+    response = attacker.get("/v1/balance", headers={"Authorization": f"Bearer {issued_key}"})
+    assert response.status_code == 401 and response.json()["error"]["code"] == "revoked_api_key"
     assert attacker.post("/portal/auth/login", json={"email": "victim@example.com", "password": "attacker-pass-1"},
                          headers=CSRF).status_code == 401
 

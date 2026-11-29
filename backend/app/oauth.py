@@ -31,6 +31,7 @@ from urllib.parse import urlencode
 
 from . import abuse, branding, security
 from .common import ApiError, create_user
+from .db import now
 
 GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -250,42 +251,44 @@ def link_or_create(db, *, provider: str, external_id: str, email: str, name: str
     """
     column = PROVIDER_COLUMN[provider]
     email = (email or "").strip().lower()
-    row = db.one(f"SELECT * FROM users WHERE {column}=?", (external_id,))
+    with db.tx() as c:
+        row = db.one(f"SELECT * FROM users WHERE {column}=?", (external_id,))
 
-    # Same email: link to the existing account instead of creating a new one.
-    if row is None and email:
-        row = db.one("SELECT * FROM users WHERE email=?", (email,))
-        if row is not None and (row[column] or "") not in ("", external_id):
-            raise ApiError(409, "already_linked",
-                           "Bu emailga allaqachon boshqa hisob ulangan. Parol bilan kiring.",
-                           "authentication_error")
+        # Same email: link to the existing account instead of creating a new one.
+        if row is None and email:
+            row = db.one("SELECT * FROM users WHERE email=?", (email,))
+            if row is not None and (row[column] or "") not in ("", external_id):
+                raise ApiError(409, "already_linked",
+                               "Bu emailga allaqachon boshqa hisob ulangan. Parol bilan kiring.",
+                               "authentication_error")
 
-    if row is not None:
-        if row["status"] != "active":
-            raise ApiError(403, "account_suspended",
-                           "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.", "permission_error")
-        updates, args = [], []
-        revoke_sessions = False
-        if not row[column]:
-            updates.append(f"{column}=?")
-            args.append(external_id)
-            # Pre-registration takeover guard: password sign-up never proves email ownership, so someone
-            # may have registered this address first. Google has verified it, so on the FIRST link the
-            # password and all existing sessions of a normal account are dropped (the owner can set a new
-            # password via reset). Admin accounts are created by the operator, not by self sign-up.
-            if provider == "google" and row["role"] != "admin" and row["password_hash"] != security.NO_PASSWORD:
-                updates.append("password_hash=?")
-                args.append(security.NO_PASSWORD)
-                revoke_sessions = True
-        if name and not (row["name"] or "").strip():
-            updates.append("name=?")
-            args.append(name[:80])
-        if updates:
-            with db.tx() as c:
+        if row is not None:
+            if row["status"] != "active":
+                raise ApiError(403, "account_suspended",
+                               "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.", "permission_error")
+            updates, args = [], []
+            revoke_credentials = False
+            if not row[column]:
+                updates.append(f"{column}=?")
+                args.append(external_id)
+                # Pre-registration takeover guard: password sign-up never proves email ownership, so someone
+                # may have registered this address first. Google has verified it, so on the FIRST link the
+                # password, sessions and API keys of a normal account are dropped (the owner can set a new
+                # password via reset). Admin accounts are created by the operator, not by self sign-up.
+                if provider == "google" and row["role"] != "admin" and row["password_hash"] != security.NO_PASSWORD:
+                    updates.append("password_hash=?")
+                    args.append(security.NO_PASSWORD)
+                    revoke_credentials = True
+            if name and not (row["name"] or "").strip():
+                updates.append("name=?")
+                args.append(name[:80])
+            if updates:
                 c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id=?", (*args, row["id"]))
-                if revoke_sessions:
+                if revoke_credentials:
                     c.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
-        return row["id"], 0, False
+                    c.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE user_id=? AND status='active'",
+                              (now(), row["id"]))
+            return row["id"], 0, False
 
     # New account. All password-registration limits apply here as well,
     # otherwise this path would bypass the protection.

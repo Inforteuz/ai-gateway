@@ -67,12 +67,16 @@ SHORT_SESSION_HOURS = 12
 
 
 def _start_session(request: Request, response: Response, db: Database, user_id: int,
-                   remember: bool = True) -> None:
+                   remember: bool = True, password_hash: str | None = None) -> None:
     token = security.new_session_token()
     cfg = request.app.state.config
     lifetime = cfg.session_days * 86400 if remember else SHORT_SESSION_HOURS * 3600
     ts = now()
     with db.tx() as c:
+        if password_hash is not None and not db.one(
+            "SELECT 1 FROM users WHERE id=? AND status='active' AND password_hash=?", (user_id, password_hash)
+        ):
+            raise ApiError(401, "invalid_credentials", "Email yoki parol noto'g'ri.", "authentication_error")
         c.execute("DELETE FROM sessions WHERE expires_at < ?", (ts,))
         c.execute(
             "INSERT INTO sessions(id, user_id, created_at, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?)",
@@ -104,7 +108,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Database = De
         raise ApiError(403, "account_suspended", "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.",
                        "permission_error")
     limiter.reset(("email", email))
-    _start_session(request, response, db, row["id"], remember=body.remember)
+    _start_session(request, response, db, row["id"], remember=body.remember, password_hash=row["password_hash"])
     return {"user": public_user(row)}
 
 
@@ -199,8 +203,14 @@ def change_password(body: PasswordIn, request: Request, user=Depends(require_use
     if not security.verify_password(body.current, row["password_hash"]):
         raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
     keep = security.sha256_hex(request.cookies.get(SESSION_COOKIE, ""))
+    new_hash = security.hash_password(body.new)
     with db.tx() as c:
-        c.execute("UPDATE users SET password_hash=? WHERE id=?", (security.hash_password(body.new), user["id"]))
+        if not optional_user(request, db):
+            raise ApiError(401, "not_authenticated", "Tizimga kiring.", "authentication_error")
+        updated = c.execute("UPDATE users SET password_hash=? WHERE id=? AND password_hash=?",
+                            (new_hash, user["id"], row["password_hash"]))
+        if not updated.rowcount:
+            raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
         c.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (user["id"], keep))  # sign out other devices
     return {"ok": True}
 

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from . import attribution, security
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
 from . import catalog, model_probe, monitor, topup_telegram
-from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, require_user
+from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
 
@@ -323,11 +323,15 @@ def list_keys(user=Depends(require_user), db: Database = Depends(get_db)):
 
 
 @router.post("/keys")
-def create_key(body: KeyIn, user=Depends(require_user), db: Database = Depends(get_db)):
-    if db.scalar("SELECT COUNT(*) FROM api_keys WHERE user_id=? AND status='active' AND kind='api'", (user["id"],)) >= MAX_ACTIVE_KEYS:
-        raise ApiError(400, "too_many_keys", f"Faol kalitlar soni {MAX_ACTIVE_KEYS} tadan oshmasligi kerak.")
+def create_key(body: KeyIn, request: Request, db: Database = Depends(get_db)):
     raw, prefix, last4, digest = security.new_api_key()
     with db.tx() as c:
+        user = optional_user(request, db)
+        if user is None:
+            raise ApiError(401, "not_authenticated", "Tizimga kiring.", "authentication_error")
+        if db.scalar("SELECT COUNT(*) FROM api_keys WHERE user_id=? AND status='active' AND kind='api'",
+                     (user["id"],)) >= MAX_ACTIVE_KEYS:
+            raise ApiError(400, "too_many_keys", f"Faol kalitlar soni {MAX_ACTIVE_KEYS} tadan oshmasligi kerak.")
         cur = c.execute(
             """INSERT INTO api_keys(user_id, name, prefix, last4, key_hash, secret_enc, monthly_limit,
                                     reasoning_effort, created_at)
