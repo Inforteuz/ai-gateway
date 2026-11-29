@@ -500,7 +500,35 @@ def test_qwen_probe_detects_logged_out_page(monkeypatch, logged_out, want):
     monkeypatch.setattr(qa.cdp, "evaluate", fake_eval)
     monkeypatch.setattr(ba.cdp, "evaluate", fake_eval)
     monkeypatch.setattr(ba.BaseAIAdapter, "detect_challenge", lambda self, ws: asyncio.sleep(0, result=False))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(qa.asyncio, "sleep", lambda *a, **k: real_sleep(0))
     assert asyncio.run(qa.QwenAdapter().check_session(object())) == want
+
+
+def test_qwen_tab_older_than_the_login_is_reloaded_not_flagged(monkeypatch):
+    """Instance #14, 2026-11-30: signed in on one tab, the worker tab still showed its guest render."""
+    from cluster.adapters import qwen_adapter as qa
+    from cluster.adapters import base_adapter as ba
+    page = {"logged_out": True, "reloads": 0}
+
+    async def fake_eval(ws, js, timeout=20.0):
+        if "location.reload" in js:
+            page.update(logged_out=False, reloads=page["reloads"] + 1)
+            return True
+        if "/c/guest" in js and "sign up" in js:
+            return page["logged_out"]
+        return {"hasInput": True, "needsLogin": False, "url": "https://chat.qwen.ai/"}
+    monkeypatch.setattr(qa.cdp, "evaluate", fake_eval)
+    monkeypatch.setattr(ba.cdp, "evaluate", fake_eval)
+    monkeypatch.setattr(ba.BaseAIAdapter, "detect_challenge", lambda self, ws: asyncio.sleep(0, result=False))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(qa.asyncio, "sleep", lambda *a, **k: real_sleep(0))
+    assert asyncio.run(qa.QwenAdapter().check_session(object())) == (True, "ok")
+    assert page["reloads"] == 1
+    # A probe that must not touch the page still reports what it sees.
+    page["logged_out"] = True
+    assert asyncio.run(qa.QwenAdapter().check_session(object(), recover=False)) == (False, "login_required")
+    assert page["reloads"] == 1
 
 
 # --- Qwen: temporary chat, falling back to a regular new chat if it is not confirmed ------------------------------

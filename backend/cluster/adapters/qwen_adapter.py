@@ -66,6 +66,8 @@ class QwenAdapter(BaseAIAdapter):
         return ['log in', 'sign in', 'sign up', 'войти', 'регистрация'].includes(t) && !!(b.offsetWidth || b.offsetHeight);
     }))()"""
 
+    AUTH_SETTLE_SECONDS = 12
+
     async def check_session(self, ws, timeout: float = 5.0, recover: bool = True) -> tuple[bool, str]:
         """The generic check + Qwen's logged-out (guest) state, so no request goes to that tab."""
         try:
@@ -73,6 +75,28 @@ class QwenAdapter(BaseAIAdapter):
         except Exception as e:
             return False, f"probe_failed:{type(e).__name__}"
         if logged_out is True:
+            # The tab may simply predate the login: measured 2026-11-30 on instance #14, the
+            # operator signed in on one tab while the worker's temporary-chat tab kept its old
+            # guest render, and the instance showed "login required" for an account that was
+            # signed in. The profile's cookies are shared, so one reload settles it.
+            if recover:
+                log.warning("qwen: logged-out page — reloading once before reporting login_required")
+                try:
+                    await cdp.evaluate(ws, "(() => { location.reload(); return true; })()", timeout=5)
+                except Exception:
+                    pass  # the reload cut off the reply — expected
+                await asyncio.sleep(1.0)
+                await self.wait_for_input(ws, timeout=15)
+                # The header renders "Log in" first and swaps it once the stored token is read
+                # (measured: still logged-out 2 s after the reload, signed in a few seconds later).
+                for _ in range(self.AUTH_SETTLE_SECONDS):
+                    try:
+                        if await cdp.evaluate(ws, self._LOGGED_OUT_JS, timeout=timeout) is not True:
+                            break
+                    except Exception:
+                        pass
+                    await asyncio.sleep(1.0)
+                return await self.check_session(ws, timeout=timeout, recover=False)
             return False, "login_required"
         return await super().check_session(ws, timeout=timeout, recover=recover)
 
