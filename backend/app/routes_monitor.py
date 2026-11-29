@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from . import admission, branding, monitor
 from .billing import MICRO, TASHKENT
 from .common import ApiError, csrf_guard, get_db, require_admin
-from . import cluster_watch, or_status
+from . import channels, cluster_watch, or_status
 from .db import Database, now
 from .failures import CATEGORY_LABELS, error_label
 from .routes_account import page_args
@@ -75,6 +75,12 @@ async def status_models(request: Request):
     local = request.app.state.health.get("state")
     return await run_in_threadpool(
         cluster_watch.public_status, request.app.state.db, local)
+
+
+@public_router.get("/status/channels")
+async def status_channels(request: Request):
+    """Per-model channel cards for the status page: state, speed, uptime and hourly history."""
+    return await run_in_threadpool(channels.cached, request.app.state.db)
 
 
 @public_router.get("/status/history")

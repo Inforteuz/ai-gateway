@@ -2,7 +2,8 @@ import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { Loading, useLoad } from '../components/ui.jsx'
-import { IconClock, IconLayers } from '../components/icons.jsx'
+import { IconClock } from '../components/icons.jsx'
+import ChannelStatus from '../components/ChannelStatus.jsx'
 import { fmtDateTime, fmtDay, fmtDuration, fmtPct, fmtTime } from '../format.js'
 
 // The status page refreshes itself. While the page is hidden (another tab,
@@ -10,16 +11,16 @@ import { fmtDateTime, fmtDay, fmtDuration, fmtPct, fmtTime } from '../format.js'
 // battery. It refreshes once immediately when it becomes visible again.
 const REFRESH_MS = 30_000
 
-export default function Status() {
+export default function Status({ inApp = false }) {
   useLocaleRefresh()
   const cur = useLoad(() => api.get('/portal/status'), [])
   const hist = useLoad(() => api.get('/portal/status/history'), [])
   const mods = useLoad(() => api.get('/portal/status/models'), [])
-  const catalog = useLoad(() => api.get('/portal/models'), [])
+  const chan = useLoad(() => api.get('/portal/status/channels'), [])
   const c = cur.data, h = hist.data, m = mods.data
   const [updatedAt, setUpdatedAt] = useState(null)
 
-  const refresh = useCallback(() => { cur.reload(); hist.reload(); mods.reload() }, [cur.reload, hist.reload, mods.reload])
+  const refresh = useCallback(() => { cur.reload(); hist.reload(); mods.reload(); chan.reload() }, [cur.reload, hist.reload, mods.reload, chan.reload])
 
   useEffect(() => { if (c) setUpdatedAt(Date.now() / 1000) }, [c])
 
@@ -33,11 +34,17 @@ export default function Status() {
   }, [refresh])
   // Model states: down first, then unknown, then up.
   const STATE_ORDER = { down: 0, fallback: 1, unknown: 2, up: 3 }
-  const names = Object.fromEntries((catalog.data?.items || []).map((x) => [x.id, x.display_name]))
   const models = [...(m?.items || [])].sort(
     (a, b) => (STATE_ORDER[a.state] ?? 3) - (STATE_ORDER[b.state] ?? 3) || a.model.localeCompare(b.model))
-  const downModels = models.filter((x) => x.state === 'down')
-  const fallbackModels = models.filter((x) => x.state === 'fallback')
+  // The heading agrees with the channel cards below: a model counts as down (or on its
+  // reserve) if either the live state or its latest hourly check says so.
+  const cards = (chan.data?.groups || []).flatMap((g) => g.items)
+  const idsWhere = (live, card) => [...new Set([
+    ...models.filter((x) => x.state === live).map((x) => x.model),
+    ...cards.filter((x) => x.state === card).map((x) => x.id),
+  ])]
+  const downModels = idsWhere('down', 'down')
+  const fallbackModels = idsWhere('fallback', 'degraded').filter((id) => !downModels.includes(id))
   const heading = !c
     ? tr("Tekshirilmoqda...")
     : downModels.length > 0
@@ -48,7 +55,7 @@ export default function Status() {
 
   const cls = (d) => (d.uptime == null ? '' : d.uptime >= 99.5 ? 'is-ok' : d.uptime >= 95 ? 'is-warn' : 'is-bad')
   return (
-    <div className="wrap" style={{ paddingBottom: 64 }}>
+    <div className={inApp ? 'status-page status-page--app' : 'wrap status-page'} style={{ paddingBottom: 64 }}>
       <section className="status-hero">
         <h1>{tr(heading)}</h1>
         {c && (
@@ -73,39 +80,7 @@ export default function Status() {
           </button>
         </div>
       </section>
-      {models.length > 0 && (
-        <section className="panel" style={{ marginTop: 8 }}>
-          <div className="panel-head">
-            <span className="ico-chip"><IconLayers /></span>
-            <div className="panel-head__t" style={{ flex: 1 }}>
-              <h2>{tr("Modellar holati")}</h2>
-              <p>{tr("Har bir model alohida tekshiriladi.")}</p>
-            </div>
-          </div>
-          <div className="model-state-list">
-            {models.map((x) => (
-              <div className="model-state" key={x.model}>
-                <span className="model-state__name">
-                  <b>{tr(names[x.model] || x.model)}</b>
-                  <code className="dim small">{x.model}</code>
-                </span>
-                <span className="model-state__tag">
-                  {x.state === 'down' && x.since && (
-                    <span className="dim small">{tr("{v0}dan beri", { v0: fmtDuration(Date.now() / 1000 - x.since) })}</span>
-                  )}
-                  {x.state === 'fallback' && x.local && (
-                    <span className="dim small">{tr("vaqtincha tashqi provayder orqali")}</span>
-                  )}
-                  <span className={`tag ${x.state === 'up' ? 'tag--ok' : x.state === 'down' ? 'tag--bad' : 'tag--warn'}`}>
-                    <i className="req-dot" aria-hidden="true" />
-                    {tr(x.state === 'up' ? tr("Ishlayapti") : x.state === 'down' ? tr("Javob bermayapti") : x.state === 'fallback' ? tr("Zaxira rejimida") : tr("Noma'lum"))}
-                  </span>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <ChannelStatus data={chan.data} />
 
       {!h && <Loading rows={3} />}
       {h && (

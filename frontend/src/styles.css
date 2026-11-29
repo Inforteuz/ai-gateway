@@ -1352,6 +1352,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
 .status-line { display: inline-flex; align-items: center; font-size: 0.88rem; color: var(--fg-muted); }
 .status-hero { padding: clamp(32px, 6vw, 64px) 0 28px; display: grid; gap: 22px; }
 .status-hero h1 { font-size: clamp(1.8rem, 4vw, 2.6rem); }
+.status-page--app .status-hero { padding-top: 4px; }
+.status-page--app .status-hero h1 { font-size: clamp(1.5rem, 3vw, 2rem); }
 
 /* ============================================================================
    EXAMPLES
@@ -2488,17 +2490,85 @@ body {
 /* ---------- status page header ---------- */
 .status-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 
-/* ---------- status: model list ---------- */
-.model-state-list { display: grid; }
-.model-state {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 16px; flex-wrap: wrap;
-  padding: 12px 0; border-bottom: 1px solid var(--border-soft);
+/* ---------- status: channel cards (components/ChannelStatus.jsx) ---------- */
+.chan-panel { display: grid; gap: 22px; margin-top: 8px; }
+.chan-panel__head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.chan-group { display: grid; gap: 14px; }
+.chan-group__head {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 0; border: 0; background: none; color: var(--fg); cursor: pointer; text-align: left;
+  font: inherit;
 }
-.model-state:last-child { border-bottom: 0; }
-.model-state__name { display: grid; gap: 2px; min-width: 0; }
-.model-state__name b { font-size: 0.95rem; font-weight: 600; }
-.model-state__tag { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.chan-group__head .fam-mark {
+  display: inline-grid; place-items: center; flex: none;
+  width: 30px; height: 30px; padding: 6px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--bg-elev); color: var(--fg);
+}
+.chan-group__head .fam-mark svg { width: 100%; height: 100%; display: block; }
+.chan-group__head .fam-mark--plain { color: var(--primary); }
+.chan-group__head h3 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.chan-group__count {
+  font-style: normal; font-size: 0.76rem; padding: 1px 8px; border-radius: 6px;
+  background: var(--bg-sunken); color: var(--fg-subtle);
+}
+.chan-group__chev { width: 16px; height: 16px; fill: none; stroke: var(--fg-subtle); stroke-width: 2; transition: transform 0.16s; }
+.chan-group__head[aria-expanded="false"] .chan-group__chev { transform: rotate(-90deg); }
+.chan-group__head:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; border-radius: 6px; }
+.chan-group__sum { margin-left: auto; display: inline-flex; gap: 12px; font-size: 0.82rem; color: var(--fg-subtle); white-space: nowrap; }
+.chan-group__sum .has-issues { color: var(--danger); font-weight: 600; }
+/* Flex, not grid: a short last row stretches across instead of leaving one card on its own. */
+.chan-grid { display: flex; flex-wrap: wrap; gap: 14px; }
+.chan-grid > .chan-card { flex: 1 1 280px; }
+
+.chan-card {
+  display: grid; gap: 14px; align-content: start; min-width: 0;
+  padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+}
+.chan-card.is-down { border-color: color-mix(in oklab, var(--danger) 35%, var(--border)); }
+.chan-card.is-degraded { border-color: color-mix(in oklab, var(--warn) 35%, var(--border)); }
+.chan-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.chan-card__head .tag { flex: none; }
+.chan-card__name { display: grid; gap: 2px; min-width: 0; }
+.chan-card__name b { font-size: 1rem; font-weight: 700; overflow-wrap: anywhere; }
+.chan-card__name code { font-size: 0.76rem; color: var(--fg-subtle); background: none; padding: 0; overflow-wrap: anywhere; }
+.chan-card__figs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.chan-card__figs > div {
+  display: grid; gap: 4px; padding: 10px 12px; border-radius: var(--radius);
+  background: var(--bg-sunken); min-width: 0;
+}
+.chan-card__figs span { font-size: 0.76rem; color: var(--fg-muted); }
+.chan-card__figs b { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.chan-card__figs b.is-ok { color: var(--ok); }
+.chan-card__figs b.is-warn { color: var(--warn); }
+.chan-card__figs b.is-bad { color: var(--danger); }
+.chan-card__channels { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.chan-card__channels li {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px;
+  border: 1px solid var(--border); border-radius: var(--radius-pill);
+  font-size: 0.78rem; color: var(--fg-muted);
+}
+.chan-card__channels li i { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-subtle); }
+.chan-card__channels li.is-up i { background: var(--ok); }
+.chan-card__channels li.is-down i { background: var(--danger); }
+.chan-card__channels li span { color: var(--fg); font-variant-numeric: tabular-nums; }
+.chan-card__hist { display: grid; gap: 6px; }
+.chan-card__row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.76rem; color: var(--fg-muted); }
+.chan-card__row--dim { color: var(--fg-subtle); font-size: 0.7rem; }
+.chan-card__src { margin: 0; font-size: 0.74rem; color: var(--fg-subtle); }
+
+.chan-strip { display: grid; grid-template-columns: repeat(45, minmax(0, 1fr)); gap: 2px; height: 26px; }
+.chan-strip__m { display: block; border-radius: 2px; background: var(--border-strong); }
+.chan-strip__m.is-ok { background: var(--ok); }
+.chan-strip__m.is-warn { background: var(--amber); }
+.chan-strip__m.is-fail { background: var(--danger); }
+.chan-legend .chan-strip__m { display: inline-block; }
+
+@media (max-width: 560px) {
+  .chan-group__head { flex-wrap: wrap; }
+  .chan-group__sum { margin-left: 0; width: 100%; }
+  .chan-strip { gap: 1px; }
+}
 
 /* ============================================================================
    LOGIN / SIGN UP — new mockup

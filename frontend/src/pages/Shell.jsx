@@ -139,6 +139,7 @@ export default function Shell() {
             <SideLink collapsed={c} to="/app/keys" icon={<IconKey />}>{t('shell.keys')}</SideLink>
             <SideLink collapsed={c} to="/app/playground" icon={<IconZap />}>{t('shell.playground')}</SideLink>
             <SideLink collapsed={c} to="/app/catalog" icon={<IconLayers />}>{t('shell.catalog')}</SideLink>
+            <SideLink collapsed={c} to="/app/status" icon={<IconActivity />}>{tr('Kanal holati')}</SideLink>
           </div>
           <div className="side-group">
             <span className="side-group__t">{tr('Hisob va sarf')}</span>

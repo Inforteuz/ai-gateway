@@ -1,9 +1,11 @@
-"""Hourly speed check for the models served by the second source (owner's call 2026-11-29: once an hour).
+"""Hourly check of the models served by the second source and the key pool (owner's call
+2026-11-29: once an hour).
 
-A new model has no traffic yet, so the catalog showed a dash where its speed should be. Once an
-hour every listed, enabled model with provider `omni` gets one tiny request; how long it took and
-whether it answered go to `model_probes`. The catalog uses these only while a model has too few
-real requests of its own (routes_account._real_speed), and labels the figure as a check.
+Once an hour every listed, enabled model with provider `omni` or `pool` gets one tiny request,
+and so do the checked reserve rows its requests fall back to (app/channels.py). How long it
+took and whether it answered go to `model_probes`. Two readers:
+  * the catalog, while a model has too few real requests of its own (routes_account._real_speed);
+  * the public channel status page (app/channels.py), which needs a month of history.
 
 Not checked:
   * the economy (web-chat) models: automated traffic on a schedule invites captchas there, and
@@ -20,23 +22,36 @@ import time
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import capacity, catalog, refine
+from . import capacity, channels, refine
 from .db import Database
 
 log = logging.getLogger("gateway.model_probe")
 
 INTERVAL = 3600          # once an hour, as the owner chose
 FIRST_DELAY = 90         # after a restart, give the source a moment before the first round
+RETRY_EVERY = 300        # how often the loop asks whether a round is due
 GAP = 2.0                # seconds between two models, so a round never arrives as a burst
 TIMEOUT = 60.0
-KEEP_SECONDS = 7 * 86400
+KEEP_SECONDS = 31 * 86400    # the channel status page shows uptime over 30 days
 WINDOW = 24              # the figure is the median of the last day of checks
 PROMPT = "Reply with exactly one word: ok"
 
 
 def targets(db: Database) -> list[dict]:
-    rows = db.all("SELECT id, upstream_name FROM models WHERE enabled=1 AND listed=1 AND provider='omni' ORDER BY id")
-    return [dict(r) for r in rows if not catalog.reserved_id(r["id"])]
+    return channels.probe_targets(db)
+
+
+def _source(settings: dict, provider: str) -> tuple[str, dict] | None:
+    """Base URL and headers of a checked provider, or None while it is not configured."""
+    if provider == "omni":
+        if not capacity.omni_ready(settings):
+            return None
+        base, key = settings["omni_base_url"], settings["omni_api_key"]
+    else:
+        base, key = (settings.get("pool_base_url") or "").strip(), (settings.get("pool_api_key") or "").strip()
+        if not base or not key:
+            return None
+    return base.rstrip("/"), {"Authorization": f"Bearer {key}", "User-Agent": refine.USER_AGENT}
 
 
 def record(db: Database, model_id: str, ok: bool, latency_ms: int | None, error: str | None) -> None:
@@ -63,16 +78,14 @@ async def probe_once(app) -> int:
     """One round over every target. Returns how many models were checked."""
     db = app.state.db
     settings = await run_in_threadpool(db.get_settings)
-    if not capacity.omni_ready(settings):
-        return 0
-    base = settings["omni_base_url"].rstrip("/")
-    headers = {"Authorization": f"Bearer {settings['omni_api_key']}", "User-Agent": refine.USER_AGENT}
-    rows = await run_in_threadpool(targets, db)
+    sources = {p: _source(settings, p) for p in ("omni", "pool")}
+    rows = [r for r in await run_in_threadpool(targets, db) if sources.get(r["provider"])]
     if not rows or not await run_in_threadpool(_start_round, db):
         return 0
     for i, row in enumerate(rows):
         if i:
             await asyncio.sleep(GAP)
+        base, headers = sources[row["provider"]]
         started = time.monotonic()
         ok, error = False, None
         try:
@@ -97,10 +110,13 @@ async def loop(app) -> None:
     while True:
         try:
             n = await probe_once(app)
-            log.info("model speed check: %d models", n)
+            if n:
+                log.info("model speed check: %d models", n)
         except Exception as e:
             log.warning("model speed check: %s", type(e).__name__)
-        await asyncio.sleep(INTERVAL)
+        # Wake often and let _start_round decide: sleeping a full INTERVAL after a restart
+        # skipped the round that fell due meanwhile and left a gap in the status history.
+        await asyncio.sleep(RETRY_EVERY)
 
 
 def speed(db: Database, model_id: str) -> dict | None:

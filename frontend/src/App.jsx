@@ -115,6 +115,7 @@ export default function App() {
               <Route path="billing" element={<Billing />} />
               <Route path="referral" element={<Referral />} />
               <Route path="docs" element={<Docs inApp />} />
+              <Route path="status" element={<Status inApp />} />
               <Route path="account" element={<Account />} />
               <Route path="admin" element={<RequireAdmin />}>
                 <Route index element={<AdminOverview />} />

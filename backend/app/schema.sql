@@ -297,7 +297,8 @@ CREATE TABLE IF NOT EXISTS model_health (
 );
 
 -- Hourly speed checks of the models served by the second source (app/model_probe.py).
--- The catalog shows them only while a model has too few real requests. Kept 7 days.
+-- Read by the catalog (while a model has few real requests) and by the public channel
+-- status page (app/channels.py). Kept 31 days.
 CREATE TABLE IF NOT EXISTS model_probes (
   model      TEXT NOT NULL,
   ts         BIGINT NOT NULL,
