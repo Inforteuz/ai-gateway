@@ -341,7 +341,7 @@ def test_reset_apply_and_oauth_not_gated(env, cf):
     r = env.client.post("/portal/auth/password/reset", headers=CSRF,
                         json={"token": "x" * 20, "password": "yangi-parol-1"})
     assert code(r) == "invalid_token"
-    r = env.client.get("/portal/auth/telegram/callback", params={"id": "1"}, follow_redirects=False)
+    r = env.client.post("/portal/auth/telegram/callback", json={"id": "1"}, headers=CSRF, follow_redirects=False)
     assert r.status_code == 303 and "captcha" not in r.headers["location"]
     assert cf["calls"] == []
 

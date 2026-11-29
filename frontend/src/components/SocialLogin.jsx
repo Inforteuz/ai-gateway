@@ -52,11 +52,30 @@ function TelegramButton({ bot }) {
     script.setAttribute('data-size', 'large')
     script.setAttribute('data-radius', '10')
     script.setAttribute('data-userpic', 'false')
-    // After confirmation Telegram sends the browser back to this URL; the
-    // signature is verified on the server with the bot token.
-    script.setAttribute('data-auth-url', `${window.location.origin}/portal/auth/telegram/callback`)
+    window.sfTelegramAuth = async (data) => {
+      try {
+        const response = await fetch('/portal/auth/telegram/callback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-SF-CSRF': '1' },
+          credentials: 'same-origin',
+          body: JSON.stringify(data),
+        })
+        const target = new URL(response.url)
+        if (response.redirected && target.origin === window.location.origin) {
+          window.location.assign(target.pathname + target.search)
+          return
+        }
+      } catch {
+        // The login page shows a localized login failure.
+      }
+      window.location.assign('/login?oauth_error=telegram_bad_data')
+    }
+    script.setAttribute('data-onauth', 'sfTelegramAuth(user)')
     host.appendChild(script)
-    return () => { host.innerHTML = '' }
+    return () => {
+      delete window.sfTelegramAuth
+      host.innerHTML = ''
+    }
   }, [bot, lang])
 
   return <div className="social-widget" ref={box} />

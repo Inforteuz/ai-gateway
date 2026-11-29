@@ -300,9 +300,7 @@ async def password_reset_apply(body: ResetIn, db: Database = Depends(get_db)):
 
 # --- Sign-in via Google and Telegram ----------------------------------------
 #
-# Both flows work through browser redirects, so they are GET: on error the
-# user is sent back to the login page with a code (the text lives in the
-# frontend, so a fake message cannot be injected through the URL).
+# Both flows return an internal redirect with a public error code on failure.
 
 def _oauth_done(request: Request, db: Database, user_id: int) -> RedirectResponse:
     response = RedirectResponse("/app", status_code=303)
@@ -371,18 +369,26 @@ async def google_callback(request: Request, db: Database = Depends(get_db)):
     return _oauth_done(request, db, uid)
 
 
-@router.get("/telegram/callback")
-def telegram_callback(request: Request, db: Database = Depends(get_db)):
-    """Data returned by the Telegram Login Widget (via `data-auth-url`).
-
-    Nothing is trusted until the signature is verified with the bot token.
-    """
+@router.post("/telegram/callback")
+def telegram_callback(body: dict[str, str | int], request: Request, db: Database = Depends(get_db)):
+    """Accept a signed widget result over the portal's CSRF-protected POST."""
+    data = {key: str(value) for key, value in body.items()}
     try:
-        fields = oauth.verify_telegram(dict(request.query_params), oauth.telegram_token(db))
-        uid, _bonus, _new = oauth.link_or_create(
-            db, provider="telegram", external_id=str(fields["id"]), email="",
-            name=oauth.telegram_name(fields)[:80], ip=client_ip(request),
-            referral_code=_ref_code(request), device=_device(request))
+        fields = oauth.verify_telegram(data, oauth.telegram_token(db))
+        expires_at = int(fields["auth_date"]) + oauth.TELEGRAM_MAX_AGE + 1
+        digest = data["hash"].strip().lower()
+        with db.tx() as c:
+            c.execute("DELETE FROM telegram_assertions WHERE expires_at <= ?", (now(),))
+            inserted = c.execute(
+                "INSERT INTO telegram_assertions(digest, expires_at) VALUES (?,?) ON CONFLICT DO NOTHING",
+                (digest, expires_at),
+            )
+            if not inserted.rowcount:
+                return _oauth_fail("telegram_expired")
+            uid, _bonus, _new = oauth.link_or_create(
+                db, provider="telegram", external_id=str(fields["id"]), email="",
+                name=oauth.telegram_name(fields)[:80], ip=client_ip(request),
+                referral_code=_ref_code(request), device=_device(request))
+            return _oauth_done(request, db, uid)
     except ApiError as exc:
         return _oauth_fail(exc.code)
-    return _oauth_done(request, db, uid)

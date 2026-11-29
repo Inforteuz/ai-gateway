@@ -69,7 +69,7 @@ def tg_params(telegram_id="555001", *, token=BOT_TOKEN, age=0, **extra):
 
 
 def tg_login(env, params):
-    return env.client.get("/portal/auth/telegram/callback", params=params, follow_redirects=False)
+    return env.client.post("/portal/auth/telegram/callback", json=params, headers=CSRF, follow_redirects=False)
 
 
 # --- Google helpers -------------------------------------------------------------
@@ -184,6 +184,20 @@ def test_telegram_signature_must_match_bot_token(env):
     assert count_users(env) == 0 and logged_in(env) is None
 
 
+def test_telegram_callback_is_csrf_protected_and_assertions_are_single_use(env):
+    open_signup(env)
+    enable_telegram(env)
+    assertion = tg_params()
+    path = "/portal/auth/telegram/callback"
+    assert env.client.get(path, params=assertion, follow_redirects=False).status_code == 405
+    assert env.client.post(path, json=assertion, follow_redirects=False).status_code == 403
+    assert logged_in(env) is None
+    assert tg_login(env, assertion).headers["location"] == "/app"
+    logout(env)
+    assert oauth_error(tg_login(env, assertion)) == "telegram_expired"
+    assert logged_in(env) is None
+
+
 def test_telegram_stale_auth_date_is_rejected(env):
     open_signup(env)
     enable_telegram(env)
@@ -206,7 +220,7 @@ def test_telegram_second_login_reuses_same_account(env):
     tg_login(env, tg_params())
     first = logged_in(env)["id"]
     logout(env)
-    tg_login(env, tg_params())
+    tg_login(env, tg_params(age=1))
     assert logged_in(env)["id"] == first and count_users(env) == 1
     assert balance(env, first) == 10_000 * SOM   # the bonus is not granted twice
 
@@ -248,7 +262,7 @@ def test_telegram_login_works_for_linked_account_when_registration_closed(env):
     uid = logged_in(env)["id"]
     logout(env)
     env.db.set_setting("registration_open", "0")
-    assert tg_login(env, tg_params()).headers["location"] == "/app"
+    assert tg_login(env, tg_params(age=1)).headers["location"] == "/app"
     assert logged_in(env)["id"] == uid
 
 
@@ -260,7 +274,7 @@ def test_telegram_login_refused_for_suspended_account(env):
     logout(env)
     with env.db.tx() as c:
         c.execute("UPDATE users SET status='suspended' WHERE id=?", (uid,))
-    assert oauth_error(tg_login(env, tg_params())) == "account_suspended"
+    assert oauth_error(tg_login(env, tg_params(age=1))) == "account_suspended"
     assert logged_in(env) is None
 
 

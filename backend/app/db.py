@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -150,6 +150,7 @@ MIGRATIONS: dict[int, list[str]] = {
                          ('fable-5.2', 'qwen4-max', 'Fable 5.2', 180000, 900000))
                  AS aliases(id, upstream, label, input_price, output_price)
             ON CONFLICT (id) DO NOTHING"""],
+    17: [],  # Telegram login assertion replay protection (schema.sql).
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same
