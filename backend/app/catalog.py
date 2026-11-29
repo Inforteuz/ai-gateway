@@ -4,8 +4,27 @@ from __future__ import annotations
 from typing import Any
 
 from . import billing
+from .db import now
 
 REASONING_LEVELS = ["none", "low", "medium", "high"]
+
+
+def provision_fable_aliases(db) -> None:
+    """Create disabled platform aliases while preserving existing operator changes."""
+    aliases = (
+        ("fable-5.1", "qwen3.8-max", "Fable 5.1", 120_000, 600_000),
+        ("fable-5.2", "qwen4-max", "Fable 5.2", 180_000, 900_000),
+    )
+    with db.tx() as c:
+        for model_id, upstream, name, price_in, price_out in aliases:
+            c.execute("""INSERT INTO models
+                         (id, upstream_name, display_name, family, description, description_ru, description_en,
+                          price_in_per_1m, price_out_per_1m, provider, enabled, created_at)
+                         VALUES (?, ?, ?, 'claude', ?, ?, ?, ?, ?, 'omni', 0, ?)
+                         ON CONFLICT (id) DO NOTHING""",
+                      (model_id, upstream, name, "AI Collections platformasining model taxallusi.",
+                       "Псевдоним модели на платформе AI Collections.", "AI Collections platform model alias.",
+                       price_in * billing.MICRO, price_out * billing.MICRO, now()))
 
 
 def reserved_id(model_id: str) -> bool:

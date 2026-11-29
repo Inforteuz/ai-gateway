@@ -1,15 +1,13 @@
 import httpx
 import pytest
 
-from app import db, fx
+from app import catalog, fx
 from .conftest import SOM, add_key, add_user, bearer
 
 
 @pytest.fixture
 def aliases(env):
-    with env.db.tx() as c:
-        for sql in db.MIGRATIONS[16]:
-            c.execute(sql)
+    catalog.provision_fable_aliases(env.db)
     return env
 
 
@@ -24,8 +22,7 @@ def test_alias_routes_at_its_fixed_catalog_price(aliases, model_id, upstream, na
     assert before["upstream_name"] == upstream and before["description_en"].endswith("model alias.")
     with env.db.tx() as c:
         c.execute("UPDATE models SET enabled=1 WHERE id=?", (model_id,))
-        for sql in db.MIGRATIONS[16]:
-            c.execute(sql)
+    catalog.provision_fable_aliases(env.db)
     fx.reprice(env.db, rate=fx.FALLBACK_RATE, pct=130)
     env.db.set_setting("omni_base_url", "https://router.example/v1")
     env.db.set_setting("omni_api_key", "fixture")

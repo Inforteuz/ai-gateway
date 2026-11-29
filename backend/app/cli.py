@@ -10,7 +10,7 @@ import argparse
 import re
 import sys
 
-from . import security
+from . import catalog, security
 from .common import ApiError, create_user
 from .config import Config
 from .db import from_config, now
@@ -34,8 +34,18 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--email", required=True)
     k.add_argument("--name", default="Eski kalit (nginx)")
 
+    sub.add_parser("provision-fable")
+
     args = p.parse_args(argv)
     db = from_config(Config())
+
+    if args.cmd == "provision-fable":
+        try:
+            catalog.provision_fable_aliases(db)
+        finally:
+            db.close()
+        print("Fable catalog entries provisioned. New entries start disabled.")
+        return 0
 
     if args.cmd == "create-admin":
         password = args.password or security.new_temp_password()
