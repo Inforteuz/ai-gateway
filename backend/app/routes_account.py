@@ -118,8 +118,12 @@ def _real_speed(db: Database) -> dict[str, dict]:
                         "success_rate": round(len(done) / len(jobs), 3), "samples": len(done)}
     # A model with too few real requests (new, or quiet) shows the hourly check instead, marked
     # as such: a dash told clients nothing about a model that answers in two seconds.
+    # Pictures and clips get the same fallback from a one-off check (a real generation, recorded
+    # by hand: a scheduled one would spend credit every hour).
     for r in model_rows:
-        if r["id"] not in out and r["provider"] == "omni":
+        if r["id"] not in out and (r["provider"] == "omni" or r["id"] in media
+                                   or (r["provider"] == "cluster" and r["upstream_name"] in catalog.VIDEO_UPSTREAMS)
+                                   or (r["provider"] == "external" and r["upstream_name"] in catalog.EXT_VIDEO_UPSTREAMS)):
             checked = model_probe.speed(db, r["id"])
             if checked:
                 out[r["id"]] = checked
