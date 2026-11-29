@@ -620,3 +620,31 @@ def test_forced_variant_bypasses_cache(cluster_client):
     assert r.json()["choices"][0]["message"]["content"] == "variant javobi"
     r, bal = cluster_client([], {"messages": MSG})                       # a plain request still gets the main answer
     assert r.json()["cached"] is True and r.json()["choices"][0]["message"]["content"] == "asosiy javob"
+
+
+
+def test_settings_reader_cannot_restore_a_snapshot_after_a_write(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    db = env.db
+    original_all = db.all
+    db.set_setting("fastpath_enabled", "1")
+    read_old = Event()
+    release_reader = Event()
+
+    def delayed_all(query, *args, **kwargs):
+        rows = original_all(query, *args, **kwargs)
+        if query == "SELECT key, value FROM settings" and not read_old.is_set():
+            read_old.set()
+            assert release_reader.wait(timeout=5)
+        return rows
+
+    monkeypatch.setattr(db, "all", delayed_all)
+    with ThreadPoolExecutor(1) as worker:
+        delayed = worker.submit(db.get_settings)
+        assert read_old.wait(timeout=5)
+        db.set_setting("fastpath_enabled", "0")
+        release_reader.set()
+        assert delayed.result()["fastpath_enabled"] == "1"
+    assert db.get_settings()["fastpath_enabled"] == "0"

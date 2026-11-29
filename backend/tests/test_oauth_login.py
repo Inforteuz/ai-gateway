@@ -217,10 +217,11 @@ def test_telegram_callback_is_refused_when_not_configured(env):
 def test_telegram_second_login_reuses_same_account(env):
     open_signup(env)
     enable_telegram(env)
-    tg_login(env, tg_params())
+    first_assertion = tg_params()
+    tg_login(env, first_assertion)
     first = logged_in(env)["id"]
     logout(env)
-    tg_login(env, tg_params(age=1))
+    tg_login(env, tg_params(auth_date=str(int(first_assertion["auth_date"]) - 1)))
     assert logged_in(env)["id"] == first and count_users(env) == 1
     assert balance(env, first) == 10_000 * SOM   # the bonus is not granted twice
 
@@ -258,23 +259,25 @@ def test_telegram_cannot_open_account_when_registration_closed(env):
 def test_telegram_login_works_for_linked_account_when_registration_closed(env):
     open_signup(env, bonus_som=0)
     enable_telegram(env)
-    tg_login(env, tg_params())
+    first_assertion = tg_params()
+    tg_login(env, first_assertion)
     uid = logged_in(env)["id"]
     logout(env)
     env.db.set_setting("registration_open", "0")
-    assert tg_login(env, tg_params(age=1)).headers["location"] == "/app"
+    assert tg_login(env, tg_params(auth_date=str(int(first_assertion["auth_date"]) - 1))).headers["location"] == "/app"
     assert logged_in(env)["id"] == uid
 
 
 def test_telegram_login_refused_for_suspended_account(env):
     open_signup(env, bonus_som=0)
     enable_telegram(env)
-    tg_login(env, tg_params())
+    first_assertion = tg_params()
+    tg_login(env, first_assertion)
     uid = logged_in(env)["id"]
     logout(env)
     with env.db.tx() as c:
         c.execute("UPDATE users SET status='suspended' WHERE id=?", (uid,))
-    assert oauth_error(tg_login(env, tg_params(age=1))) == "account_suspended"
+    assert oauth_error(tg_login(env, tg_params(auth_date=str(int(first_assertion["auth_date"]) - 1)))) == "account_suspended"
     assert logged_in(env) is None
 
 

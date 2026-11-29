@@ -416,7 +416,8 @@ class Database:
         # Writers must not hold pooled connections while queueing: take the in-process lock first.
         self._write_lock = threading.Lock()
         self.serial_tables: frozenset[str] = frozenset()
-        self._settings_cache: tuple[float, dict[str, str]] | None = None
+        self._settings_generation = object()
+        self._settings_cache: tuple[object, float, dict[str, str]] | None = None
         try:
             self._init(auto_migrate, app_role)
         except BaseException:
@@ -495,22 +496,24 @@ class Database:
     SETTINGS_TTL = 2.0
 
     def get_settings(self) -> dict[str, str]:
-        if self._tx.get() is None:
+        cacheable = self._tx.get() is None
+        generation = self._settings_generation
+        if cacheable:
             cached = self._settings_cache
-            if cached is not None and cached[0] > time.monotonic():
-                return dict(cached[1])
+            if cached is not None and cached[0] is generation and cached[1] > time.monotonic():
+                return dict(cached[2])
         fresh = {r["key"]: r["value"] for r in self.all("SELECT key, value FROM settings")}
-        if self._tx.get() is None:
-            self._settings_cache = (time.monotonic() + self.SETTINGS_TTL, fresh)
+        if cacheable and generation is self._settings_generation:
+            self._settings_cache = (generation, time.monotonic() + self.SETTINGS_TTL, fresh)
         return dict(fresh)
 
     def set_setting(self, key: str, value: str) -> None:
-        self._settings_cache = None
         with self.tx() as c:
             c.execute(
                 "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (key, value),
             )
+        self._settings_generation = object()
         self._settings_cache = None
 
     def setting_int(self, key: str) -> int:
