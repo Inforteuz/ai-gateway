@@ -366,6 +366,22 @@
 .cat-tabs button i { font-style: normal; font-size: 0.76rem; padding: 1px 7px; border-radius: 6px; background: var(--bg-sunken); color: var(--fg-subtle); }
 .cat-tabs button.is-on i { background: var(--bg-elev); color: var(--primary); }
 
+/* Brand section above each group of model cards. The count reuses the tab badge so the
+   page keeps one way of showing "how many". */
+.console .fam-head {
+  display: flex; align-items: baseline; gap: 10px;
+  margin: 26px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
+}
+/* Each .fam-head is the first child of its own <section>, so the top gap is cleared on
+   the first section instead. */
+.console section:first-of-type > .fam-head { margin-top: 0; }
+.console .fam-head h3 { margin: 0; font-size: 1rem; font-weight: 650; color: var(--fg); }
+.console .fam-head i {
+  font-style: normal; font-size: 0.76rem; padding: 1px 7px;
+  border-radius: 6px; background: var(--bg-sunken); color: var(--fg-subtle);
+}
+.console .fam-note { margin: -4px 0 14px; max-width: 70ch; font-size: 0.88rem; line-height: 1.5; color: var(--fg-muted); }
+
 .console .price-list { grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 16px; }
 .console .price-row--link {
   display: flex; flex-direction: column; align-items: stretch; gap: 14px;

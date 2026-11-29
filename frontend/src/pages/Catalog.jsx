@@ -39,6 +39,23 @@ function hintOf(m) {
 }
 
 
+// Brand groups. The key is `family` as the API sends it; the label is the brand the
+// model actually belongs to, which the catalog has named openly since 2026-11-29.
+// `economy` is the low-price group: answers take longer, and the note says only that.
+// Models with no family (pictures, clips) fall into the last group.
+const FAMILY_LABELS = {
+  claude: 'Claude',
+  gpt: 'GPT',
+  grok: 'Grok',
+  gemini: 'Gemini',
+  deepseek: 'DeepSeek',
+  economy: 'Tejamkor',
+}
+const FAMILY_ORDER = ['claude', 'gpt', 'grok', 'gemini', 'deepseek', 'economy']
+const FAMILY_NOTES = {
+  economy: "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.",
+}
+
 // Tabs by what the model makes. Upstream origin is deliberately not a filter.
 const KINDS = [
   ['', 'Barchasi'],
@@ -82,6 +99,28 @@ export default function Catalog() {
     if (sort === 'fast') out = [...out].sort((a, b) => (a.measured?.typical_latency_ms ?? 1e9) - (b.measured?.typical_latency_ms ?? 1e9))
     return out
   }, [all, q, tag, sort, kind])
+
+  // Brands keep their own section so a long catalog stays scannable. With the default
+  // sort the brands keep a fixed order; with another sort a brand sits where its first
+  // model lands, so "cheapest first" or "fastest first" moves whole brands too. The
+  // family-less models (pictures, clips) always sit at the end.
+  const groups = useMemo(() => {
+    const by = new Map()
+    for (const m of list) {
+      const key = m.family || ''
+      if (!by.has(key)) by.set(key, [])
+      by.get(key).push(m)
+    }
+    const rank = (key) => {
+      if (key === '') return Infinity
+      const i = FAMILY_ORDER.indexOf(key)
+      return i === -1 ? FAMILY_ORDER.length : i
+    }
+    const out = [...by.entries()].map(([key, items]) => ({ key, items }))
+    return sort === 'default'
+      ? out.sort((a, b) => rank(a.key) - rank(b.key))
+      : out.sort((a, b) => (a.key === '' ? 1 : b.key === '' ? -1 : 0))
+  }, [list, sort])
 
   return (
     <>
@@ -132,9 +171,15 @@ export default function Catalog() {
         <div className="empty"><b>{tr("Mos model topilmadi")}</b><span>{tr("Qidiruv so'zini yoki filtrni o'zgartiring.")}</span></div>
       )}
 
-      {list.length > 0 && (
+      {groups.map(({ key, items }) => (
+        <section key={key || 'other'}>
+          <div className="fam-head">
+            <h3>{key ? tr(FAMILY_LABELS[key] || key) : tr("Rasm va video")}</h3>
+            <i>{items.length}</i>
+          </div>
+          {FAMILY_NOTES[key] && <p className="fam-note">{tr(FAMILY_NOTES[key])}</p>}
         <div className="price-list">
-          {list.map((m) => {
+          {items.map((m) => {
             const h = hintOf(m)
             const b = (bench.data?.items || []).find((x) => x.id === m.id)
             const free = freeMode || (m.price_in_per_1m === 0 && m.price_out_per_1m === 0)
@@ -221,7 +266,8 @@ export default function Catalog() {
             )
           })}
         </div>
-      )}
+        </section>
+      ))}
 
       <div className="block">
         <div className="block-head"><h2>{tr("Narx qanday hisoblanadi")}</h2></div>

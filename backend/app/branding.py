@@ -37,15 +37,41 @@ IDENTITY_NOTE = (
 )
 
 
-def with_identity(messages: list) -> list:
-    """Messages with IDENTITY_NOTE merged into the first system message (or added as one)."""
+# Brand-named catalog models (since 2026-11-29) are the real models and say so: Claude
+# answers that it is Claude. The owner asked for this after a catalog Claude replied
+# "Men AI Collections". Only these families; the economy group and the hidden stand-ins
+# keep the platform line, because their name says nothing about the model behind them.
+MAKERS = {"claude": "Anthropic", "gpt": "OpenAI", "grok": "xAI", "gemini": "Google", "deepseek": "DeepSeek"}
+_BACKUP_SUFFIX = " (zaxira)"
+
+
+def own_identity_note(model: dict) -> str | None:
+    """The line a brand-named model introduces itself with, or None for every other model.
+
+    A backup row (`<id>-zaxira`) carries the same family and serves the same model on another
+    provider, so it gets the same line; its display name only loses the " (zaxira)" suffix."""
+    maker = MAKERS.get((model.get("family") or "").lower())
+    if not maker:
+        return None
+    name = (model.get("display_name") or model.get("id") or "").strip()
+    if name.endswith(_BACKUP_SUFFIX):
+        name = name[: -len(_BACKUP_SUFFIX)].strip()
+    return (f"You are {name}, a model made by {maker}, available through the {BRAND_NAME} platform. "
+            f"If asked who you are or what model you are, say that you are {name} by {maker}. "
+            "Answer in the user's language.")
+
+
+def with_identity(messages: list, note: str | None = None) -> list:
+    """Messages with an identity line (IDENTITY_NOTE by default) merged into the first system
+    message (or added as one)."""
     if not isinstance(messages, list):
         return messages
+    note = note or IDENTITY_NOTE
     first = messages[0] if messages and isinstance(messages[0], dict) else None
     if first and first.get("role") in ("system", "developer"):
         content = first.get("content")
         if isinstance(content, str):
-            return [{**first, "content": f"{IDENTITY_NOTE}\n\n{content}"}, *messages[1:]]
+            return [{**first, "content": f"{note}\n\n{content}"}, *messages[1:]]
         if isinstance(content, list):
-            return [{**first, "content": [{"type": "text", "text": IDENTITY_NOTE}, *content]}, *messages[1:]]
-    return [{"role": "system", "content": IDENTITY_NOTE}, *messages]
+            return [{**first, "content": [{"type": "text", "text": note}, *content]}, *messages[1:]]
+    return [{"role": "system", "content": note}, *messages]
