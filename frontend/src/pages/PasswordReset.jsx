@@ -1,11 +1,11 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 // Password reset. ONE page handles both steps:
-//   no `?token=` in the URL -> ask for the email, a link is sent via Telegram
-//   `?token=` present       -> ask for the new password
+//   without a token -> request a reset link
+//   with a token -> ask for the new password
 // Two separate pages are unnecessary and would confuse users: they land here
 // by tapping the link in Telegram.
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { useSite } from '../auth.js'
 import { LangSwitch, Logo, PasswordInput } from '../components/ui.jsx'
@@ -34,8 +34,8 @@ export default function PasswordReset() {
   useLocaleRefresh()
   const site = useSite()
   const t = useT()
-  const [params] = useSearchParams()
-  const token = params.get(tr("token")) || ''
+  const { hash, search } = useLocation()
+  const token = new URLSearchParams(hash.slice(1)).get('token') || new URLSearchParams(search).get('token') || ''
   const nav = useNavigate()
 
   // Check whether the link is still valid as soon as the page opens. Otherwise
@@ -44,7 +44,7 @@ export default function PasswordReset() {
   useEffect(() => {
     if (!token) return
     let alive = true
-    api.get(`/portal/auth/password/reset-check?token=${encodeURIComponent(token)}`)
+    api.post('/portal/auth/password/reset-check', { token })
       .then((r) => { if (alive) setTokenState(r.valid ? 'valid' : 'expired') })
       .catch(() => { if (alive) setTokenState('expired') })
     return () => { alive = false }

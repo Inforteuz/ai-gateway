@@ -59,20 +59,12 @@ def create_request(db: Database, email: str, ip: str | None) -> tuple[int, str] 
     account is not found, has no Telegram linked, or has no password. The
     caller MUST return the same response in every case.
     """
-    row = db.one(
-        "SELECT id, telegram_id, password_hash, status FROM users WHERE email=?",
-        (email.strip(),))
-    if row is None or row["status"] != "active":
-        return None
-    if not row["telegram_id"]:
-        return None
-    if not security.has_password(row["password_hash"]):
-        # External account: no password to reset
-        return None
-
     token = secrets.token_urlsafe(32)
     ts = int(time.time())
     with db.tx() as c:
+        row = db.one("SELECT id, telegram_id, password_hash, status FROM users WHERE email=?", (email.strip(),))
+        if not row or row["status"] != "active" or not row["telegram_id"] or not security.has_password(row["password_hash"]):
+            return None
         # Invalidate older unused links
         c.execute("DELETE FROM password_resets WHERE user_id=? AND used_at IS NULL",
                   (row["id"],))
@@ -101,16 +93,20 @@ def reset_password(db: Database, token: str, new_password: str) -> bool:
     if uid is None:
         return False
     token_hash = security.sha256_hex(token)
-    ts = int(time.time())
+    new_hash = security.hash_password(new_password)
     with db.tx() as c:
-        # Race protection: mark as used only if it is still unused.
+        ts = int(time.time())
+        user = db.one("SELECT password_hash, status FROM users WHERE id=?", (uid,))
+        if not user or user["status"] != "active" or not security.has_password(user["password_hash"]):
+            return False
+        # A concurrent reset, account link or expiry may invalidate the token.
         cur = c.execute(
-            "UPDATE password_resets SET used_at=? WHERE token_hash=? AND used_at IS NULL",
-            (ts, token_hash))
+            "UPDATE password_resets SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>=?",
+            (ts, token_hash, ts))
         if cur.rowcount == 0:
             return False
         c.execute("UPDATE users SET password_hash=? WHERE id=?",
-                  (security.hash_password(new_password), uid))
+                  (new_hash, uid))
         # A reset may mean the account was compromised: sign out everywhere.
         c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
     log.info("password reset user_id=%s", uid)

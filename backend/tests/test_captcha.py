@@ -336,6 +336,24 @@ def test_forgot_with_valid_captcha_same_answer(env, cf):
     assert a.status_code == b.status_code == 200 and a.json() == b.json()
 
 
+def test_password_reset_check_uses_a_csrf_protected_body(env):
+    from app import password_reset
+
+    uid = add_user(env)
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET telegram_id='1234' WHERE id=?", (uid,))
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    _, token = password_reset.create_request(env.db, email, None)
+    path = "/portal/auth/password/reset-check"
+    assert env.client.get(path, params={"token": token}).status_code == 405
+    assert env.client.post(path, json={"token": token}).status_code == 403
+    assert env.client.post(path, json={"token": token}, headers=CSRF).json() == {"valid": True}
+    result = env.client.post("/portal/auth/password/reset", headers=CSRF,
+                             json={"token": token, "password": "new-example-password"})
+    assert result.status_code == 200
+    assert env.client.post(path, json={"token": token}, headers=CSRF).json() == {"valid": False}
+
+
 def test_reset_apply_and_oauth_not_gated(env, cf):
     """The token link and the Google/Telegram flows keep working without captcha."""
     r = env.client.post("/portal/auth/password/reset", headers=CSRF,

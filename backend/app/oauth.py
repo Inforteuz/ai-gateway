@@ -288,6 +288,7 @@ def link_or_create(db, *, provider: str, external_id: str, email: str, name: str
                 c.execute(f"UPDATE users SET {', '.join(updates)} WHERE id=?", (*args, row["id"]))
                 if revoke_credentials:
                     c.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
+                    c.execute("DELETE FROM password_resets WHERE user_id=?", (row["id"],))
                     c.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE user_id=? AND status='active'",
                               (now(), row["id"]))
             return row["id"], 0, False

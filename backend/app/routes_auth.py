@@ -99,8 +99,10 @@ def login(body: LoginIn, request: Request, response: Response, db: Database = De
                        "rate_limit_error", {"Retry-After": "900"})
     _login_captcha(request, db, body.captcha_token, ip, email)
     row = db.one("SELECT * FROM users WHERE email=?", (email,))
-    ok = security.verify_password(body.password, row["password_hash"] if row else security.DUMMY_HASH)
-    if not row or not ok:
+    password_hash = row["password_hash"] if row else None
+    has_password = security.has_password(password_hash)
+    ok = security.verify_password(body.password, password_hash if has_password else security.DUMMY_HASH)
+    if not has_password or not ok:
         limiter.hit(("ip", ip))
         limiter.hit(("email", email))
         raise ApiError(401, "invalid_credentials", "Email yoki parol noto'g'ri.", "authentication_error")
@@ -227,8 +229,11 @@ class ForgotIn(BaseModel):
     captcha_token: str = CaptchaField
 
 
-class ResetIn(BaseModel):
+class ResetTokenIn(BaseModel):
     token: str = Field(min_length=10, max_length=200)
+
+
+class ResetIn(ResetTokenIn):
     password: str = Field(min_length=8, max_length=200)
 
 
@@ -268,7 +273,7 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
     if not base:
         log.warning("password reset: site_base_url / SF_SITE_URL is not set, link not sent")
         return FORGOT_RESPONSE
-    link = f"{base}/reset-password?token={token}"
+    link = f"{base}/reset-password#token={token}"
     try:
         r = await request.app.state.notify_http.post(
             f"https://api.telegram.org/bot{bot_token}/sendMessage",
@@ -281,11 +286,11 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
     return FORGOT_RESPONSE
 
 
-@router.get("/password/reset-check")
-async def password_reset_check(token: str, db: Database = Depends(get_db)):
+@router.post("/password/reset-check")
+async def password_reset_check(body: ResetTokenIn, db: Database = Depends(get_db)):
     """Whether the link is still valid when the page opens, so the user does not
     see 'link expired' only after typing the new password."""
-    uid = await run_in_threadpool(password_reset.check_token, db, token)
+    uid = await run_in_threadpool(password_reset.check_token, db, body.token)
     return {"valid": uid is not None}
 
 
