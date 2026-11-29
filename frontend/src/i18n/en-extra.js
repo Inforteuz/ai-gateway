@@ -2060,4 +2060,12 @@ export default {
   "Suv osti": "Underwater",
   "Kechga kirgan shahar": "City at dusk",
   "Kapalak": "Butterfly",
+  "Ko'rsatmaga amal qilish": "Following instructions",
+  "Kod": "Code",
+  "Mantiq": "Logic",
+  "Matematika": "Math",
+  "Yechdi": "Solved",
+  "Yechmadi": "Not solved",
+  "Yig'ish": "Collapse",
+  "Hammasini ko‘rsatish ({v0})": "Show all ({v0})",
 }

@@ -2060,4 +2060,12 @@ export default {
   "Suv osti": "Suv osti",
   "Kechga kirgan shahar": "Kechga kirgan shahar",
   "Kapalak": "Kapalak",
+  "Ko'rsatmaga amal qilish": "Ko'rsatmaga amal qilish",
+  "Kod": "Kod",
+  "Mantiq": "Mantiq",
+  "Matematika": "Matematika",
+  "Yechdi": "Yechdi",
+  "Yechmadi": "Yechmadi",
+  "Yig'ish": "Yig'ish",
+  "Hammasini ko‘rsatish ({v0})": "Hammasini ko‘rsatish ({v0})",
 }

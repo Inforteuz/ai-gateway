@@ -250,9 +250,9 @@ export default {
   'landing.ctaDocs': 'Hujjat',
 
   'bench.overallAria': 'Modellarning umumiy sinov natijasi',
-  'bench.overallCaption': "Foiz — to'g'ri bajarilgan topshiriqlar ulushi. Ustun ostida aniq son.",
+  'bench.overallCaption': "Foiz — to'g'ri bajarilgan topshiriqlar ulushi. Bir xil natija olgan modellar bir qatorda.",
   'bench.categoryAria': "Modellarning yo'nalishlar bo'yicha natijasi",
-  'bench.categoryCaption': 'Ustun ustiga sichqonchani olib borsangiz aniq son chiqadi.',
+  'bench.categoryCaption': "Har bir yo'nalishda: ✓ yechdi, ✗ yechmadi. Tartib umumiy natija bo'yicha.",
 
   'receipt.sample.a91f3c': 'Toshkent haqida bir jumlada ayt.',
   'receipt.sample.3be07d': 'Bu gapni ruscha tarjima qil: Xush kelibsiz!',

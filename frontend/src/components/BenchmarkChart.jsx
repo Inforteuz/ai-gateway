@@ -1,10 +1,14 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, useT } from '../i18n/index.jsx'
 import { useState } from 'react'
-import { useT } from '../i18n/index.jsx'
 
-// Category colors: fixed order, never rotated.
-// Values come from a validated palette: adjacent pairs stay distinguishable
-// even with color vision deficiency.
+// Benchmark results (data: /portal/benchmark). The catalog holds ~40 models, so one bar per
+// model no longer fits: the names ran into each other and "100" was cut to "00" inside thin
+// bars. Both views are now HTML that grows downward instead of squeezing sideways:
+//   * OverallChart: one row per score level, with the models that reached it as chips;
+//   * CategoryChart: a table, a row per model and a column per area, each cell solved or not.
+// Area names are server data in Uzbek; tr() gives the reader's language where a key exists.
+
+// Kept for callers that colour series by area: fixed order, never rotated.
 const SERIES = [
   { light: '#2a78d6', dark: '#3987e5' },  // blue
   { light: '#eb6834', dark: '#d95926' },  // orange
@@ -14,177 +18,101 @@ const SERIES = [
   { light: '#008300', dark: '#008300' },  // green
 ]
 
-const BAR_MAX = 24        // max bar thickness
-const GAP = 2             // gap between adjacent bars
-const RADIUS = 4          // bar tip corner radius
+const COLLAPSED_ROWS = 12
+const nameOf = (m) => m.display_name || m.id
+const byScore = (a, b) => b.ratio - a.ratio || nameOf(a).localeCompare(nameOf(b))
+const pct = (r) => `${Math.round(r * 100)}%`
+const level = (r) => (r >= 0.999 ? 'is-ok' : r >= 0.5 ? 'is-warn' : 'is-bad')
 
-/** Bar: rounded tip, square base (flush with the baseline). */
-function Bar({ x, y, w, h, fill, opacity = 1 }) {
-  useLocaleRefresh()
-  if (h <= 0) return null
-  const r = Math.min(RADIUS, w / 2, h)
-  const d = `M${x},${y + h} L${x},${y + r} Q${x},${y} ${x + r},${y}`
-    + ` L${x + w - r},${y} Q${x + w},${y} ${x + w},${y + r}`
-    + ` L${x + w},${y + h} Z`
-  return <path d={d} fill={fill} opacity={opacity} />
-}
-
-/**
- * Overall score: a single row, in descending order.
- * Single series, so no legend is needed: the heading says it all.
- */
+/** Overall score: models that reached the same score share one row, best first. */
 export function OverallChart({ items, highlight }) {
   useLocaleRefresh()
-  const [hover, setHover] = useState(null)
   const t = useT()
   if (!items?.length) return null
-
-  const W = 760, H = 300
-  const pad = { top: 28, right: 12, bottom: 64, left: 40 }
-  const innerW = W - pad.left - pad.right
-  const innerH = H - pad.top - pad.bottom
-  const sorted = [...items].sort((a, b) => b.ratio - a.ratio)
-  const slot = innerW / sorted.length
-  const bar = Math.min(BAR_MAX * 1.6, slot - GAP * 2)
-
+  const rows = []
+  for (const m of [...items].sort(byScore)) {
+    const key = `${m.correct}/${m.total}`
+    const last = rows[rows.length - 1]
+    if (last && last.key === key) last.models.push(m)
+    else rows.push({ key, ratio: m.ratio, models: [m] })
+  }
   return (
-    <figure className="viz" style={{ margin: 0 }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img"
-           aria-label={t('bench.overallAria')}>
-        {/* Gridlines, thin enough to stay unobtrusive */}
-        {[0, 25, 50, 75, 100].map((v) => {
-          const y = pad.top + innerH - (v / 100) * innerH
-          return (
-            <g key={v}>
-              <line x1={pad.left} y1={y} x2={W - pad.right} y2={y}
-                    stroke="var(--border)" strokeWidth="1" />
-              <text x={pad.left - 8} y={y + 4} textAnchor="end"
-                    fontSize="11" fill="var(--fg-subtle)">{tr(v)}</text>
-            </g>
-          )
-        })}
-
-        {sorted.map((m, i) => {
-          const h = Math.max(2, (m.ratio) * innerH)
-          const x = pad.left + i * slot + (slot - bar) / 2
-          const y = pad.top + innerH - h
-          const isHighlighted = m.id === highlight
-          const isHovered = hover === m.id
-          return (
-            <g key={m.id}
-               onMouseEnter={() => setHover(m.id)}
-               onMouseLeave={() => setHover(null)}>
-              {/* Enlarged hit area, so hover works even if the pointer misses the bar */}
-              <rect x={pad.left + i * slot} y={pad.top} width={slot} height={innerH}
-                    fill="transparent" />
-              <Bar x={x} y={y} w={bar} h={h}
-                     fill={isHighlighted ? 'var(--primary)' : 'var(--viz-1)'}
-                     opacity={isHovered ? 1 : (isHighlighted ? 1 : 0.88)} />
-              {/* Value inside the bar, as in the mockup */}
-              <text x={x + bar / 2} y={y + 20} textAnchor="middle"
-                    fontSize="14" fontWeight="600" fill="#fff">
-                {Math.round(m.ratio * 100)}
-              </text>
-              <text x={x + bar / 2} y={H - pad.bottom + 18} textAnchor="middle"
-                    fontSize="11" fill="var(--fg-muted)">{tr(m.id)}</text>
-              <text x={x + bar / 2} y={H - pad.bottom + 32} textAnchor="middle"
-                    fontSize="10" fill="var(--fg-subtle)">
-                {tr(m.correct)}/{tr(m.total)}
-              </text>
-            </g>
-          )
-        })}
-      </svg>
-      <figcaption className="muted small" style={{ marginTop: 6 }}>
-        {t('bench.overallCaption')}
-      </figcaption>
+    <figure className="bench-levels" aria-label={t('bench.overallAria')}>
+      {rows.map((r) => (
+        <div key={r.key} className="bench-level">
+          <div className="bench-level__score">
+            <b className={level(r.ratio)}>{pct(r.ratio)}</b>
+            <span>{r.key}</span>
+          </div>
+          <div className="bench-level__body">
+            <div className="bench-level__bar" aria-hidden="true">
+              <i className={level(r.ratio)} style={{ width: `${Math.max(2, r.ratio * 100)}%` }} />
+            </div>
+            <ul className="bench-chips">
+              {r.models.map((m) => (
+                <li key={m.id} className={m.id === highlight ? 'is-on' : ''}>{nameOf(m)}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      ))}
+      <figcaption className="muted small">{t('bench.overallCaption')}</figcaption>
     </figure>
   )
 }
 
-/**
- * Per-category comparison: grouped bars.
- * More than two series, so a legend is required.
- */
+function Cell({ sc }) {
+  if (!sc) return <td className="bench-cell is-none">—</td>
+  const full = sc.correct === sc.total
+  const none = sc.correct === 0
+  const label = full ? tr('Yechdi') : none ? tr('Yechmadi') : `${sc.correct}/${sc.total}`
+  return (
+    <td className={`bench-cell ${full ? 'is-ok' : none ? 'is-bad' : 'is-warn'}`} title={`${sc.correct}/${sc.total}`}>
+      <span aria-hidden="true">{full ? '✓' : none ? '✗' : `${sc.correct}/${sc.total}`}</span>
+      <span className="sr-only">{label}</span>
+    </td>
+  )
+}
+
+/** Per-area results: a row per model, a column per area. Long lists start folded. */
 export function CategoryChart({ items, categories, highlight }) {
   useLocaleRefresh()
-  const [hover, setHover] = useState(null)
   const t = useT()
+  const [all, setAll] = useState(false)
   if (!items?.length || !categories?.length) return null
-
-  const W = 860, H = 340
-  const pad = { top: 24, right: 12, bottom: 96, left: 40 }
-  const innerW = W - pad.left - pad.right
-  const innerH = H - pad.top - pad.bottom
-  const groupW = innerW / items.length
-  const bar = Math.min(BAR_MAX, (groupW - 16) / categories.length - GAP)
-
+  const sorted = [...items].sort(byScore)
+  const folded = !all && sorted.length > COLLAPSED_ROWS + 2
+  const shown = folded
+    ? sorted.filter((m, i) => i < COLLAPSED_ROWS || m.id === highlight)
+    : sorted
   return (
-    <figure className="viz" style={{ margin: 0 }}>
-      <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img"
-           aria-label={t('bench.categoryAria')}>
-        {[0, 50, 100].map((v) => {
-          const y = pad.top + innerH - (v / 100) * innerH
-          return (
-            <g key={v}>
-              <line x1={pad.left} y1={y} x2={W - pad.right} y2={y}
-                    stroke="var(--border)" strokeWidth="1" />
-              <text x={pad.left - 8} y={y + 4} textAnchor="end"
-                    fontSize="11" fill="var(--fg-subtle)">{tr(v)}</text>
-            </g>
-          )
-        })}
-
-        {items.map((m, gi) => (
-          <g key={m.id}>
-            {categories.map((k, ci) => {
-              const sc = m.scores?.[k]
-              if (!sc) return null
-              const h = Math.max(2, sc.ratio * innerH)
-              const x = pad.left + gi * groupW + 8 + ci * (bar + GAP)
-              const y = pad.top + innerH - h
-              const dimmed = hover && hover !== k
-              return (
-                <g key={k}
-                   onMouseEnter={() => setHover(k)}
-                   onMouseLeave={() => setHover(null)}>
-                  <Bar x={x} y={y} w={bar} h={h}
-                         fill={`var(--viz-${ci + 1})`}
-                         opacity={dimmed ? 0.25 : 1} />
-                  <title>{`${m.id} · ${k}: ${sc.correct}/${sc.total}`}</title>
-                </g>
-              )
-            })}
-            <text x={pad.left + gi * groupW + groupW / 2} y={H - pad.bottom + 18}
-                  textAnchor="middle" fontSize="11"
-                  fill={m.id === highlight ? 'var(--fg)' : 'var(--fg-muted)'}
-                  fontWeight={m.id === highlight ? 600 : 400}>
-              {tr(m.id)}
-            </text>
-          </g>
-        ))}
-
-        {/* Legend, required for more than two series */}
-        {categories.map((k, ci) => {
-          const col = ci % 3
-          const row = Math.floor(ci / 3)
-          const x = pad.left + col * 250
-          const y = H - 42 + row * 18
-          return (
-            <g key={k} style={{ cursor: 'default' }}
-               onMouseEnter={() => setHover(k)}
-               onMouseLeave={() => setHover(null)}>
-              <rect x={x} y={y - 8} width="10" height="10" rx="2"
-                    fill={`var(--viz-${ci + 1})`}
-                    opacity={hover && hover !== k ? 0.3 : 1} />
-              <text x={x + 16} y={y + 1} fontSize="11" fill="var(--fg-muted)">{tr(k)}</text>
-            </g>
-          )
-        })}
-      </svg>
-      <figcaption className="muted small" style={{ marginTop: 6 }}>
-        {t('bench.categoryCaption')}
-      </figcaption>
+    <figure className="bench-table" aria-label={t('bench.categoryAria')}>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">{tr('Model')}</th>
+              {categories.map((k) => <th key={k} scope="col" className="bench-cell">{tr(k)}</th>)}
+              <th scope="col" className="bench-cell">{tr('Jami')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((m) => (
+              <tr key={m.id} className={m.id === highlight ? 'is-on' : ''}>
+                <th scope="row">{nameOf(m)}</th>
+                {categories.map((k) => <Cell key={k} sc={m.scores?.[k]} />)}
+                <td className="bench-cell bench-total"><b className={level(m.ratio)}>{pct(m.ratio)}</b></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {sorted.length > COLLAPSED_ROWS + 2 && (
+        <button type="button" className="btn btn--small bench-more" onClick={() => setAll((v) => !v)} aria-expanded={all}>
+          {all ? tr("Yig'ish") : tr('Hammasini ko‘rsatish ({v0})', { v0: sorted.length })}
+        </button>
+      )}
+      <figcaption className="muted small">{t('bench.categoryCaption')}</figcaption>
     </figure>
   )
 }

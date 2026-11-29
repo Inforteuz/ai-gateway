@@ -2569,6 +2569,52 @@ body {
   .chan-strip { gap: 1px; }
 }
 
+/* ---------- benchmark results (components/BenchmarkChart.jsx) ---------- */
+.bench-levels { display: grid; gap: 14px; margin: 0; }
+.bench-level { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 16px; align-items: start; }
+.bench-level__score { display: grid; gap: 2px; }
+.bench-level__score b { font-size: 1.5rem; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.bench-level__score span { font-size: 0.78rem; color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
+.bench-levels b.is-ok, .bench-table b.is-ok { color: var(--ok); }
+.bench-levels b.is-warn, .bench-table b.is-warn { color: var(--warn); }
+.bench-levels b.is-bad, .bench-table b.is-bad { color: var(--danger); }
+.bench-level__body { display: grid; gap: 10px; min-width: 0; padding-top: 6px; }
+.bench-level__bar { height: 8px; border-radius: var(--radius-pill); background: var(--bg-sunken); overflow: hidden; }
+.bench-level__bar i { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+.bench-level__bar i.is-warn { background: var(--amber); }
+.bench-level__bar i.is-bad { background: var(--danger); }
+.bench-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.bench-chips li {
+  padding: 3px 10px; border: 1px solid var(--border); border-radius: var(--radius-pill);
+  font-size: 0.8rem; color: var(--fg-muted); white-space: nowrap;
+}
+.bench-chips li.is-on { border-color: var(--primary); background: var(--primary-wash); color: var(--fg); font-weight: 600; }
+.bench-levels figcaption, .bench-table figcaption { margin: 2px 0 0; }
+
+/* minmax(0, 1fr): without it the grid track takes the table's full width and the page scrolls sideways. */
+.bench-table { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 8px 0 0; }
+/* The cells' screen-reader text is absolutely placed: keep it inside the scrolling box. */
+.bench-table .table-wrap { position: relative; }
+.bench-table .table th, .bench-table .table td { vertical-align: middle; }
+.bench-table .table th[scope="row"] { padding: 15px 14px 15px 0; border-bottom-color: var(--border-soft); font-weight: 600; color: var(--fg); white-space: nowrap; text-transform: none; letter-spacing: 0; font-size: 0.88rem; }
+.bench-table .table tbody tr:last-child > * { border-bottom: 0; }
+.bench-table .table thead th { white-space: normal; min-width: 84px; vertical-align: bottom; }
+.bench-table .table thead th:first-child { min-width: 160px; }
+.bench-table .bench-cell { text-align: center; }
+.bench-table td.bench-cell { font-weight: 700; font-variant-numeric: tabular-nums; }
+.bench-table td.is-ok { color: var(--ok); }
+.bench-table td.is-warn { color: var(--warn); }
+.bench-table td.is-bad { color: var(--danger); background: color-mix(in oklab, var(--danger) 8%, transparent); }
+.bench-table td.is-none { color: var(--fg-subtle); font-weight: 400; }
+.bench-table tr.is-on > * { background: var(--primary-wash); }
+.bench-more { justify-self: start; }
+@media (max-width: 560px) {
+  .bench-level { grid-template-columns: 58px minmax(0, 1fr); gap: 12px; }
+  .bench-level__score b { font-size: 1.2rem; }
+  .bench-table .table thead th:first-child { min-width: 130px; }
+  .bench-table .table th[scope="row"] { position: sticky; left: 0; background: var(--bg-elev); z-index: 1; }
+}
+
 /* ---------- status: tabs and the pelican monitor (components/PelicanMonitor.jsx) ---------- */
 .status-tabs {
   display: flex; gap: 4px; margin: 4px 0 18px; border-bottom: 1px solid var(--border);

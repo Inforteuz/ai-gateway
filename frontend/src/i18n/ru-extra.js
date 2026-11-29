@@ -2060,4 +2060,12 @@ export default {
   "Suv osti": "Под водой",
   "Kechga kirgan shahar": "Город к вечеру",
   "Kapalak": "Бабочка",
+  "Ko'rsatmaga amal qilish": "Следование инструкциям",
+  "Kod": "Код",
+  "Mantiq": "Логика",
+  "Matematika": "Математика",
+  "Yechdi": "Решила",
+  "Yechmadi": "Не решила",
+  "Yig'ish": "Свернуть",
+  "Hammasini ko‘rsatish ({v0})": "Показать все ({v0})",
 }

@@ -260,7 +260,7 @@ export default function Landing() {
             const overall = best(items)
             // Category names are benchmark data from the server, not UI text
             const code = best(items, 'Kod')
-            const uzbek = best(items, tr("O'zbek tili"))
+            const uzbek = best(items, "O'zbek tili")
             const total = items[0]?.total
             const pct = (x) => `${Math.round(x.ratio * 100)}%`
             return (
@@ -270,7 +270,7 @@ export default function Landing() {
                   <h2>{t('landing.benchTitle')}</h2>
                   <p>
                     {tr(total ? t('landing.benchTasksN', { n: total }) : t('landing.benchTasks'))}
-                    {tr(categories.length ? t('landing.benchCats', { n: categories.length, list: categories.join(', ').toLowerCase() }) : '')}.
+                    {tr(categories.length ? t('landing.benchCats', { n: categories.length, list: categories.map((k) => tr(k)).join(', ').toLowerCase() }) : '')}.
                     {' '}{t('landing.benchRest')}
                   </p>
                 </div>

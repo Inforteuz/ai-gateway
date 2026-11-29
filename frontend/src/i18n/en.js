@@ -250,9 +250,9 @@ export default {
   'landing.ctaDocs': 'Docs',
 
   'bench.overallAria': 'Overall benchmark results of the models',
-  'bench.overallCaption': 'The percentage is the share of tasks solved correctly. The exact number is under each bar.',
+  'bench.overallCaption': "The percentage is the share of tasks solved correctly. Models with the same result share a row.",
   'bench.categoryAria': 'Model results by area',
-  'bench.categoryCaption': 'Hover over a bar to see the exact number.',
+  'bench.categoryCaption': "For each area: ✓ solved, ✗ not solved. Ordered by the overall result.",
 
   'receipt.sample.a91f3c': 'Tell me about Tashkent in one sentence.',
   'receipt.sample.3be07d': 'Translate this into Russian: Welcome!',
