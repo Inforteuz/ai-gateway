@@ -8,6 +8,16 @@ from . import billing
 REASONING_LEVELS = ["none", "low", "medium", "high"]
 
 
+def reserved_id(model_id: str) -> bool:
+    model_id = model_id.lower()
+    return model_id.startswith("reserve-") or model_id.endswith("-zaxira")
+
+
+def internal_reserve(model) -> bool:
+    """Reserve rows are internal even if their catalog flag is set by mistake."""
+    return reserved_id(model["id"]) or (not model["listed"] and model["provider"] in ("external", "omni", "pool"))
+
+
 def column(r, key: str, default: Any = "") -> Any:
     """A column that older rows or test fixtures may not have yet."""
     try:

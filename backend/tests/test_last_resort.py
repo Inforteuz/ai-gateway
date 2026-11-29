@@ -21,7 +21,7 @@ def _env(env, *, backup_ok=False, failures="3"):
         if request.url.hostname == "front-tunnel":
             calls["omni"].append(body["model"])
             if body["model"].startswith("backup/") and backup_ok:
-                return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "from-backup"},
+                return {"model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-backup"},
                                      "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
             return JSONResponse({"error": {"message": "All credentials are cooling down"}}, status_code=429)
         calls["last"] += 1
@@ -87,6 +87,40 @@ def test_other_models_failures_do_not_count(env):
     assert _ask(env, key, "claude-x").status_code == 503
     assert _ask(env, key, "claude-x").status_code == 503
     assert _ask(env, key, "gpt-y").status_code == 503 and calls["last"] == 0
+
+
+def test_reserve_rows_cannot_be_invoked_directly_or_listed(env):
+    calls, key = _env(env)
+    add_model(env, "internal-plan", provider="external", listed=0, price_in=0, price_out=0)
+    add_model(env, "reserve-visible", provider="external", price_in=0, price_out=0)
+    for name in ("internal-plan", "reserve-visible"):
+        response = _ask(env, key, name)
+        assert response.status_code == 404 and name not in response.text
+        assert name not in env.client.get("/v1/models", headers=bearer(key)).text
+        assert name not in env.client.get("/portal/models").text
+    assert calls["last"] == 0
+
+
+def test_billing_rejection_does_not_unlock_the_last_resort(env):
+    from app import billing
+    calls, key = _env(env)
+    owner = env.db.one("SELECT id, user_id FROM api_keys")
+    for index in (1, 2):
+        billing.log_rejection(env.db, request_id=f"req_{index:024x}", user_id=owner["user_id"],
+                              key_id=owner["id"], model="gpt-y", endpoint="chat/completions",
+                              status_code=429, code="key_limit_reached", stream=False, ip="-")
+    assert _ask(env, key, "gpt-y").status_code == 503 and calls["last"] == 0
+
+
+def test_first_fallback_keeps_the_requested_name_and_price(env):
+    _calls, key = _env(env, backup_ok=True)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET listed=1 WHERE id='claude-x-zaxira'")
+    response = _ask(env, key, "claude-x")
+    assert response.status_code == 200 and response.headers["x-fallback-model"] == "reserve"
+    assert response.json()["model"] == "claude-x"
+    row = env.db.one("SELECT model, cost FROM usage_logs WHERE status_code=200")
+    assert row["model"] == "claude-x" and row["cost"] == 10 * 10_000 + 5 * 30_000
 
 
 def test_the_plan_introduces_itself_as_the_platform(env, monkeypatch):

@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import directions, gateway, security, videos
+from . import catalog, directions, gateway, security, videos
 from .common import FALLBACK_SUFFIX, ApiError, csrf_guard, require_user
 from .db import Database, now
 
@@ -65,7 +65,9 @@ def playground_key(db: Database, user_id: int) -> int:
 
 def _listed(db: Database, model_id: str) -> bool:
     row_id, _ = directions.resolve(model_id)
-    return db.one("SELECT 1 FROM models WHERE id=? AND enabled=1 AND listed=1", (row_id,)) is not None
+    return not catalog.reserved_id(row_id) and db.one(
+        "SELECT 1 FROM models WHERE id=? AND enabled=1 AND listed=1", (row_id,)
+    ) is not None
 
 
 @router.post("/chat")

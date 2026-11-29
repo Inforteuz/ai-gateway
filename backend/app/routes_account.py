@@ -191,6 +191,8 @@ def public_models(request: Request, db: Database = Depends(get_db)):
     health = catalog.health_map(db, (getattr(request.app.state, "health", None) or {}).get("state"))
     items = []
     for r in rows:
+        if catalog.internal_reserve(r):
+            continue
         m = catalog.public_model(r, int(s["max_max_tokens"]), maintenance, health)
         measured = speeds.get(m["id"])
         if measured:
@@ -234,7 +236,8 @@ async def status(request: Request, db: Database = Depends(get_db)):
     online = level != "down"
     return {"model_online": online, "state": level, "label": PUBLIC_LEVEL_TEXT[level],
             "since": h.get("since") or None, "uptime_30d": monitor.uptime_pct(db, max(t - 30 * 86400, monitor.public_since(db))),
-            "models": [r["id"] for r in db.all("SELECT id FROM models WHERE enabled=1 AND listed=1")]}
+            "models": [r["id"] for r in db.all("SELECT id FROM models WHERE enabled=1 AND listed=1")
+                       if not catalog.reserved_id(r["id"])]}
 
 
 @router.get("/samples")
@@ -411,7 +414,7 @@ _CLIENT_SIZE_REASONS = ("input_size", "tool_speed", "local_speed")
 
 
 def public_model_ids(db) -> set[str]:
-    return {r["id"] for r in db.all("SELECT id FROM models WHERE listed=1")}
+    return {r["id"] for r in db.all("SELECT id FROM models WHERE listed=1") if not catalog.reserved_id(r["id"])}
 
 
 def _client_attribution(meta: dict, public: set[str]) -> dict:

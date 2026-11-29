@@ -470,8 +470,7 @@ async def proxy(request: Request, endpoint: str):
         # and request_id is unique there. The suffix keeps the two attempts tied together.
         retry_id = request_id + FALLBACK_SUFFIX
         # The client keeps the price of the model it asked for, on every hop.
-        price_source = {**model, "id": ticket.model_id, "price_in_per_1m": ticket.price_in,
-                        "price_out_per_1m": ticket.price_out}
+        price_source = ctx["requested_model_row"]
         try:
             ticket2, body2, model2, max_out2, stream2 = await _prepare(
                 request, endpoint, key, retry_id, t0, ctx, force_model=stand_in, price_source=price_source,
@@ -504,7 +503,7 @@ async def proxy(request: Request, endpoint: str):
             response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
                                       max_out2, stream2)
         # A catalog stand-in is named; a hidden one (OR, key pool, *-zaxira) only announced
-        named = bool(model2.get("listed"))
+        named = bool(model2.get("listed")) and not catalog.internal_reserve(model2)
         response.headers["X-Fallback-Model"] = stand_in if named else "reserve"
         if named:
             response.headers["X-SF-Routed-Model"] = stand_in
@@ -599,32 +598,29 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
 
     model_id = force_model or body.get("model")
-    ctx["model"] = model_id if isinstance(model_id, str) and model_id else "-"
+    ctx["model"] = price_source["id"] if force_model and price_source else (
+        model_id if isinstance(model_id, str) and model_id and not catalog.reserved_id(model_id) else "-"
+    )
     ctx["requested"] = body.get("model") if isinstance(body.get("model"), str) else ""
     ctx["stream"] = bool(body.get("stream"))
     # A direction name (model-free/core/code/pro) maps to an existing row: price, privacy and billing come from that row.
     row_id, public_id = directions.resolve(model_id) if isinstance(model_id, str) else (model_id, model_id)
     model = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1", (row_id,)) if isinstance(row_id, str) else None
-    if model is None:
-        listed = [r["id"] for r in await run_in_threadpool(db.all, "SELECT id FROM models WHERE enabled=1 AND listed=1 ORDER BY id")]
+    blocked = not force_model and model is not None and catalog.internal_reserve(model)
+    if model is None or blocked:
+        listed = [r["id"] for r in await run_in_threadpool(db.all, "SELECT id FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+                  if not catalog.reserved_id(r["id"])]
         names = ", ".join(sorted(directions.listed(set(listed))) + listed)
+        internal_name = blocked or (isinstance(row_id, str) and catalog.reserved_id(row_id))
+        if internal_name and not force_model:
+            ctx["model"] = "-"
+        missing = "The requested model" if internal_name or force_model else f"The model `{public_id}`"
         raise ApiError(404, "model_not_found", f"Model topilmadi. Mavjud modellar: {names}.",
-                       en=f"The model `{public_id}` does not exist. Available models: {names}.")
+                       en=f"{missing} does not exist. Available models: {names}.")
     model = dict(model)
-    if not force_model and not model.get("listed") and (
-            model["provider"] in ("pool", "omni") or str(model["id"]).endswith("-zaxira")):
-        # Stand-in rows (…-zaxira, OR, the key pool) are where the gateway routes on its own; asked for
-        # by name they would answer at their own, often zero, price. Same answer as an unknown model.
-        # Other unlisted rows are retired catalog models and keep working for old clients.
-        listed = [r["id"] for r in await run_in_threadpool(db.all, "SELECT id FROM models WHERE enabled=1 AND listed=1 ORDER BY id")]
-        names = ", ".join(sorted(directions.listed(set(listed))) + listed)
-        raise ApiError(404, "model_not_found", f"Model topilmadi. Mavjud modellar: {names}.",
-                       en=f"The model `{public_id}` does not exist. Available models: {names}.")
-    model["public_id"] = public_id
-    if force_model and price_source and (model["provider"] == "omni" or not model.get("listed")):
-        # A hidden row (OR, the key pool, *-zaxira, the last resort) stands in under the requested
-        # name, as on the balance and spill paths: its own id never reaches the client.
-        model["public_id"] = price_source.get("public_id") or price_source["id"]
+    model["public_id"] = _public_id(price_source) if force_model and price_source else public_id
+    if not force_model:
+        ctx["requested_model_row"] = model.copy()
     if body.get("web_search") is not None and model["provider"] != "cluster":
         raise ApiError(400, "unsupported_search", "Bu model veb-qidiruvni qo'llamaydi.", en="This model does not support web search.")
     # Media-only models: video rows answer only /v1/videos, the image-pro row only image generation.
@@ -678,7 +674,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         candidates = [dict(r) for r in await run_in_threadpool(db.all,
             "SELECT m.*, h.state AS route_health FROM models m "
             "LEFT JOIN model_health h ON h.upstream=m.upstream_name "
-            "WHERE m.enabled=1 AND m.listed=1 AND m.provider='cluster'")]
+            "WHERE m.enabled=1 AND m.listed=1 AND m.provider='cluster'") if not catalog.internal_reserve(r)]
         # Small tool turns are much faster on a no-thinking, tool-capable
         # upstream. Long or planning-heavy turns fall through to the existing
         # input-size route and keep the requested model's full capacity.
@@ -824,9 +820,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     price_in, price_out = (0, 0) if free_mode else (model["price_in_per_1m"], model["price_out_per_1m"])
     if price_source is not None and not free_mode:
         price_in, price_out = routing.price_ceiling(price_source, model)
-        if model["provider"] == "external" and not model.get("listed"):
-            # The hidden last resort stands in for many models at once, so it has no price of its
-            # own to cap with: the client pays what the model it asked for costs.
+        if force_model:
+            # An outage fallback uses the requested model's catalog price on every hop.
             price_in, price_out = price_source["price_in_per_1m"], price_source["price_out_per_1m"]
     hold = billing.cost_for(est_prompt, price_in) + billing.cost_for(max_out, price_out)
 
@@ -1656,7 +1651,8 @@ async def list_models(request: Request):
     db: Database = request.app.state.db
     key = await run_in_threadpool(lookup_key, db, request)
     await check_rate(request, key)
-    rows = await run_in_threadpool(db.all, "SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+    rows = [r for r in await run_in_threadpool(db.all, "SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+            if not catalog.internal_reserve(r)]
     s = await run_in_threadpool(db.get_settings)
     hard_max = int(s["max_max_tokens"])
     free = s.get("free_mode") == "1"

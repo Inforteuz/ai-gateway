@@ -229,7 +229,9 @@ def last_resort_allowed(db, row, asked_for: str) -> bool:
     # Requests, not attempts: one request may fail twice (the model, then its -zaxira), and
     # both attempts carry the asked-for model's name and the same id up to the hop suffix.
     n = db.one("""SELECT COUNT(DISTINCT SUBSTR(request_id, 1, 28)) AS n FROM usage_logs
-                  WHERE model IN (?, ?) AND created_at >= ? AND (status_code = 429 OR status_code >= 500)""",
+                  WHERE model IN (?, ?) AND created_at >= ? AND category = 'platform'
+                  AND (status_code = 429 OR status_code >= 500)
+                  AND attribution::jsonb->>'provider' IN ('local', 'cluster', 'pool', 'omni')""",
                (asked_for, f"{asked_for}-zaxira", int(time.time()) - window))
     return bool(n) and n["n"] >= need
 

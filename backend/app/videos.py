@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, directions, ext_media, gateway, prompt_boost
+from . import billing, catalog, directions, ext_media, gateway, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -142,11 +142,14 @@ def is_video_model(model) -> bool:
 def _video_model(db: Database, model_id) -> tuple[dict, str]:
     row_id, public_id = directions.resolve(model_id) if isinstance(model_id, str) and model_id else (None, model_id)
     row = db.one("SELECT * FROM models WHERE id=? AND enabled=1", (row_id,)) if row_id else None
-    if row is None:
+    internal = isinstance(row_id, str) and (catalog.reserved_id(row_id) or (row is not None and catalog.internal_reserve(row)))
+    if row is None or internal:
         names = ", ".join(r["id"] for r in db.all(
-            "SELECT id, provider, upstream_name FROM models WHERE enabled=1 AND listed=1 ORDER BY id") if is_video_model(r))
+            "SELECT id, provider, upstream_name FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+                          if is_video_model(r) and not catalog.reserved_id(r["id"]))
+        missing = "The requested model" if internal else f"The model `{model_id}`"
         raise ApiError(404, "model_not_found", f"Model topilmadi. Video modellari: {names or '-'}.",
-                       en=f"The model `{model_id}` does not exist. Video models: {names or 'none'}.")
+                       en=f"{missing} does not exist. Video models: {names or 'none'}.")
     if not is_video_model(row):
         raise ApiError(400, "unsupported_endpoint", "Bu model video yaratmaydi.",
                        en="This model does not generate videos. Use a video model with /v1/videos.")
