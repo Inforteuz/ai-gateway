@@ -61,3 +61,11 @@ def test_ref_pct_falls_back_when_out_of_range():
     assert fx.ref_pct({"price_ref_pct": "0"}) == 50
     assert fx.ref_pct({"price_ref_pct": "abc"}) == 50
     assert fx.ref_pct({"price_ref_pct": "30"}) == 30
+
+
+def test_me_sends_the_rate_for_the_currency_switch(env):
+    """The console shows dollars only as a view: it needs the day's rate, nothing else."""
+    r = env.client.get("/portal/auth/me")
+    assert r.status_code == 200 and r.json()["site"]["usd_rate"] is None
+    env.db.set_setting("fx_usd_uzs", "12017700000")
+    assert env.client.get("/portal/auth/me").json()["site"]["usd_rate"] == 12017.7

@@ -12,7 +12,7 @@ import { ErrorNote, Loading, PageHead, StatCard, useLoad } from '../components/u
 import {
   IconArrowRight, IconCalendar, IconChart, IconClock, IconCoins, IconKey, IconLayers, IconPlus, IconWallet,
 } from '../components/icons.jsx'
-import { fmtDateLong, fmtInt, fmtSom, MICRO } from '../format.js'
+import { fmtDateLong, fmtInt, fmtSom, moneyUnit, MICRO } from '../format.js'
 
 /** Top models of the month as small cards: spend, requests, tokens, share. */
 function ModelTiles({ items, freeMode }) {
@@ -91,13 +91,13 @@ export default function Dashboard() {
           <div className="stat-grid stat-grid--3">
             {freeMode
               ? <StatCard tone="accent" icon={<IconWallet />} label={t('dash.usageLabel')} value={t('common.free')} note={t('dash.freeNote')} />
-              : <StatCard tone="accent" icon={<IconWallet />} label={t('dash.balance')} value={fmtSom(s.balance, { unit: false })} unit={t('common.som')}
+              : <StatCard tone="accent" icon={<IconWallet />} label={t('dash.balance')} value={fmtSom(s.balance, { unit: false })} unit={moneyUnit()}
                           note={s.held > 0 ? `${t('dash.held')}: ${fmtSom(s.held)}` : t('dash.balanceNote')} />}
             <StatCard tone="sky" icon={<IconKey />} label={t('dash.activeKeys')} value={fmtInt(s.active_keys)}
                       note={<Link to="/app/keys">{t('shell.keys')}</Link>} />
             <StatCard tone="violet" icon={<IconChart />} label={tr('Bugungi so‘rovlar')} value={fmtInt(s.today.requests)}
                       note={`${tr('Shu oy')}: ${fmtInt(s.month.requests)}`} />
-            {!freeMode && <StatCard tone="amber" icon={<IconCoins />} label={tr('Bugungi sarf')} value={fmtSom(s.today.cost, { unit: false })} unit={t('common.som')}
+            {!freeMode && <StatCard tone="amber" icon={<IconCoins />} label={tr('Bugungi sarf')} value={fmtSom(s.today.cost, { unit: false })} unit={moneyUnit()}
                       note={`${t('dash.spentMonth')}: ${fmtSom(s.month.cost)}`} />}
             <StatCard tone="rose" icon={<IconLayers />} label={t('dash.tokens')} value={fmtInt(s.month.tokens)} note={tr('shu oy')} />
             <StatCard tone="sky" icon={<IconClock />} label={t('usage.avgLatency')}

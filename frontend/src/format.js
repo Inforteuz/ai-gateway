@@ -1,6 +1,6 @@
 // Money is stored on the server as integer "micro-som" (1 som = 1 000 000).
 // Formatters read the current UI language, so callers need no extra argument.
-import { getLang, translate, translateText, localeOf } from './i18n/index.jsx'
+import { getLang, translate, translateText, localeOf, getCurrency, getUsdRate } from './i18n/index.jsx'
 
 export const MICRO = 1_000_000
 
@@ -15,15 +15,43 @@ export function fmtNumber(value, decimals = 0) {
   return new Intl.NumberFormat(localeOf(), { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(Number(value) || 0)
 }
 
-/** Som amount in a readable form: large sums rounded, small ones precise. */
-export function fmtSom(micro, { sign = false, unit = true } = {}) {
+/** A non-zero amount below 1: enough decimals to show it, without trailing zeros. */
+const small = (v, abs) => fmtNumber(v, abs < 0.01 ? 6 : 4).replace(/[,.]?0+$/, '')
+
+/** Dollar amount for a micro-som value at the day's rate (display only). */
+function fmtUsd(micro, { sign = false, unit = true } = {}) {
+  const v = (micro || 0) / MICRO / getUsdRate()
+  const abs = Math.abs(v)
+  let s
+  if (abs >= 1000) s = fmtNumber(abs, 0)
+  else if (abs >= 0.01) s = fmtNumber(abs, 2)
+  else if (abs === 0) s = '0'
+  else s = small(abs, abs)
+  const lead = v < 0 ? '-' : sign && v > 0 ? '+' : ''
+  return unit ? `${lead}$${s}` : `${lead}${s}`
+}
+
+/** The unit printed beside an amount shown with `unit: false`. */
+export const moneyUnit = () => (getCurrency() === 'usd' ? 'USD' : translate('common.som'))
+
+/** A catalog price (per 1M tokens, per picture or per clip): whole so'm, or dollars and cents. */
+export function fmtPrice(micro) {
+  if (getCurrency() === 'usd') return fmtUsd(micro)
+  return `${fmtNumber((micro || 0) / MICRO)}${nbsp}${translate('common.som')}`
+}
+
+/** Som amount in a readable form: large sums rounded, small ones precise. Shown in dollars
+ * when the viewer picked them. */
+export function fmtSom(micro, { sign = false, unit = true, currency } = {}) {
+  // currency: 'uzs' pins so'm (payment amounts, the top-up form), whatever the viewer picked
+  if (currency !== 'uzs' && getCurrency() === 'usd') return fmtUsd(micro, { sign, unit })
   const v = (micro || 0) / MICRO
   const abs = Math.abs(v)
   let s
   if (abs >= 1000) s = fmtNumber(v, 0)
   else if (abs >= 1) s = fmtNumber(v, 2)
   else if (abs === 0) s = '0'
-  else s = fmtNumber(v, abs < 0.01 ? 6 : 4).replace(/[,.]?0+$/, '')
+  else s = small(v, abs)
   if (sign && v > 0) s = '+' + s
   return unit ? `${s}${nbsp}${translate('common.som')}` : s
 }

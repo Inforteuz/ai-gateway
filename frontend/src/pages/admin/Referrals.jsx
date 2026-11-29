@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, qs } from '../../api.js'
 import { Empty, ErrorNote, Loading, Pager, StatCard, useLoad, useToast } from '../../components/ui.jsx'
 import { IconCoins, IconSparkles, IconUsers } from '../../components/icons.jsx'
-import { fmtDateTime, fmtInt, fmtSom } from '../../format.js'
+import { fmtDateTime, fmtInt, fmtSom, moneyUnit } from '../../format.js'
 
 const LIMIT = 30
 const METHOD = { password: 'Email', google: 'Google', telegram: 'Telegram' }
@@ -81,7 +81,7 @@ export default function Referrals() {
           <ProgramSettings data={d} onSaved={links.reload} />
           <div className="metric-grid" style={{ marginTop: 18 }}>
             <StatCard icon={<IconUsers />} label={tr("Bog'lanishlar")} value={fmtInt(d.totals.links)} note={tr("{v0} ta taklifchi", { v0: (fmtInt(d.totals.referrers)) })} />
-            <StatCard icon={<IconCoins />} label={tr("To'langan mukofot")} value={fmtSom(d.totals.paid, { unit: false })} unit="so'm" tone="amber"
+            <StatCard icon={<IconCoins />} label={tr("To'langan mukofot")} value={fmtSom(d.totals.paid, { unit: false })} unit={moneyUnit()} tone="amber"
                       note={tr("{v0} ta to'lov{v1}", { v0: (fmtInt(d.totals.paid_count)), v1: (d.totals.skipped_count ? tr(", {v0} ta to'xtatilgan", { v0: (fmtInt(d.totals.skipped_count)) }) : '') })} />
           </div>
 

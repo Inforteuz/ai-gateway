@@ -1,4 +1,4 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, getCurrency, getUsdRate } from '../i18n/index.jsx'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
@@ -8,7 +8,7 @@ import { Empty, ErrorNote, Loading, PageHead, Pager, useLoad, useToast } from '.
 import {
   IconArrowRight, IconPlus, IconSend,
 } from '../components/icons.jsx'
-import { fmtDateTime, fmtNumber, fmtSom, somToMicro, ledgerNote } from '../format.js'
+import { fmtDateTime, fmtNumber, fmtSom, moneyUnit, somToMicro, ledgerNote } from '../format.js'
 
 const KIND = { topup: 'To\'ldirish', usage: 'So\'rov', adjustment: 'Tuzatish', refund: 'Qaytarish', bonus: 'Sovg\'a', referral: 'Taklif mukofoti' }
 const STATUS = { pending: ['Kutilmoqda', 'tag--warn'], approved: ['Tasdiqlandi', 'tag--ok'], rejected: ['Rad etildi', 'tag--bad'] }
@@ -66,8 +66,9 @@ export default function Billing() {
               <div className="hstack" style={{ gap: 18, flexWrap: 'nowrap' }}>
                 <div className="balance-big">
                   <span className="label">{tr("Joriy balansingiz")}</span>
-                  <span className="figure">{fmtSom(s.balance, { unit: false })}<small>{tr("so'm")}</small></span>
+                  <span className="figure">{fmtSom(s.balance, { unit: false })}<small>{moneyUnit()}</small></span>
                   {s.held > 0 && <span className="note">{tr("Shundan")} {fmtSom(s.held)} {tr("hozir bajarilayotgan so'rovlar uchun band.")}</span>}
+                  {getCurrency() === 'usd' && <span className="note">{tr("Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.", { v0: fmtNumber(getUsdRate(), 2) })}</span>}
                 </div>
               </div>
               <a className="btn btn--large" href="#toldirish"><IconPlus /> {tr("Hisobni to'ldirish")}</a>
@@ -120,7 +121,7 @@ export default function Billing() {
                   <input className="input" type="number" min="1" step="1" required value={amount} onChange={(e) => setAmount(e.target.value)} aria-label={tr("Summa, so'm")} />
                   <span className="suffix">{tr("so'm")}</span>
                 </span>
-                {s && <span className="hint">{tr("Eng kam summa:")} {fmtSom(s.min_topup)}</span>}
+                {s && <span className="hint">{tr("Eng kam summa:")} {fmtSom(s.min_topup, { currency: 'uzs' })}</span>}
               </label>
               <label className="field">{tr("To'lov vaqti, kartaning oxirgi raqamlari yoki chek raqami (ixtiyoriy)")} <input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder={tr("Masalan: 19-okt, 03:24, karta oxirgi 5320 yoki chek raqami...")} />
               </label>

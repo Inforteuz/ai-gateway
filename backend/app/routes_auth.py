@@ -137,16 +137,27 @@ def logout(request: Request, response: Response, db: Database = Depends(get_db))
     return {"ok": True}
 
 
+def _site(settings: dict) -> dict:
+    """Site info plus `usd_rate`: UZS per 1 USD at the last accepted Central Bank rate (app/fx.py),
+    or None before the first fetch. The console uses it only to SHOW amounts in dollars;
+    billing stays in so'm."""
+    try:
+        micro = int(settings.get("fx_usd_uzs") or 0)
+    except ValueError:
+        micro = 0
+    return {**branding.site_info(), "usd_rate": round(micro / 1_000_000, 2) if micro > 0 else None}
+
+
 @router.get("/me")
 def me(user=Depends(optional_user), db: Database = Depends(get_db)):
     settings = db.get_settings()
     free_mode = settings.get("free_mode") == "1"
     if user is None:
         return {"user": None, "registration_open": settings.get("registration_open") == "1", "free_mode": free_mode,
-                "site": branding.site_info()}
+                "site": _site(settings)}
     # `avatar`: when the profile photo last changed (the image URL's cache key), None without one
     out = {**public_user(user), "avatar": avatar.avatar_version(db, user["id"])}
-    return {"user": out, "registration_open": False, "free_mode": free_mode, "site": branding.site_info()}
+    return {"user": out, "registration_open": False, "free_mode": free_mode, "site": _site(settings)}
 
 
 @router.post("/register")

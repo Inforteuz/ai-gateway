@@ -4,7 +4,7 @@ import { api } from '../api.js'
 import { useSite } from '../auth.js'
 import { CopyButton, CopyIcon, Empty, ErrorNote, Loading, PageHead, StatCard, useLoad } from '../components/ui.jsx'
 import { IconCoins, IconLink, IconSend, IconSparkles, IconUsers, IconWallet } from '../components/icons.jsx'
-import { fmtDateTime, fmtInt, fmtSom } from '../format.js'
+import { fmtDateTime, fmtInt, fmtSom, moneyUnit } from '../format.js'
 
 export default function Referral() {
   useLocaleRefresh()
@@ -75,7 +75,7 @@ export default function Referral() {
           <div className="metric-grid" style={{ marginTop: 18 }}>
             <StatCard icon={<IconUsers />} label={tr("Taklif qilinganlar")} value={fmtInt(r.invited)} unit="kishi" />
             <StatCard icon={<IconWallet />} label={tr("To'lov qilganlar")} value={fmtInt(r.depositors)} unit="kishi" tone="sky" />
-            <StatCard icon={<IconCoins />} label={tr("Jami mukofot")} value={fmtSom(r.earned, { unit: false })} unit="so'm" tone="amber" />
+            <StatCard icon={<IconCoins />} label={tr("Jami mukofot")} value={fmtSom(r.earned, { unit: false })} unit={moneyUnit()} tone="amber" />
           </div>
 
           <div className="panel block">

@@ -73,7 +73,28 @@ export function translate(key, vars, lang = current) {
 const LOCALES = { uz: 'uz-UZ', ru: 'ru-RU', en: 'en-US' }
 export const localeOf = (lang = current) => LOCALES[lang] || LOCALES[FALLBACK_LANG]
 
-const LangCtx = createContext({ lang: FALLBACK_LANG, setLang: () => {} })
+// Display currency. The balance, the ledger and every payment stay in so'm; dollars are a
+// view only, converted at the day's Central Bank rate the server sends (`site.usd_rate`).
+// Without a rate the switch is hidden and everything shows in so'm.
+export const CURRENCIES = ['uzs', 'usd']
+const CURRENCY_KEY = 'sf-currency'
+function readCurrency() {
+  try {
+    const v = window.localStorage.getItem(CURRENCY_KEY)
+    return CURRENCIES.includes(v) ? v : null
+  } catch {
+    return null
+  }
+}
+let currentCurrency = readCurrency() || 'uzs'
+let usdRate = 0
+/** UZS per 1 USD, or 0 when the server has no rate yet. */
+export const getUsdRate = () => usdRate
+export function setUsdRate(rate) { usdRate = Number(rate) > 0 ? Number(rate) : 0 }
+/** The currency formatters use: dollars only when chosen AND a rate is known. */
+export const getCurrency = () => (currentCurrency === 'usd' && usdRate > 0 ? 'usd' : 'uzs')
+
+const LangCtx = createContext({ lang: FALLBACK_LANG, setLang: () => {}, currency: 'uzs', setCurrency: () => {} })
 
 export function LangProvider({ defaultLang, children }) {
   const [chosen, setChosen] = useState(readStored)
@@ -97,7 +118,17 @@ export function LangProvider({ defaultLang, children }) {
     setChosen(l)
   }, [])
 
-  const value = useMemo(() => ({ lang, setLang }), [lang, setLang])
+  // Kept in the language context so every component that refreshes on a language change
+  // (useLang / useLocaleRefresh) also redraws its amounts on a currency change.
+  const [currency, setCurrencyState] = useState(currentCurrency)
+  const setCurrency = useCallback((c) => {
+    if (!CURRENCIES.includes(c)) return
+    currentCurrency = c
+    try { window.localStorage.setItem(CURRENCY_KEY, c) } catch { /* private mode */ }
+    setCurrencyState(c)
+  }, [])
+
+  const value = useMemo(() => ({ lang, setLang, currency, setCurrency }), [lang, setLang, currency, setCurrency])
   if (!DICTS[lang]) return <div role="status" className="loading">{loadError
     ? <button className="btn" onClick={() => { setLoadError(false); loadLanguage(lang).then(() => setRevision(n => n + 1)).catch(() => setLoadError(true)) }}>↻ Retry / Повторить / Qayta urinish</button>
     : '…'}</div>

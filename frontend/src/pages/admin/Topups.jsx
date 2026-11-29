@@ -23,7 +23,7 @@ function Resolve({ item, action, onClose, onDone }) {
       <button className="btn" onClick={onClose}>{tr("Bekor qilish")}</button>
       <button className={`btn ${approve ? 'btn--primary' : 'btn--danger'}`} form="resolve" disabled={busy}>{tr(approve ? tr("Hisobga tushirish") : tr("Rad etish"))}</button>
     </>}>
-      <p className="muted"><b>{tr(item.user_name || item.email)}</b> ({tr(item.email)}) {fmtSom(item.amount)} {tr("so'ragan.")}{item.note && <> {tr("Izoh: \"")}{tr(item.note)}"</>}</p>
+      <p className="muted"><b>{tr(item.user_name || item.email)}</b> ({tr(item.email)}) {fmtSom(item.amount, { currency: 'uzs' })} {tr("so'ragan.")}{item.note && <> {tr("Izoh: \"")}{tr(item.note)}"</>}</p>
       <form id="resolve" className="form" onSubmit={go}>
         {approve && <label className="field">{tr("Tushiriladigan summa, so'm")}<input className="input" type="number" min="1" required value={amount} onChange={(e) => setAmount(e.target.value)} /><span className="hint">{tr("To'lov boshqa summada kelgan bo'lsa, o'zgartiring.")}</span></label>}
         <label className="field">{tr("Foydalanuvchiga izoh (ixtiyoriy)")}<input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} /></label>
@@ -56,7 +56,7 @@ export default function Topups() {
                 <td className="muted nowrap">{fmtDateTime(t.created_at)}</td>
                 <td><b>{tr(t.user_name || t.email)}</b><div className="dim small">{tr(t.email)}</div></td>
                 <td className="muted">{tr(t.note || '-')}{t.admin_note && <div className="dim small">{tr("Admin:")} {tr(t.admin_note)}</div>}</td>
-                <td className="num"><b>{fmtSom(t.amount)}</b></td>
+                <td className="num"><b>{fmtSom(t.amount, { currency: 'uzs' })}</b></td>
                 <td className="actions">
                   {t.status === 'pending'
                     ? <><button className="btn btn--small btn--primary" onClick={() => setAct({ item: t, action: 'approve' })}>{tr("Tasdiqlash")}</button><button className="btn btn--small" onClick={() => setAct({ item: t, action: 'reject' })}>{tr("Rad etish")}</button></>

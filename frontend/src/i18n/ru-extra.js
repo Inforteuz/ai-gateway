@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Остаток",
   "API katalogi": "Каталог API",
   "Rasm va video": "Изображения и видео",
+  "Valyuta": "Валюта",
+  "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Счёт ведётся в сумах. Доллары только для отображения, по курсу Центрального банка: 1 $ = {v0} сум.",
   "Tejamkor": "Эконом",
   "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.": "Ниже цена, но ответ приходит немного дольше. Подходит для задач, где скорость не критична.",
   "Barcha mavjud modellar va ularning narxlari. Loyihangiz uchun eng mos modelni tanlang.": "Все доступные модели и их цены. Выберите наиболее подходящую модель для вашего проекта.",

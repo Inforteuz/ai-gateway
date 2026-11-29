@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Qoldiq",
   "API katalogi": "API katalogi",
   "Rasm va video": "Rasm va video",
+  "Valyuta": "Valyuta",
+  "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.",
   "Tejamkor": "Tejamkor",
   "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.": "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.",
   "Barcha mavjud modellar va ularning narxlari. Loyihangiz uchun eng mos modelni tanlang.": "Barcha mavjud modellar va ularning narxlari. Loyihangiz uchun eng mos modelni tanlang.",

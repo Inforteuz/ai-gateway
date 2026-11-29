@@ -11,7 +11,7 @@ import { ErrorNote, Loading, PageHead, Pager, StatCard, useLoad } from '../compo
 import { IconCalendar, IconChart, IconClock, IconCoins, IconLayers, IconSearch } from '../components/icons.jsx'
 import { levelShort } from '../reasoning.jsx'
 import { useT } from '../i18n/index.jsx'
-import { fmtDateTime, fmtInt, fmtSom } from '../format.js'
+import { fmtDateTime, fmtInt, fmtSom, moneyUnit } from '../format.js'
 
 const LIMIT = 25
 const RANGES = [7, 30, 90]
@@ -92,7 +92,7 @@ export default function Usage() {
       </div>
 
       <div className="stat-grid block">
-        <StatCard tone="amber" icon={<IconCoins />} label={t('usage.totalCost')} value={fmtSom(monthCost, { unit: false })} unit={t('common.som')} note={rangeNote} />
+        <StatCard tone="amber" icon={<IconCoins />} label={t('usage.totalCost')} value={fmtSom(monthCost, { unit: false })} unit={moneyUnit()} note={rangeNote} />
         <StatCard tone="violet" icon={<IconChart />} label={tr('So‘rovlar')} value={fmtInt(monthReq)} note={rangeNote} />
         <StatCard tone="rose" icon={<IconLayers />} label={t('usage.totalTokens')} value={fmtInt(monthTokens)}
                   note={t('req.tokensInOut', { in: fmtInt(monthIn), out: fmtInt(monthOut) })} />

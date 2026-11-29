@@ -559,6 +559,8 @@ export default {
   "Qoldiq": "Leftover",
   "API katalogi": "API directory",
   "Rasm va video": "Images and video",
+  "Valyuta": "Currency",
+  "Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.": "Your account is kept in so'm. Dollars are for display only, at the Central Bank rate: $1 = {v0} UZS.",
   "Tejamkor": "Economy",
   "Arzonroq narx, lekin javob biroz kechroq keladi. Tezlik muhim bo'lmagan vazifalar uchun mos.": "Lower price, but answers take a little longer. A good fit for tasks where speed is not critical.",
   "Barcha mavjud modellar va ularning narxlari. Loyihangiz uchun eng mos modelni tanlang.": "All available models and their prices. Choose the most suitable model for your project.",

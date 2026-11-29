@@ -8,7 +8,7 @@ import { useTheme } from '../theme.js'
 import { fmtSom } from '../format.js'
 import RouteOutlet from '../components/RouteOutlet.jsx'
 import UserAvatar from '../components/Avatar.jsx'
-import { LangSwitch, Logo, useLoad } from '../components/ui.jsx'
+import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
   IconActivity, IconCard, IconChart, IconCoins, IconDoc, IconHome, IconKey,
   IconLayers, IconLogout, IconSettings, IconSparkles, IconUser, IconUsers, IconWallet, IconZap,
@@ -163,6 +163,7 @@ export default function Shell() {
           )}
         </nav>
         <div className="side-foot">
+          <CurrencySwitch className="cur-switch--side" />
           <button type="button" className="side-link" onClick={cycle} title={tr(themeLabel)} aria-label={tr(themeLabel)}>
             <ThemeIcon mode={mode} />
             <span className="side-link__text">{t(`theme.${mode}`)}</span>
@@ -191,6 +192,7 @@ export default function Shell() {
                 <IconWallet /> <span>{fmtSom(s.balance)}</span>
               </Link>
             )}
+            <CurrencySwitch className="cur-switch--top" />
             <LangSwitch />
             <UserMenu user={user} />
           </div>

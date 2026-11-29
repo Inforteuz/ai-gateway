@@ -5,7 +5,7 @@ import { api } from '../api.js'
 import { useAuth } from '../auth.js'
 import { CategoryChart, OverallChart } from '../components/BenchmarkChart.jsx'
 import { ErrorNote, Loading, useLoad } from '../components/ui.jsx'
-import { MICRO, fmtNumber } from '../format.js'
+import { MICRO, fmtNumber, fmtPrice, fmtSom } from '../format.js'
 import SpeedFigure from '../components/SpeedFigure.jsx'
 
 // Model capabilities, in the user's language, without internal jargon
@@ -115,7 +115,7 @@ export default function ModelDetail() {
         {!freeMode && (
           <div className="metric">
             <span className="label">{tr("Bitta klip narxi")}</span>
-            <b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr("so'm")}</b>
+            <b>{fmtPrice(m.price_out_per_1m)}</b>
             <span className="trend">{tr("video chiqmasa pul yechilmaydi")}</span>
           </div>
         )}
@@ -135,7 +135,7 @@ export default function ModelDetail() {
         {!freeMode && (
           <div className="metric">
             <span className="label">{tr("Bitta rasm narxi")}</span>
-            <b>{fmtNumber(m.price_out_per_1m / MICRO / 1000)} {tr("so'm")}</b>
+            <b>{fmtPrice(m.price_out_per_1m / 1000)}</b>
             <span className="trend">{tr("rasm chiqmasa pul yechilmaydi")}</span>
           </div>
         )}
@@ -162,7 +162,7 @@ export default function ModelDetail() {
         {!freeMode && (
           <div className="metric">
             <span className="label">{tr("O'rtacha so'rov")}</span>
-            <b>{sampleCost(m).toFixed(1)} {tr("so'm")}</b>
+            <b>{fmtSom(sampleCost(m) * MICRO)}</b>
             <span className="trend">{tr(SAMPLE_IN)} {tr("kirish +")} {tr(SAMPLE_OUT)} {tr("chiqish")}</span>
           </div>
         )}
@@ -257,7 +257,7 @@ export default function ModelDetail() {
             items={list.filter((x) => !isVideoModel(x))}
             current={m.id}
             value={sampleCost}
-            format={(v) => tr("{v0} so'm", { v0: (v.toFixed(1)) })}
+            format={(v) => fmtSom(v * MICRO)}
           />
         )}
       </div>

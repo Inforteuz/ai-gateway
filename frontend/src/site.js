@@ -19,6 +19,8 @@ export function normalizeSite(raw) {
     api_url: trimSlash(r.api_url) || `${origin}/v1`,
     // UI language used until the viewer picks one ("uz" | "ru" | "en")
     default_lang: (r.default_lang || '').trim().toLowerCase() || 'uz',
+    // UZS per 1 USD for the display-only currency switch; 0 = no rate, switch hidden
+    usd_rate: Number(r.usd_rate) > 0 ? Number(r.usd_rate) : 0,
   }
 }
 

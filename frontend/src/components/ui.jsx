@@ -1,7 +1,7 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTheme } from '../theme.js'
-import { LANGS, useLang, useT } from '../i18n/index.jsx'
+import { LANGS, getUsdRate, useLang, useT } from '../i18n/index.jsx'
 
 // ---------- theme toggle ----------
 export function ThemeToggle() {
@@ -36,6 +36,22 @@ export function LangSwitch() {
                 title={t(`lang.name.${l}`)} onClick={() => setLang(l)}>
           {l.toUpperCase()}
         </button>
+      ))}
+    </div>
+  )
+}
+
+// ---------- display currency (so'm / $) ----------
+// Only a view: balances and payments stay in so'm. Hidden until the server has a rate.
+export function CurrencySwitch({ className = '' }) {
+  const { currency, setCurrency } = useLang()
+  if (!(getUsdRate() > 0)) return null
+  const label = tr('Valyuta')
+  return (
+    <div className={`lang-switch cur-switch ${className}`} role="group" aria-label={label} title={label}>
+      {[['uzs', tr("so'm")], ['usd', '$']].map(([c, text]) => (
+        <button key={c} type="button" className={currency === c ? 'is-on' : ''} aria-pressed={currency === c}
+                onClick={() => setCurrency(c)}>{text}</button>
       ))}
     </div>
   )

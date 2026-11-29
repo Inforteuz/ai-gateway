@@ -6,7 +6,7 @@ import BarChart from '../../components/BarChart.jsx'
 import DonutShare from '../../components/DonutShare.jsx'
 import TokenTrend from '../../components/TokenTrend.jsx'
 import { ErrorNote, Loading, Status, TierStatus, useLoad } from '../../components/ui.jsx'
-import { fmtInt, fmtSom } from '../../format.js'
+import { fmtInt, fmtSom, moneyUnit } from '../../format.js'
 
 export default function Overview() {
   useLocaleRefresh()
@@ -26,7 +26,7 @@ export default function Overview() {
       {d && (
         <>
           <div className="metric-grid" style={{ marginBottom: 18 }}>
-            <div className="metric"><span className="label">{tr("Jami yechildi")}</span><b>{fmtSom(d.totals.cost, { unit: false })}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr("so'm")}</small></b></div>
+            <div className="metric"><span className="label">{tr("Jami yechildi")}</span><b>{fmtSom(d.totals.cost, { unit: false })}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{moneyUnit()}</small></b></div>
             <div className="metric"><span className="label">{tr("So'rovlar")}</span><b>{fmtInt(d.totals.requests)}</b></div>
             <div className="metric"><span className="label">{tr("Tokenlar")}</span><b>{fmtInt(d.totals.prompt_tokens + d.totals.completion_tokens)}</b><span className="trend">{fmtInt(d.totals.prompt_tokens)}↑ / {fmtInt(d.totals.completion_tokens)}↓</span></div>
             <div className="metric"><span className="label">{tr("Xatolar")}</span><b className={d.totals.errors > 0 ? 'is-bad' : ''}>{fmtInt(d.totals.errors)}</b></div>

@@ -4,7 +4,7 @@ import { api } from './api.js'
 import { AuthCtx, useAuth } from './auth.js'
 import { forgetReferral } from './referral.js'
 import { normalizeSite } from './site.js'
-import { LangProvider } from './i18n/index.jsx'
+import { LangProvider, setUsdRate } from './i18n/index.jsx'
 import { BrandLoader, ToastProvider } from './components/ui.jsx'
 const AdminUsage = lazy(() => import('./pages/admin/Usage.jsx'))
 const Shell = lazy(() => import('./pages/Shell.jsx'))
@@ -63,6 +63,7 @@ export default function App() {
   const refresh = useCallback(async () => {
     try {
       const r = await api.get('/portal/auth/me')
+      setUsdRate(normalizeSite(r.site).usd_rate)
       setAuth({ loading: false, user: r.user, registrationOpen: r.registration_open, freeMode: !!r.free_mode, site: normalizeSite(r.site) })
     } catch {
       setAuth((a) => ({ ...a, loading: false }))

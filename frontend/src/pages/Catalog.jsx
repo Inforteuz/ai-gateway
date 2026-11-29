@@ -7,7 +7,7 @@ import { useAuth } from '../auth.js'
 import { ErrorNote, Loading, PageHead, useLoad } from '../components/ui.jsx'
 import SpeedFigure from '../components/SpeedFigure.jsx'
 import { IconSearch } from '../components/icons.jsx'
-import { MICRO, fmtNumber } from '../format.js'
+import { MICRO, fmtNumber, fmtPrice } from '../format.js'
 
 // Short hints: which model to pick when.
 // Labels for model capabilities. Order matters: the most requested come first.
@@ -238,14 +238,14 @@ export default function Catalog() {
                   ? (
                     <div className="price-figs">
                       <span className="price-figs__cap">{tr("Narx (1 klip uchun)")}</span>
-                      <div><div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr("so'm")}</b><span>{tr("8 soniya, 720p")}</span></div></div>
+                      <div><div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{tr("8 soniya, 720p")}</span></div></div>
                     </div>
                   )
                   : isImageOnlyModel(m) && !freeMode
                   ? (
                     <div className="price-figs">
                       <span className="price-figs__cap">{tr("Narx (1 rasm uchun)")}</span>
-                      <div><div><b>{fmtNumber(m.price_out_per_1m / MICRO / 1000)} {tr("so'm")}</b><span>{m.capabilities?.image_resolution === '2K' ? '2048 px' : '1024 px'}</span></div></div>
+                      <div><div><b>{fmtPrice(m.price_out_per_1m / 1000)}</b><span>{m.capabilities?.image_resolution === '2K' ? '2048 px' : '1024 px'}</span></div></div>
                     </div>
                   )
                   : free
@@ -254,10 +254,10 @@ export default function Catalog() {
                     <div className="price-figs">
                       <span className="price-figs__cap">{tr("Narx (1M token uchun)")}</span>
                       <div>
-                        <div><b>{fmtNumber(m.price_in_per_1m / MICRO)} {tr("so'm")}</b><span>{tr("Kiruvchi tokenlar")}</span></div>
+                        <div><b>{fmtPrice(m.price_in_per_1m)}</b><span>{tr("Kiruvchi tokenlar")}</span></div>
                       </div>
                       <div>
-                        <div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr("so'm")}</b><span>{tr("Chiquvchi tokenlar")}</span></div>
+                        <div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{tr("Chiquvchi tokenlar")}</span></div>
                       </div>
                     </div>
                   )}
@@ -284,7 +284,7 @@ export default function Catalog() {
             <div className="receipt-head"><b>{tr("Bitta so‘rov narxi")}</b><span>{tr("300 kirish + 500 chiqish token")}</span></div>
             {all.filter((m) => !isMediaModel(m)).map((m) => {
               const avg = (300 * (m.price_in_per_1m / MICRO) + 500 * (m.price_out_per_1m / MICRO)) / 1_000_000
-              return <div className="rline" key={m.id}><span>{m.id}</span><span>{tr(avg === 0 ? tr("bepul") : `~${avg.toFixed(0)} ${tr("so'm")}`)}</span></div>
+              return <div className="rline" key={m.id}><span>{m.id}</span><span>{avg === 0 ? tr("bepul") : `~${fmtPrice(avg * MICRO)}`}</span></div>
             })}
           </div>
         </div>
