@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -136,6 +136,20 @@ MIGRATIONS: dict[int, list[str]] = {
          "ALTER TABLE models ADD COLUMN IF NOT EXISTS ref_price_out_usd BIGINT NOT NULL DEFAULT 0"],
     # v15: hourly speed checks (app/model_probe.py) — model_probes is a new table, created in schema.sql.
     15: [],
+    # v16: fixed-price platform aliases. Enable after verifying both route names.
+    16: ["""INSERT INTO models
+            (id, upstream_name, display_name, family, description, description_ru, description_en,
+             price_in_per_1m, price_out_per_1m, provider, enabled, created_at)
+            SELECT id, upstream, label, 'claude',
+                   'AI Collections platformasining model taxallusi.',
+                   'Псевдоним модели на платформе AI Collections.',
+                   'AI Collections platform model alias.',
+                   input_price * 1000000::bigint, output_price * 1000000::bigint,
+                   'omni', 0, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)::bigint
+            FROM (VALUES ('fable-5.1', 'qwen3.8-max', 'Fable 5.1', 120000, 600000),
+                         ('fable-5.2', 'qwen4-max', 'Fable 5.2', 180000, 900000))
+                 AS aliases(id, upstream, label, input_price, output_price)
+            ON CONFLICT (id) DO NOTHING"""],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same
