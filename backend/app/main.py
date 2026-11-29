@@ -236,10 +236,15 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
         .replace('content="AI Gateway:', f'content="{brand}:')
     index_headers = {"Cache-Control": "no-cache"}
 
-    @app.get("/{path:path}", include_in_schema=False)
-    def spa(path: str):
+    # Every method: a POST to a mistyped API path must get "unknown URL" (404), not the
+    # catch-all's "Method Not Allowed". Real routes are registered first and still win.
+    @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+                   include_in_schema=False)
+    def spa(path: str, request: Request):
         if path.startswith(("v1/", "portal/")) or path in ("v1", "portal"):
             raise ApiError(404, "not_found", "Manzil topilmadi.", en=_not_found_en(request))
+        if request.method not in ("GET", "HEAD"):
+            raise StarletteHTTPException(405)
         candidate = (root / path).resolve()
         if path and candidate.is_file() and root.resolve() in candidate.parents:
             return FileResponse(candidate)
