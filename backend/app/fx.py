@@ -82,7 +82,8 @@ def price_micro_uzs(ref_micro_usd: int, rate: int, pct: int) -> int:
     """Charged price per 1M tokens, in micro-UZS."""
     if ref_micro_usd <= 0:
         return 0
-    return _round_uzs(ref_micro_usd * rate * pct // (100 * MICRO))
+    converted = ref_micro_usd * rate * pct // (100 * MICRO)
+    return _round_uzs(converted) or converted
 
 
 def ref_pct(settings) -> int:
@@ -103,18 +104,20 @@ def reprice(db, rate: int | None = None, pct: int | None = None) -> int:
     settings = db.get_settings()
     rate = rate if rate is not None else stored_rate(settings)
     pct = pct if pct is not None else ref_pct(settings)
-    rows = db.all("SELECT id, ref_price_in_usd, ref_price_out_usd, price_in_per_1m, price_out_per_1m "
-                  "FROM models WHERE ref_price_in_usd > 0 OR ref_price_out_usd > 0")
     changed = 0
-    for r in rows:
-        want_in = price_micro_uzs(int(r["ref_price_in_usd"]), rate, pct)
-        want_out = price_micro_uzs(int(r["ref_price_out_usd"]), rate, pct)
-        if want_in == int(r["price_in_per_1m"]) and want_out == int(r["price_out_per_1m"]):
-            continue
-        with db.tx() as c:
+    with db.tx() as c:
+        rows = c.execute("SELECT id, ref_price_in_usd, ref_price_out_usd, price_in_per_1m, price_out_per_1m "
+                         "FROM models WHERE ref_price_in_usd > 0 OR ref_price_out_usd > 0").fetchall()
+        for r in rows:
+            want_in = (price_micro_uzs(r["ref_price_in_usd"], rate, pct)
+                       if r["ref_price_in_usd"] else r["price_in_per_1m"])
+            want_out = (price_micro_uzs(r["ref_price_out_usd"], rate, pct)
+                        if r["ref_price_out_usd"] else r["price_out_per_1m"])
+            if (want_in, want_out) == (r["price_in_per_1m"], r["price_out_per_1m"]):
+                continue
             c.execute("UPDATE models SET price_in_per_1m=?, price_out_per_1m=? WHERE id=?",
                       (want_in, want_out, r["id"]))
-        changed += 1
+            changed += 1
     return changed
 
 

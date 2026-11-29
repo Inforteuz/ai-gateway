@@ -7,6 +7,7 @@ update, must be refused and leave the stored price untouched.
 import pytest
 
 from app import fx
+from .conftest import add_model
 
 MICRO = fx.MICRO
 RATE = 12_000 * MICRO       # 12 000 UZS per USD
@@ -69,3 +70,17 @@ def test_me_sends_the_rate_for_the_currency_switch(env):
     assert r.status_code == 200 and r.json()["site"]["usd_rate"] is None
     env.db.set_setting("fx_usd_uzs", "12017700000")
     assert env.client.get("/portal/auth/me").json()["site"]["usd_rate"] == 12017.7
+
+
+def test_repricing_preserves_manually_priced_side(env):
+    add_model(env, "mixed-rate", price_in=25_000 * MICRO, price_out=50_000 * MICRO)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET ref_price_in_usd=? WHERE id=?", (5 * MICRO, "mixed-rate"))
+    assert fx.reprice(env.db, rate=RATE, pct=50) == 1
+    assert tuple(env.db.one("SELECT price_in_per_1m, price_out_per_1m FROM models WHERE id=?", ("mixed-rate",))) == (
+        30_000 * MICRO, 50_000 * MICRO)
+    assert fx.reprice(env.db, rate=RATE, pct=50) == 0
+
+
+def test_sub_rounding_step_reference_is_not_free():
+    assert fx.price_micro_uzs(MICRO // 1000, RATE, 30) == 3_600_000
