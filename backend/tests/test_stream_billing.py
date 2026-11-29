@@ -13,7 +13,7 @@ from .conftest import add_model, add_user, add_key, bearer, wallet
 
 ROLE = 'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
 WAIT = 'data: {"choices":[{"index":0,"delta":{"reasoning_content":"[gateway] waiting for the model..."}}]}\n\n'
-FAIL = 'data: {"error":{"message":"The model did not return an answer.","type":"server_error","code":"upstream_failed"}}\n\n'
+FAIL = 'data: {"error":{"message":"raw upstream diagnostic.","type":"server_error","code":"upstream_failed"}}\n\n'
 DONE = 'data: [DONE]\n\n'
 
 
@@ -46,6 +46,7 @@ def test_failed_stream_with_only_the_waiting_note_is_free(env):
     before = wallet(env, uid)
     r = _ask(env, key)
     assert '"upstream_failed"' in r.text
+    assert "raw upstream diagnostic" not in r.text
     row = env.db.one("SELECT status_code, cost, error FROM usage_logs ORDER BY id DESC LIMIT 1")
     assert row["status_code"] == 502 and row["cost"] == 0
     assert row["error"].startswith("stream_upstream_error")

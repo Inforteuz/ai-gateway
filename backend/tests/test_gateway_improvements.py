@@ -145,7 +145,8 @@ def test_attachment_codes_localize_parameters_and_unknowns_survive():
     data=json.dumps({'error':{'code':err.code,'details':err.details,'message':str(err)}}).encode()
     out=upstream_error(httpx.Response(400),data)
     assert out[1]==err.code and out[2]==uz and out[4]==en
-    assert 'new error' in upstream_error(httpx.Response(400),b'{"error":{"code":"new_code","message":"new error"}}')[2]
+    rejected = upstream_error(httpx.Response(400), b'{"error":{"code":"new_code","message":"internal detail"}}')
+    assert rejected[1] == "upstream_rejected" and "internal detail" not in rejected[4]
 
 
 def test_regenerate_never_clicks_a_verification_challenge(monkeypatch):

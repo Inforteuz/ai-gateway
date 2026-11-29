@@ -338,61 +338,39 @@ def usage_of(obj: dict | None) -> tuple[int, int] | None:
     return None
 
 
-# Error codes returned by the cluster server that are safe to show clients
-# (cluster/server.py and cluster/balancer.py). Their messages contain no provider name or
-# internal detail, so both the message and the code are passed through as is.
-_SAFE_UPSTREAM_CODES = {
-    "unsupported_feature", "invalid_response_format", "invalid_request",
-    "model_busy", "queue_full", "model_unavailable", "upstream_failed", "invalid_output",
-}
-
-
 def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, str, str, dict[str, str], str]:
-    """Maps a model server error response to (status, code, message, headers, english) for the client.
-
-    Previously EVERYTHING outside the 400 group became 502: "queue full, retry
-    in 10 seconds" (503 + Retry-After) and "the model did not answer" looked
-    the same to the client, and SDKs could not know when to retry.
-    """
-    msg, code, e = "", "", None
+    """Map upstream failures to stable public errors without forwarding diagnostic text."""
+    error, message = {}, ""
     try:
-        j = json.loads(body)
-        e = j.get("error")
-        if isinstance(e, dict):
-            msg, code = e.get("message") or "", str(e.get("code") or "")
-        else:
-            msg = e or j.get("detail") or ""
-    except Exception:
-        msg = body[:200].decode("utf-8", "replace")
-    msg = str(msg)
-    if model is not None and model["upstream_name"]:
-        msg = msg.replace(model["upstream_name"], _public_id(model))   # never leak the real model name to the client
-    headers: dict[str, str] = {}
-    retry_after = resp.headers.get("retry-after")
-    if retry_after and retry_after.isdigit():
-        headers["Retry-After"] = retry_after
-    safe = code in _SAFE_UPSTREAM_CODES
-
+        payload = json.loads(body)
+        raw_error = payload.get("error")
+        error = raw_error if isinstance(raw_error, dict) else {}
+        message = str(error.get("message") or raw_error or payload.get("detail") or "")
+    except (AttributeError, ValueError):
+        pass
+    code = str(error.get("code") or "")
+    details = error.get("details")
+    localized = upstream_errors.localize(code, details if isinstance(details, dict) else None)
     st = resp.status_code
-    localized = upstream_errors.localize(code, e.get("details") if isinstance(e, dict) and isinstance(e.get("details"), dict) else {})
-    if localized:
-        status = 400 if st in (400, 404, 413, 422) else (503 if st in (429, 503) else 502)
-        return status, code, localized[0], headers, localized[1]
+    retry_after = resp.headers.get("retry-after", "")
+    headers = {"Retry-After": retry_after} if retry_after.isascii() and retry_after.isdigit() and len(retry_after) <= 5 else {}
     if st in (400, 404, 413, 422):
-        # The provider's own words are the useful part here, so they are kept in both
-        return (400, (code if safe else "upstream_rejected"), f"Model so'rovni qabul qilmadi: {msg}"[:400],
-                headers, f"The model rejected the request: {msg}"[:400])
-    if st in (429, 503):
-        return (503, (code if safe else "model_busy"), (msg[:300] if safe else
-                "Model hozir band. Birozdan keyin qayta urinib ko'ring."), headers or {"Retry-After": "15"},
-                "The model is busy. Try again shortly.")
-    if st == 504:
-        return 504, "upstream_timeout", "Model javob berishga ulgurmadi.", headers, \
-            "The model did not answer in time."
-    if safe:
-        return 502, code, msg[:300], headers, msg[:300]
-    return (502, "upstream_error", "Model serveri xato qaytardi. Birozdan keyin qayta urinib ko'ring.",
-            headers, "The model server returned an error. Try again shortly.")
+        if not localized:
+            code = "context_length_exceeded" if "context length" in message.lower() else "upstream_rejected"
+        status = 400
+    elif st in (429, 503):
+        if not localized:
+            code = "model_busy"
+        status = 503
+        headers = headers or {"Retry-After": "15"}
+    elif st == 504:
+        return 504, "upstream_timeout", "Model javob berishga ulgurmadi.", headers, "The model did not answer in time."
+    else:
+        if not localized:
+            code = "upstream_error"
+        status = 502
+    uz, en = localized or upstream_errors.MESSAGES[code]
+    return status, code, uz, headers, en
 
 
 def _public_id(model) -> str:
@@ -1040,8 +1018,13 @@ def _scrub(obj: dict, public_model: str) -> dict:
     """Keeps the real model name and service traces away from the client."""
     if "model" in obj:
         obj["model"] = public_model
-    obj.pop("system_fingerprint", None)
-    obj.pop("timings", None)             # Ollama's internal timing stats
+    public_fields = {"id", "object", "created", "model", "choices", "usage", "data",
+                     "images", "cached", "gateway", "background", "output_format", "quality", "size"}
+    for field in obj.keys() - public_fields:
+        del obj[field]
+    if isinstance(obj.get("gateway"), dict):
+        obj["gateway"] = {k: v for k, v in obj["gateway"].items()
+                          if k in ("verified", "fallback_model", "cache_hit", "sources", "tool_protocol")}
     return obj
 
 
@@ -1254,6 +1237,11 @@ async def _stream_unverified(state, ticket: Ticket, body: dict, payload: dict, m
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Request-Id": ticket.request_id, "X-SF-Verified": "false"})
 
 
+def _stream_fault(message: str, code: str) -> bytes:
+    error = {"error": {"message": message, "type": "server_error", "code": code}}
+    return f"data: {json.dumps(error, ensure_ascii=False)}\n\n".encode()
+
+
 async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: dict, usage: tuple[int, int], estimated: bool,
                                wants_usage: bool, public_model: str):
     """Streams the verifier's answer. Billing closes when the stream ends (on the draft's tokens, as before)."""
@@ -1262,9 +1250,6 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
 
     def sse(obj: dict) -> bytes:
         return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode()
-
-    def err_event(message: str, code: str) -> bytes:
-        return sse({"error": {"message": message, "type": "server_error", "code": code}})
 
     cfg = ticket.state.config
     error: str | None = None
@@ -1275,7 +1260,7 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
             yield sse({**meta, "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]})
             if time.monotonic() - started > cfg.max_stream_seconds:
                 error = "stream_too_long"
-                yield err_event("The response ran too long and was stopped.", "stream_too_long")
+                yield _stream_fault("The response ran too long and was stopped.", "stream_too_long")
                 break
         if error is None:
             yield sse({**meta, "choices": [{"index": 0, "delta": {}, "finish_reason": cand.finish_reason or "stop"}]})
@@ -1284,10 +1269,10 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
             yield b"data: [DONE]\n\n"
     except httpx.TimeoutException:
         error = "stream_stalled"
-        yield err_event("The verifying model went silent; the answer is incomplete.", "stream_stalled")
+        yield _stream_fault("The verifying model went silent; the answer is incomplete.", "stream_stalled")
     except (httpx.HTTPError, OSError) as e:
         error = f"stream_interrupted: {type(e).__name__}"
-        yield err_event("The connection to the verifying model was lost; the answer is incomplete.", "stream_interrupted")
+        yield _stream_fault("The connection to the verifying model was lost; the answer is incomplete.", "stream_interrupted")
     except BaseException:
         error = "client_disconnected"
         raise
@@ -1451,11 +1436,16 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                     if isinstance(obj, dict):
                         if (obj.get("gateway") or {}).get("fallback_model") and error is None:
                             error = "fallback_model"   # note in the usage log (status stays 200)
-                        if isinstance(obj.get("error"), dict):
-                            # The model server sent an error after the stream started. The event
-                            # is passed to the client as is (SDKs raise it as an exception),
-                            # and billing records the real reason instead of "client disconnected".
-                            error = f"stream_upstream_error:{obj['error'].get('code') or 'unknown'}"
+                        if "error" in obj:
+                            raw_error = obj["error"]
+                            code = str(raw_error.get("code") or "") if isinstance(raw_error, dict) else ""
+                            localized = upstream_errors.localize(code)
+                            if not localized:
+                                code = "upstream_error"
+                                localized = upstream_errors.MESSAGES[code]
+                            error = f"stream_upstream_error:{code}"
+                            yield _stream_fault(localized[1], code)
+                            continue
                         if budget:
                             budget.observe(obj, repetition=False)
                         attribution.observe(ticket.attribution, obj)
@@ -1487,7 +1477,13 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                             skip_blank = True
                             continue
                         line = "data: " + json.dumps(_scrub(obj, public_model), ensure_ascii=False)
-            elif line == "" and skip_blank:
+                    else:
+                        continue
+            elif line.startswith(":"):
+                line = ": keepalive"
+            elif line:
+                continue
+            elif skip_blank:
                 skip_blank = False
                 continue
             yield (line + "\n").encode()
