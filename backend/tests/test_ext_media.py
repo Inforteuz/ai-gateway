@@ -94,6 +94,7 @@ def test_video_task_id_cannot_change_the_poll_path(env, source):
 def test_the_sets_match_the_catalog():
     assert catalog.EXT_IMAGE_UPSTREAMS == ext_media.IMAGE_UPSTREAMS
     assert catalog.EXT_VIDEO_UPSTREAMS == ext_media.VIDEO_UPSTREAMS
+    assert set(catalog.EXT_VIDEO_IMAGE) == set(ext_media.VIDEO_MEDIA) <= ext_media.VIDEO_UPSTREAMS
 
 
 def test_a_picture_comes_back_as_bytes_and_is_billed_per_picture(env, source):
@@ -108,7 +109,7 @@ def test_a_picture_comes_back_as_bytes_and_is_billed_per_picture(env, source):
     sent = source["pictures"][0]
     assert sent["auth"] == "Bearer plan-key"
     assert sent["body"]["model"] == "wan2.7-image-pro"
-    assert sent["body"]["parameters"] == {"size": "1536*1024", "n": 2}
+    assert sent["body"]["parameters"] == {"size": "1536*1024", "n": 2, "watermark": False}
     row = env.db.one("SELECT model, completion_tokens, cost FROM usage_logs WHERE user_id=?", (uid,))
     assert row["model"] == "image-x" and row["completion_tokens"] == 2 * gateway.IMAGE_USAGE_TOKENS
     assert row["cost"] >= 2 * gateway.IMAGE_USAGE_TOKENS * PICTURE // 1_000_000
@@ -158,7 +159,8 @@ def test_a_clip_is_rendered_through_a_task_and_charged_once(env, source):
     assert r.json()["seconds"] == "5"
     run_one(env)
     assert source["clips"][0]["async"] == "enable"
-    assert source["clips"][0]["body"]["parameters"] == {"resolution": "720P", "duration": 5, "ratio": "16:9"}
+    assert source["clips"][0]["body"]["parameters"] == {"resolution": "720P", "duration": 5, "ratio": "16:9",
+                                                        "watermark": False}
     v = env.client.get(f"/v1/videos/{vid}", headers=bearer(key)).json()
     assert v["status"] == "completed", v
     c = env.client.get(f"/v1/videos/{vid}/content", headers=bearer(key))
@@ -193,3 +195,56 @@ def test_the_catalog_describes_them_as_media(env, source):
     caps = {m["id"]: m["capabilities"] for m in env.client.get("/portal/models").json()["items"]}
     assert caps["image-x"]["image_only"] and caps["image-x"]["image_generation"]
     assert caps["clip-x"]["video_generation"] and caps["clip-x"]["video_seconds"] == 5
+
+
+PNG_URI = "data:image/png;base64," + base64.b64encode(PNG).decode()
+
+
+@pytest.mark.parametrize("upstream, media_type", [("happyhorse-1.1-i2v", "first_frame"),
+                                                  ("happyhorse-1.1-r2v", "reference_image")])
+def test_a_picture_clip_sends_the_clients_picture_inline(env, source, upstream, media_type):
+    add_model(env, "clip-img", upstream=upstream, provider="external", price_in=0, price_out=CLIP)
+    uid = add_user(env, balance_som=20_000)
+    key, _ = add_key(env, uid)
+    env.db.set_setting("video_max_concurrent", "0")
+    r = env.client.post("/v1/videos", headers=bearer(key),
+                        json={"model": "clip-img", "prompt": "the boat sails away", "input_reference": PNG_URI})
+    assert r.status_code == 200, r.text
+    run_one(env)
+    body = source["clips"][0]["body"]
+    assert body["model"] == upstream
+    assert body["input"] == {"prompt": "the boat sails away", "media": [{"type": media_type, "url": PNG_URI}]}
+    assert env.client.get(f"/v1/videos/{r.json()['id']}", headers=bearer(key)).json()["status"] == "completed"
+    assert wallet(env, uid) == (20_000 * SOM - CLIP, 0)
+
+
+def test_a_picture_clip_needs_the_picture(env, source):
+    add_model(env, "clip-img", upstream="happyhorse-1.1-i2v", provider="external", price_in=0, price_out=CLIP)
+    uid = add_user(env, balance_som=20_000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/videos", headers=bearer(key), json={"model": "clip-img", "prompt": "x"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "image_required", r.text
+    assert source["clips"] == [] and wallet(env, uid) == (20_000 * SOM, 0)
+    with pytest.raises(ApiError) as exc:      # and the renderer refuses one without it too
+        asyncio.run(ext_media.render_video(env.app.state.ext_http, env.db.get_settings(),
+                                           "happyhorse-1.1-r2v", "x", "1280x720"))
+    assert exc.value.code == "image_required" and source["clips"] == []
+
+
+def test_a_text_clip_sends_no_media(env, source):
+    asyncio.run(ext_media.render_video(env.app.state.ext_http, env.db.get_settings(),
+                                       "happyhorse-1.1-t2v", "x", "720x1280", PNG_URI))
+    assert source["clips"][0]["body"]["input"] == {"prompt": "x"}
+    assert source["clips"][0]["body"]["parameters"]["ratio"] == "9:16"
+    assert source["clips"][0]["body"]["parameters"]["watermark"] is False
+
+
+def test_the_catalog_says_which_clip_models_take_a_picture(env, source):
+    add_model(env, "clip-i2v", upstream="happyhorse-1.1-i2v", provider="external", price_in=0, price_out=CLIP)
+    add_model(env, "clip-r2v", upstream="happyhorse-1.1-r2v", provider="external", price_in=0, price_out=CLIP)
+    caps = {m["id"]: m["capabilities"] for m in env.client.get("/portal/models").json()["items"]}
+    assert caps["clip-x"]["video_image_input"] is False and "video_image_required" not in caps["clip-x"]
+    assert caps["clip-i2v"]["video_image_required"] and caps["clip-i2v"]["video_image_kind"] == "first_frame"
+    assert caps["clip-r2v"]["video_image_input"] and caps["clip-r2v"]["video_image_kind"] == "reference"
+    for cap in (caps["clip-i2v"], caps["clip-r2v"]):
+        assert "happyhorse" not in str(cap)

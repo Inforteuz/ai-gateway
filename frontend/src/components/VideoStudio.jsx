@@ -127,6 +127,9 @@ export default function VideoStudio({ models, userId, onCharged }) {
   const price = current ? current.price_out_per_1m : 0
   // Some clip models take no first frame and render a shorter clip (catalog capabilities)
   const takesImage = current?.capabilities?.video_image_input !== false
+  // ...and some start only from one: the first frame, or a reference for the subject
+  const needsImage = takesImage && current?.capabilities?.video_image_required === true
+  const imageKind = current?.capabilities?.video_image_kind
   const seconds = current?.capabilities?.video_seconds || 8
   return (
     <div className="vs">
@@ -154,14 +157,17 @@ export default function VideoStudio({ models, userId, onCharged }) {
           </div>
         </div>
         {takesImage && <div className="pg-field">
-          <span>{tr('Birinchi kadr (ixtiyoriy)')}</span>
+          <span>{imageKind === 'reference' ? tr('Namuna rasm') : needsImage ? tr('Birinchi kadr') : tr('Birinchi kadr (ixtiyoriy)')}</span>
+          {needsImage && <small className="vs-hint">{imageKind === 'reference'
+            ? tr('Video shu rasmdagi qahramon yoki buyum bilan yaratiladi.')
+            : tr('Video shu rasmdan boshlanadi.')}</small>}
           {image
             ? <div className="vs-thumb"><img src={image.dataUrl} alt="" /><button type="button" className="btn btn--small btn--ghost" onClick={() => setImage(null)}>{tr('Olib tashlash')}</button></div>
             : <button type="button" className="btn btn--small" onClick={() => fileRef.current?.click()}>{tr('Rasm tanlash')}</button>}
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickImage} />
         </div>}
         {error && <div className="pg-error" role="alert">{error}{/402|mablag|balance/i.test(error) && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</div>}
-        <button type="submit" className="btn btn--primary" disabled={busy || !prompt.trim()}>
+        <button type="submit" className="btn btn--primary" disabled={busy || !prompt.trim() || (needsImage && !image)}>
           {busy ? tr('Yuborilmoqda…') : <>{tr('Video yaratish')} · {fmtSom(price)}</>}
         </button>
         <small className="dim">{seconds === 8

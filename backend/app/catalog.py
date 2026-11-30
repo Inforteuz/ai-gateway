@@ -141,7 +141,9 @@ VERIFICATION_POLICY = {
 VIDEO_UPSTREAMS = frozenset({"flow", "flow-pro"})
 # The external source's picture and clip models (same sets as app/ext_media; a test checks).
 EXT_IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
-EXT_VIDEO_UPSTREAMS = frozenset({"wan3.0-video"})
+EXT_VIDEO_UPSTREAMS = frozenset({"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"})
+# Clip models that start from the client's picture: first frame or reference (app/ext_media.VIDEO_MEDIA)
+EXT_VIDEO_IMAGE = {"happyhorse-1.1-i2v": "first_frame", "happyhorse-1.1-r2v": "reference"}
 EXT_MEDIA_UPSTREAMS = EXT_IMAGE_UPSTREAMS | EXT_VIDEO_UPSTREAMS
 # Image Pro (app/gateway.py, _execute): image generation only, prompt boosted and result upscaled
 IMAGE_PRO_UPSTREAM = "image-pro"
@@ -163,8 +165,13 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": False,
                  "video_generation": True}
     elif r["provider"] == "external" and r["upstream_name"] in EXT_VIDEO_UPSTREAMS:
+        image_kind = EXT_VIDEO_IMAGE.get(r["upstream_name"])
         extra = {"vision": False, "file_input": False, "image_generation": False, "tool_calling": False,
-                 "video_generation": True, "video_seconds": 5, "video_image_input": False}
+                 "video_generation": True, "video_seconds": 5, "video_image_input": bool(image_kind)}
+        if image_kind:
+            # The picture is required here, and the studio names it by what the model does with it
+            extra["video_image_required"] = True
+            extra["video_image_kind"] = image_kind
     elif r["provider"] == "external" and r["upstream_name"] in EXT_IMAGE_UPSTREAMS:
         extra = {"vision": False, "file_input": False, "image_generation": True, "image_editing": False,
                  "tool_calling": False, "image_only": True, "image_resolution": "1K"}

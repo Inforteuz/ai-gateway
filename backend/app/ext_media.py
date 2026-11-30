@@ -7,6 +7,9 @@ speaks OpenAI for chat, but its picture and clip models answer only on its own n
 - clips:    POST {host}/api/v1/services/aigc/video-generation/video-synthesis with
             `X-DashScope-Async: enable`, then GET {host}/api/v1/tasks/{task_id} until it ends.
 
+Every request asks for no watermark: some models stamp their own brand name in a corner by
+default (seen on a clip on 2026-11-30), and the client must not see where the file was made.
+
 Both return links to the source's own file storage that expire within a day. The gateway
 downloads the file and hands the client the bytes (pictures as `b64_json`, clips through the
 /v1/videos job store), so the client never sees where the file was made.
@@ -27,7 +30,11 @@ from cluster.attachments import AttachmentError, _fetch_public
 from .common import ApiError
 
 IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
-VIDEO_UPSTREAMS = frozenset({"wan3.0-video"})
+VIDEO_UPSTREAMS = frozenset({"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"})
+# Clip models that start from the client's picture (`input_reference` on /v1/videos), as the
+# native `input.media` item they need: i2v animates it as the first frame, r2v keeps its subject
+# as a reference. Both refuse a request without it. Checked live on 2026-11-30.
+VIDEO_MEDIA = {"happyhorse-1.1-i2v": "first_frame", "happyhorse-1.1-r2v": "reference_image"}
 
 IMAGE_PATH = "/api/v1/services/aigc/multimodal-generation/generation"
 VIDEO_PATH = "/api/v1/services/aigc/video-generation/video-synthesis"
@@ -55,6 +62,11 @@ def is_image_model(model) -> bool:
 
 def is_video_model(model) -> bool:
     return model["provider"] == "external" and model["upstream_name"] in VIDEO_UPSTREAMS
+
+
+def video_image(upstream: str) -> str | None:
+    """The `input.media` type a clip model needs the client's picture as; None if it takes none."""
+    return VIDEO_MEDIA.get(upstream)
 
 
 def _host(settings: dict) -> str:
@@ -126,7 +138,7 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
     """One synchronous picture request. Returns an OpenAI images response with `b64_json` items."""
     body = {"model": upstream,
             "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
-            "parameters": {"size": size, "n": n}}
+            "parameters": {"size": size, "n": n, "watermark": False}}
     try:
         resp = await client.post(_host(settings) + IMAGE_PATH, json=body, headers=_headers(settings),
                                  timeout=httpx.Timeout(IMAGE_TIMEOUT, connect=10.0))
@@ -155,12 +167,22 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
 
 
 async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
-                       size: str) -> bytes:
-    """Starts a clip task, waits for it and returns the mp4 bytes. Raises ApiError on failure."""
+                       size: str, image: str | None = None) -> bytes:
+    """Starts a clip task, waits for it and returns the mp4 bytes. Raises ApiError on failure.
+
+    `image` is the client's picture as a data URI (videos.check_image); the source takes it inline,
+    so no address of ours is handed out. It is sent only to a model in VIDEO_MEDIA.
+    """
     ratio = VIDEO_RATIOS.get(size, VIDEO_RATIOS["1280x720"])
     host = _host(settings)
+    media_type = video_image(upstream)
+    if media_type and not image:
+        raise ApiError(400, "image_required", "Bu model uchun 'input_reference' rasm kerak.",
+                       en="This model needs a picture in `input_reference`.")
     body = {"model": upstream, "input": {"prompt": prompt},
-            "parameters": {"resolution": "720P", "duration": int(VIDEO_SECONDS), "ratio": ratio}}
+            "parameters": {"resolution": "720P", "duration": int(VIDEO_SECONDS), "ratio": ratio, "watermark": False}}
+    if media_type:
+        body["input"]["media"] = [{"type": media_type, "url": image}]
     try:
         resp = await client.post(host + VIDEO_PATH, json=body,
                                  headers=_headers(settings, {"X-DashScope-Async": "enable"}),

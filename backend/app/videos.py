@@ -335,7 +335,8 @@ async def enhance_prompt(state, settings: dict, prompt: str) -> str:
 async def _render_external(state, settings: dict, job: dict) -> dict:
     """The external source's clip model (app/ext_media.py): a task it renders, then the file."""
     try:
-        clip = await ext_media.render_video(state.ext_http, settings, job["upstream"], job["prompt"], job["size"])
+        clip = await ext_media.render_video(state.ext_http, settings, job["upstream"], job["prompt"], job["size"],
+                                            job["input_image"])
     except ApiError as e:
         return _failure(e.status, e.code, f"{e.body(english=True)['error']['message']} You were not charged.",
                         f"external:{e.code}")
@@ -441,8 +442,13 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
     settings = await run_in_threadpool(db.get_settings)
     external = ext_media.is_video_model(model)
     if external:
-        # Fixed shape: 5 s, 720p, landscape or portrait; no reference picture yet.
-        if image:
+        # Fixed shape: 5 s, 720p, landscape or portrait. A picture only for a model that starts
+        # from one (first frame or reference), and there it is required.
+        if ext_media.video_image(model["upstream_name"]):
+            if not image:
+                raise ApiError(400, "image_required", "Bu model uchun 'input_reference' rasm kerak.",
+                               en="This model needs a picture in `input_reference`.")
+        elif image:
             raise ApiError(400, "unsupported_feature", "Bu model rasmdan video yaratmaydi.",
                            en="This model does not take a reference image.")
         if body.get("seconds") not in (None, "") and seconds != ext_media.VIDEO_SECONDS:
