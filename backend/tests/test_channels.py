@@ -142,3 +142,33 @@ def test_a_month_of_checks_is_kept(env):
     model_probe.record(env.db, "claude-opus-5", True, 800, None)
     ages = {int(time.time()) - r["ts"] > 25 * 86400 for r in env.db.all("SELECT ts FROM model_probes")}
     assert env.db.scalar("SELECT count(*) FROM model_probes") == 2 and ages == {False}
+
+
+def test_one_answer_in_the_hour_is_enough(env):
+    # 2026-11-30: a round drifted, two checks fell into one hour, the second failed and the
+    # whole hour showed red although the model had answered in it.
+    add_model(env, "claude-haiku-4-5", upstream="claude-haiku-4-5", provider="omni")
+    probe(env, "claude-haiku-4-5", True, HOUR + 1500)
+    probe(env, "claude-haiku-4-5", False, HOUR + 100)
+    probe(env, "claude-haiku-4-5", True, 60)
+    _, by = cards(env)
+    card = by["claude-haiku-4-5"]
+    assert card["history"][-2:] == ["ok", "ok"] and card["uptime"]["7"] == 100.0 and card["state"] == "up"
+
+
+def test_answers_through_the_unchecked_last_reserve_show_degraded(env):
+    # The last-resort reserve is never checked on a schedule; clients' answers stand in for it.
+    uid = add_user(env)
+    add_model(env, "deepseek-v4-pro", upstream="deepseek-v4-pro", provider="omni")
+    add_model(env, "deepseek-v4-flash", upstream="deepseek-v4-flash", provider="omni")
+    probe(env, "deepseek-v4-pro", False, 2 * HOUR + 60)
+    probe(env, "deepseek-v4-pro", False, 600)
+    probe(env, "deepseek-v4-flash", False, 600)
+    request_log(env, uid, "deepseek-v4-pro", 200, 300)
+    request_log(env, uid, "deepseek-v4-flash", 200, 900)     # before the failed check: says nothing
+    request_log(env, uid, "deepseek-v4-pro", 400, 200)       # a client's own error: ignored
+    _, by = cards(env)
+    pro, flash = by["deepseek-v4-pro"], by["deepseek-v4-flash"]
+    assert pro["state"] == "degraded" and pro["history"][-1] == "warn" and pro["history"][-3] == "fail"
+    assert pro["uptime"]["7"] == 50.0
+    assert flash["state"] == "down" and flash["history"][-1] == "warn"

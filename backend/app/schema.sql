@@ -318,7 +318,8 @@ CREATE TABLE IF NOT EXISTS pelican_runs (
   ok          BIGINT,
   duration_ms BIGINT,
   html        TEXT,
-  error       TEXT
+  error       TEXT,
+  via         BIGINT NOT NULL DEFAULT 0   -- which channel of the model's chain drew it (0 = its own)
 );
 CREATE INDEX IF NOT EXISTS idx_pelican_runs ON pelican_runs(model, ts);
 

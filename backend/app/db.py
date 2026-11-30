@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -138,6 +138,7 @@ MIGRATIONS: dict[int, list[str]] = {
     15: [],
     16: [],  # Telegram login assertion replay protection (schema.sql).
     17: [],  # Pelican monitor drawings (app/pelican.py) — pelican_runs, created in schema.sql.
+    18: ["ALTER TABLE pelican_runs ADD COLUMN IF NOT EXISTS via BIGINT NOT NULL DEFAULT 0"],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

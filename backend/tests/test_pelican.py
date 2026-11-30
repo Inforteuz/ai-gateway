@@ -8,7 +8,7 @@ import pytest
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import pelican
 from .conftest import add_model
@@ -28,6 +28,16 @@ def _source(env, answers):
         a = answers.pop(0)
         if isinstance(a, int):
             return JSONResponse({"error": {"message": "no"}}, status_code=a)
+        if isinstance(a, tuple):                      # ("sse", text): a streamed answer
+            text = a[1]
+            pieces = [text[i:i + 40] for i in range(0, len(text), 40)]
+
+            def events():
+                yield 'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}]}\n\n'
+                for piece in pieces:
+                    yield "data: " + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}) + "\n\n"
+                yield "data: [DONE]\n\n"
+            return StreamingResponse(events(), media_type="text/event-stream")
         return {"choices": [{"index": 0, "message": {"role": "assistant", "content": a}, "finish_reason": "stop"}]}
 
     env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
@@ -48,10 +58,23 @@ def _clock(monkeypatch):
     monkeypatch.setattr(pelican, "time", types.SimpleNamespace(time=lambda: CLOCK[0], monotonic=time.monotonic))
 
 
-def _draw(env, at=None):
+def _draw(env, at=None, healthy=True):
+    """One tick of the loop at `at`. With `healthy`, every checked row passed its hourly check
+    a minute earlier (a drawing only goes to a channel that did)."""
     if at is not None:
         CLOCK[0] = at
+    if healthy:
+        with env.db.tx() as c:
+            for r in c.execute("SELECT id FROM models WHERE provider IN ('omni', 'pool')").fetchall():
+                c.execute("INSERT INTO model_probes(model, ts, ok, latency_ms) VALUES (?, ?, 1, 900)",
+                          (r["id"], CLOCK[0] - 60))
     return asyncio.run(pelican.draw_once(env.app))
+
+
+def _check(env, model_id, ok, at):
+    with env.db.tx() as c:
+        c.execute("INSERT INTO model_probes(model, ts, ok, latency_ms, error) VALUES (?, ?, ?, ?, ?)",
+                  (model_id, at, int(ok), 900 if ok else None, None if ok else "HTTP 502"))
 
 
 def test_extract_takes_the_page_out_of_the_answer():
@@ -82,6 +105,7 @@ def test_only_listed_flagships_draw_in_their_slot_of_the_hour(env, monkeypatch):
     assert asked[0] == asked[1] == pelican.PROMPT_BY_KEY[pelican.prompt_for(H0)[0]][1]
     assert asked[2] == pelican.PROMPT_BY_KEY[pelican.prompt_for(H0 + HOUR)[0]][1] != asked[0]
     assert seen[0][0] == "Bearer omni-key" and "SVG animation" in asked[0]
+    assert all(b["stream"] is True for _, b in seen)
 
 
 def test_ten_tasks_take_turns_and_one_is_the_growing_tree():
@@ -99,7 +123,7 @@ def test_nothing_is_drawn_while_the_source_is_not_set_up(env, monkeypatch):
 
 
 def test_the_page_shows_drawings_and_failures_without_the_source(env, monkeypatch):
-    _source(env, [PAGE, 503, "Sorry, no."])
+    _source(env, [PAGE, 503, "Sorry, no.", "Still no."])      # no page: asked once more
     monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("gpt-6.2-sol",))
     add_model(env, "gpt-6.2-sol", upstream="chatgpt/gpt-6.2-sol", provider="omni", display="GPT-6.2 Sol")
     with env.db.tx() as c:
@@ -143,3 +167,68 @@ def test_ten_drawings_are_kept_and_a_cut_off_one_is_closed(env, monkeypatch):
     _source(env, [PAGE])
     assert _draw(env, H0 + 13 * HOUR + 5) == "grok-4.7"
     assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE error='interrupted'") == 1
+
+
+def test_a_streamed_answer_and_a_second_stricter_ask(env, monkeypatch):
+    # 2026-11-30: one model answered with its plan only ("I'll build ..."), and a long answer
+    # sent in one piece was cut off by the source's idle timeout: the answer is now streamed.
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("grok-4.7",))
+    add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
+    seen = _source(env, [("sse", "I'll build a self-contained page."), ("sse", "```html\n" + PAGE + "\n```")])
+    assert _draw(env, H0 + 5) == "grok-4.7"
+    asked = [b["messages"][0]["content"] for _, b in seen]
+    assert len(asked) == 2 and asked[1] == asked[0] + pelican.STRICT
+    (run,) = env.db.all("SELECT ok, html, via FROM pelican_runs")
+    assert run["ok"] == 1 and run["html"] == PAGE and run["via"] == 0
+
+
+def test_a_channel_that_cannot_draw_passes_the_task_to_its_reserve(env, monkeypatch):
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("gemini-4-hydrogen",))
+    add_model(env, "gemini-4-hydrogen", upstream="gemini-4-hydrogen", provider="omni", display="Gemini 4 Hydrogen")
+    add_model(env, "gemini-eski-zaxira", upstream="gemini-3-flash-preview", provider="omni", listed=0)
+    add_model(env, "reserve-zaxira", upstream="qwen", provider="external", listed=0)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='gemini-eski-zaxira' WHERE id='gemini-4-hydrogen'")
+        c.execute("UPDATE models SET fallback_to='reserve-zaxira' WHERE id='gemini-eski-zaxira'")
+    seen = _source(env, [403, PAGE])
+    assert _draw(env, H0 + 5) == "gemini-4-hydrogen"
+    # A refused request is not asked again more strictly: the next channel gets the task.
+    assert [b["model"] for _, b in seen] == ["gemini-4-hydrogen", "gemini-3-flash-preview"]
+    body = env.client.get("/portal/status/pelican").json()
+    (run,) = body["groups"][0]["models"][0]["runs"]
+    assert run["ok"] is True and run["channel"] == "B"
+    # Both checked channels failing: the unchecked last reserve never draws.
+    _source(env, [502, 502])
+    assert _draw(env, H0 + HOUR + 5) == "gemini-4-hydrogen"
+    assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE ok=0") == 1
+    for hidden in ("zaxira", "qwen", "gemini-3-flash"):
+        assert hidden not in json.dumps(env.client.get("/portal/status/pelican").json()), hidden
+
+
+def test_an_unhealthy_model_skips_its_hour_and_keeps_its_last_drawing(env, monkeypatch):
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("deepseek-v4-pro",))
+    add_model(env, "deepseek-v4-pro", upstream="deepseek-v4-pro", provider="omni", display="DeepSeek V4 Pro")
+    _source(env, [PAGE] + [502] * 12)
+    assert _draw(env, H0 + 5) == "deepseek-v4-pro"
+    for i in range(1, 13):                      # twelve failed hours: more than KEEP
+        assert _draw(env, H0 + i * HOUR + 5) == "deepseek-v4-pro"
+    good = env.db.scalar("SELECT id FROM pelican_runs WHERE ok=1")
+    assert good and env.db.scalar("SELECT count(*) FROM pelican_runs") == pelican.KEEP + 1
+    # The hourly check failed: no request goes out, the hour is marked as skipped.
+    seen = _source(env, [PAGE])
+    _check(env, "deepseek-v4-pro", False, H0 + 13 * HOUR)
+    assert _draw(env, H0 + 13 * HOUR + 5, healthy=False) is None and not seen
+    assert _draw(env, H0 + 13 * HOUR + 600, healthy=False) is None      # once per hour
+    assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE error='paused'") == 1
+    pelican._cache["data"] = None
+    (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
+    assert m["state"] == "paused" and m["paused_at"] == H0 + 13 * HOUR + 5
+    assert m["last_at"] == H0 + 12 * HOUR + 5 and m["next_at"] == H0 + 14 * HOUR
+    assert m["saved"]["id"] == good and m["saved"]["ts"] == H0 + 5 and m["saved"]["ok"] is True
+    assert len(m["runs"]) == pelican.KEEP and all(r["error"] == "http" for r in m["runs"])
+    # Mostly failing over the last day is just as unhealthy, even after one good check.
+    for k in range(1, 41):
+        _check(env, "deepseek-v4-pro", False, H0 + 14 * HOUR - k * 600)
+    _check(env, "deepseek-v4-pro", True, H0 + 14 * HOUR)
+    assert _draw(env, H0 + 14 * HOUR + 5, healthy=False) is None and not seen
+    assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE error='paused'") == 1   # the last one only

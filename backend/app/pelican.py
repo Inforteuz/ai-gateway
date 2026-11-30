@@ -14,6 +14,20 @@ Each model has a fixed slot in the hour (the hour shared out in list order), and
 hour's, so within one hour all models answer the same task. One model at a time, so a round
 never arrives as a burst. Nothing is billed: the request goes to the source directly, not through the gateway.
 
+Getting a drawing out of every model (2026-11-30, many cards stayed empty):
+  * the answer is streamed: a page takes minutes, and a source that waits for the whole answer
+    before sending a byte is cut off by its own idle timeout;
+  * an answer without a page (one model only announced its plan) is asked once more with a
+    stricter prompt (STRICT);
+  * a channel that cannot draw passes the task to the next checked channel on the model's
+    chain (app/channels.chain), the same reserve clients fall back to; the card names it by
+    letter only. The unchecked last-resort reserve never draws.
+
+Paying clients come first: a channel whose hourly check failed, or that answered less than
+MIN_UPTIME of its checks over the last HEALTH_HOURS, gets no drawing. With no healthy channel
+the model skips the hour ("paused") and the page keeps showing its last good drawing, which
+retention never deletes.
+
 The pages are written by a model, so they are untrusted: the API serves each one with a CSP
 sandbox (scripts run in an opaque origin, no network, no cookies), and the frontend frames it
 with a sandboxed iframe on top of that. Framing is open (`frame-ancestors *`): under the CSP
@@ -23,9 +37,12 @@ status page. A drawing has nothing to click, so being framed elsewhere costs not
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
+
+import httpx
 
 from fastapi.concurrency import run_in_threadpool
 
@@ -57,6 +74,12 @@ def prompt_text(subject: str) -> str:
     return f"Create an HTML page with an SVG animation of {subject} in 2D. No tests are needed."
 
 
+# Added on the second try, after an answer that carried no page.
+STRICT = ("\n\nReply with the finished page only: one ```html code block holding a single self-contained "
+          "HTML file with the SVG, CSS and JavaScript inline. Write the whole file in this reply. "
+          "No plan, no explanation, no tools, no files.")
+
+
 def prompt_for(t: int) -> tuple:
     """The task of the hour that contains `t`."""
     return PROMPTS[(t // INTERVAL) % len(PROMPTS)]
@@ -70,14 +93,18 @@ TICK = 60                # how often the loop asks whether a drawing is due
 FIRST_DELAY = 120        # after a restart, let the hourly check go first
 KEEP = 10                # drawings kept per model
 MAX_TOKENS = 16000
-TIMEOUT = 420.0
-STALE = int(TIMEOUT) + 120   # a drawing still "running" after this was cut off by a restart
+TIMEOUT = 420.0          # one request
+READ_GAP = 150.0         # the longest silence inside a streamed answer
+BUDGET = 900.0           # every try of one drawing together
+STALE = int(BUDGET) + 120    # a drawing still "running" after this was cut off by a restart
+HEALTH_HOURS = 24
+MIN_UPTIME = 0.75
 MAX_HTML = 400_000
 CACHE_TTL = 30.0
 _cache: dict = {"at": 0.0, "data": None}
 
 # Public error codes: what went wrong, never where.
-ERRORS = ("timeout", "no_answer", "no_html", "interrupted", "http")
+ERRORS = ("timeout", "no_answer", "no_html", "interrupted", "http", "paused")
 
 ART_HEADERS = {
     "Content-Security-Policy": (
@@ -142,11 +169,44 @@ def _content(body: dict) -> str | None:
     return c if isinstance(c, str) else None
 
 
+def usable_channels(db: Database, row, providers, t: int) -> list[tuple[int, dict]]:
+    """(index on the chain, row) of the channels that may draw now; see the module note."""
+    rows = {r["id"]: r for r in db.all("SELECT * FROM models")}
+    if row["id"] not in rows:
+        return []
+    chain = channels.chain(rows, row["id"])
+    ids = [c["id"] for c in chain]
+    marks = ",".join("?" for _ in ids)
+    checks: dict[str, list] = {}
+    for p in db.all(f"SELECT model, ts, ok FROM model_probes WHERE model IN ({marks}) AND ts >= ? ORDER BY ts",
+                    (*ids, t - HEALTH_HOURS * 3600)):
+        checks.setdefault(p["model"], []).append((int(p["ts"]), bool(p["ok"])))
+    out = []
+    for i, c in enumerate(chain):
+        mine = checks.get(c["id"], [])
+        fresh = mine and mine[-1][0] >= t - channels.FRESH_HOURS * 3600 and mine[-1][1]
+        if c["provider"] in providers and fresh and sum(ok for _ts, ok in mine) >= MIN_UPTIME * len(mine):
+            out.append((i, c))
+    return out
+
+
+def _prune(c, model_id: str) -> None:
+    """Keep the last KEEP results, the last good drawing whatever its age, and the last skip."""
+    c.execute("""DELETE FROM pelican_runs WHERE model=? AND ok IS NOT NULL
+                 AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND COALESCE(error, '') <> 'paused'
+                                ORDER BY ts DESC, id DESC LIMIT ?)
+                 AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND ok=1 ORDER BY ts DESC, id DESC LIMIT 1)
+                 AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND error='paused'
+                                ORDER BY ts DESC, id DESC LIMIT 1)""",
+              (model_id, model_id, KEEP, model_id, model_id))
+
+
 def claim(db: Database, providers, t: int | None = None):
     """Pick the model whose drawing is due and mark it running; None when nothing is due.
 
-    Only models whose source is configured (`providers`) take part. Runs inside the write
-    lock, so two workers never pick the same drawing."""
+    Returns (run_id, row, key, channels). A due model with no healthy channel is marked as
+    skipped for the hour instead, and None is returned. Only models whose source is configured
+    (`providers`) take part. Runs inside the write lock, so two workers never pick the same drawing."""
     t = int(t or time.time())
     rows = models(db, providers)
     if not rows:
@@ -165,50 +225,98 @@ def claim(db: Database, providers, t: int | None = None):
             return None
         row = due[0]
         key = prompt_for(t)[0]
+        usable = usable_channels(db, row, providers, t)
+        usable = [u for u in usable if u[1]["provider"] in providers]
+        if not usable:
+            c.execute("INSERT INTO pelican_runs(model, ts, prompt, ok, duration_ms, error) VALUES (?, ?, ?, 0, 0, 'paused')",
+                      (row["id"], t, key))
+            _prune(c, row["id"])
+            _cache["data"] = None
+            return None
         run_id = c.execute("INSERT INTO pelican_runs(model, ts, prompt) VALUES (?, ?, ?) RETURNING id",
                            (row["id"], t, key)).fetchone()["id"]
-    return run_id, row, key
+    return run_id, row, key, usable
 
 
 def finish(db: Database, run_id: int, model_id: str, ok: bool, ms: int | None,
-           page: str | None, error: str | None) -> None:
+           page: str | None, error: str | None, via: int = 0) -> None:
     with db.tx() as c:
-        c.execute("UPDATE pelican_runs SET ok=?, duration_ms=?, html=?, error=? WHERE id=?",
-                  (int(ok), ms, page if ok else None, None if ok else error, run_id))
-        c.execute("""DELETE FROM pelican_runs WHERE model=? AND ok IS NOT NULL AND id NOT IN
-                     (SELECT id FROM pelican_runs WHERE model=? ORDER BY ts DESC LIMIT ?)""",
-                  (model_id, model_id, KEEP))
+        c.execute("UPDATE pelican_runs SET ok=?, duration_ms=?, html=?, error=?, via=? WHERE id=?",
+                  (int(ok), ms, page if ok else None, None if ok else error, via, run_id))
+        _prune(c, model_id)
     _cache["data"] = None
 
 
+async def _read_stream(r) -> str:
+    parts = []
+    async for line in r.aiter_lines():
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except ValueError:
+            continue
+        for ch in chunk.get("choices") or []:
+            delta = (ch or {}).get("delta") or {}
+            if isinstance(delta.get("content"), str):
+                parts.append(delta["content"])
+    return "".join(parts)
+
+
+async def _ask(app, base: str, headers: dict, upstream: str, prompt: str, timeout: float) -> tuple[str | None, str | None]:
+    """One request. Returns (answer text, None) or (None, error code)."""
+    body = {"model": upstream, "max_tokens": MAX_TOKENS, "stream": True,
+            "messages": [{"role": "user", "content": prompt}]}
+
+    async def go():
+        async with app.state.ext_http.stream(
+                "POST", base + "/chat/completions", headers=headers, json=body,
+                timeout=httpx.Timeout(timeout, read=min(READ_GAP, timeout))) as r:
+            if r.status_code != 200:
+                return None, f"http_{r.status_code}"
+            if "event-stream" in r.headers.get("content-type", ""):
+                return await _read_stream(r), None
+            return _content(json.loads(await r.aread())), None     # a source that does not stream
+
+    try:
+        return await asyncio.wait_for(go(), timeout)
+    except Exception as e:  # a drawing must never take the loop down
+        name = type(e).__name__.lower()
+        return None, "timeout" if "timeout" in name else "no_answer"
+
+
 async def draw_once(app) -> str | None:
-    """Draw one due picture. Returns the model id, or None when nothing was due."""
+    """Draw one due picture. Returns the model id, or None when nothing was drawn."""
     db = app.state.db
     settings = await run_in_threadpool(db.get_settings)
     sources = {p: s for p in channels.PROBED if (s := model_probe._source(settings, p))}
     picked = await run_in_threadpool(claim, db, set(sources)) if sources else None
     if not picked:
         return None
-    run_id, row, key = picked
-    base, headers = sources[row["provider"]]
+    run_id, row, key, usable = picked
     started = time.monotonic()
-    ok, page, error = False, None, None
-    try:
-        r = await app.state.ext_http.post(
-            base + "/chat/completions", headers=headers, timeout=TIMEOUT,
-            json={"model": row["upstream_name"], "max_tokens": MAX_TOKENS, "stream": False,
-                  "messages": [{"role": "user", "content": PROMPT_BY_KEY[key][1]}]})
-        if r.status_code != 200:
-            error = f"http_{r.status_code}"
-        else:
-            text = _content(r.json())
+    ok, page, error, via = False, None, "no_answer", 0
+    for i, ch in usable:
+        base, headers = sources[ch["provider"]]
+        for prompt in (PROMPT_BY_KEY[key][1], PROMPT_BY_KEY[key][1] + STRICT):
+            left = BUDGET - (time.monotonic() - started)
+            if left < 30:
+                break
+            text, err = await _ask(app, base, headers, ch["upstream_name"], prompt, min(TIMEOUT, left))
             page = extract(text)
-            ok = page is not None
-            error = None if ok else ("no_html" if text else "no_answer")
-    except Exception as e:  # a drawing must never take the loop down
-        error = "timeout" if "timeout" in type(e).__name__.lower() else "no_answer"
+            if page is not None:
+                ok, error, via = True, None, i
+                break
+            error = err or ("no_html" if text else "no_answer")
+            if error != "no_html":
+                break                 # the channel failed: the stricter prompt would not help
+        if ok:
+            break
     ms = round((time.monotonic() - started) * 1000)
-    await run_in_threadpool(finish, db, run_id, row["id"], ok, ms, page, error)
+    await run_in_threadpool(finish, db, run_id, row["id"], ok, ms, page, error, via)
     return row["id"]
 
 
@@ -231,11 +339,9 @@ def build(db: Database, t: int | None = None) -> dict:
     runs: dict[str, list] = {}
     if ids:
         marks = ",".join("?" for _ in ids)
-        for x in db.all(f"SELECT id, model, ts, ok, duration_ms, error, prompt FROM pelican_runs"
+        for x in db.all(f"SELECT id, model, ts, ok, duration_ms, error, prompt, via FROM pelican_runs"
                         f" WHERE model IN ({marks}) ORDER BY ts DESC, id DESC", tuple(ids)):
             lst = runs.setdefault(x["model"], [])
-            if len(lst) >= KEEP + 1:          # the running one plus the kept ones
-                continue
             ok = None if x["ok"] is None else bool(x["ok"])
             if ok is None and x["ts"] < t - STALE:
                 ok = False
@@ -243,6 +349,7 @@ def build(db: Database, t: int | None = None) -> dict:
             lst.append({"id": int(x["id"]), "ts": int(x["ts"]), "ok": ok,
                         "prompt": x["prompt"] if x["prompt"] in PROMPT_BY_KEY else PROMPTS[0][0],
                         "duration_ms": x["duration_ms"],
+                        "channel": chr(ord("A") + int(x["via"])) if ok and x["via"] else None,
                         "error": None if ok is not False else ("http" if err.startswith("http_") else
                                                                  err if err in ERRORS else "no_answer"),
                         "status": err[5:] if ok is False and err.startswith("http_") else None})
@@ -250,14 +357,19 @@ def build(db: Database, t: int | None = None) -> dict:
     hour, step = t // INTERVAL * INTERVAL, INTERVAL // max(1, len(rows))
     for i, r in enumerate(rows):
         mine = runs.get(r["id"], [])
-        drawn = [x for x in mine if x["ok"] is not None]
+        drawn = [x for x in mine if x["ok"] is not None and x["error"] != "paused"]
+        paused = next((x for x in mine if x["error"] == "paused"), None)
+        saved = next((x for x in drawn if x["ok"]), None)
         state = ("drawing" if mine and mine[0]["ok"] is None else
+                 "paused" if mine and mine[0] is paused else
                  "none" if not drawn else "ok" if drawn[0]["ok"] else "fail")
-        last = mine[0]["ts"] if mine else None
+        last = mine[0]["ts"] if mine else None          # a skipped hour counts for the next slot
         g = groups.setdefault(r["family"] or "", {"family": r["family"] or "", "models": []})
         g["models"].append({"id": r["id"], "display_name": r["display_name"] or r["id"], "state": state,
-                            "last_at": last,
+                            "last_at": next((x["ts"] for x in mine if x["error"] != "paused"), None),
                             "next_at": hour + i * step if (last or 0) < hour else hour + INTERVAL + i * step,
+                            "paused_at": paused["ts"] if state == "paused" else None,
+                            "saved": saved if saved and saved not in drawn[:KEEP] else None,
                             "runs": drawn[:KEEP]})
     return {"prompts": [{"key": k, "title": title, "text": prompt_text(subject)} for k, title, subject in PROMPTS],
             "current": prompt_for(t)[0], "next": prompt_for(hour + INTERVAL)[0], "next_at": hour + INTERVAL,

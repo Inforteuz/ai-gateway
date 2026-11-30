@@ -20,9 +20,13 @@ function fmtMs(ms) {
   return ms >= 10_000 ? `${fmtNumber(ms / 1000, 0)} ${tr('sek')}` : `${fmtNumber(ms)} ${tr('ms')}`
 }
 
-function uptimeClass(v) {
+// Red is for a model that is really unreliable: one missed hour out of fifteen (93%) is amber.
+// A model that is up through its reserve is not red either: the service answers, so a low figure
+// reads as amber ("reserve origin"), whatever its exact value.
+function uptimeClass(v, state) {
   if (v == null) return ''
-  return v >= 99 ? 'is-ok' : v >= 95 ? 'is-warn' : 'is-bad'
+  if (state === 'up') return v >= 98 ? 'is-ok' : v >= 90 ? 'is-warn' : 'is-bad'
+  return 'is-warn'
 }
 
 function History({ marks, hours }) {
@@ -59,7 +63,7 @@ function Card({ item, period, hours }) {
         </div>
         <div>
           <span>{tr('{v0} kunlik uptime', { v0: period })}</span>
-          <b className={uptimeClass(up)}>{up == null ? '—' : fmtPct(up)}</b>
+          <b className={uptimeClass(up, item.state)}>{up == null ? '—' : fmtPct(up)}</b>
         </div>
       </div>
       {item.channels?.length > 0 && (

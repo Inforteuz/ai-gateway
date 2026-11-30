@@ -8,6 +8,10 @@ Where the figures come from:
     hourly check in app/model_probe.py. A model's channels are its own row and the reserve
     rows its requests fall back to (`fallback_to`), as long as those are checked too. They are
     named by letter only ("A", "B"): which source stands behind a channel is never shown.
+    An hour counts as answered when any check of a channel in it answered (two checks can
+    share an hour when a round drifts), and as served when a client got an answer in it:
+    the last-resort reserve is never checked on a schedule (limited credit), so a model that
+    only answers through it shows as degraded, not down.
   * everything else (economy web-chat models, pictures, clips): real traffic — usage_logs
     and video_jobs — plus any one-off check in model_probes. Scheduled checks there would
     invite captchas or cost a real generation.
@@ -86,20 +90,23 @@ def _uptime(buckets: dict[int, str], now_h: int) -> dict:
     return out
 
 
-def _probed_card(r, rows: dict, probes: dict, now_h: int, t: int) -> dict:
+def _probed_card(r, rows: dict, probes: dict, now_h: int, t: int, served: dict | None = None) -> dict:
     channels = chain(rows, r["id"])
-    per = []          # per channel: {hour: ok?} using the hour's latest check
+    served = served or {}
+    answered = {h for h, (ok, _bad) in served.get("hours", {}).items() if ok}
+    per = []          # per channel: {hour: answered?}; one answer in the hour is enough
     for c in channels:
         hours: dict[int, bool] = {}
         for ts, ok, _ms in probes.get(c["id"], []):
-            hours[ts // HOUR] = bool(ok)        # rows come oldest first: the latest check wins
+            h = ts // HOUR
+            hours[h] = hours.get(h, False) or bool(ok)
         per.append(hours)
     buckets: dict[int, str] = {}
     for h in set().union(*per):
         primary = per[0].get(h)
         if primary:
             buckets[h] = "ok"
-        elif any(p.get(h) for p in per[1:]):
+        elif any(p.get(h) for p in per[1:]) or h in answered:
             buckets[h] = "warn"
         else:
             buckets[h] = "fail"
@@ -113,6 +120,8 @@ def _probed_card(r, rows: dict, probes: dict, now_h: int, t: int) -> dict:
         state = "up"
     elif any(x and x[1] for x in lasts[1:]):
         state = "degraded"
+    elif (served.get("last") or 0) >= max([t - FRESH_HOURS * HOUR] + [x[0] for x in lasts if x]):
+        state = "degraded"      # the checks failed, yet clients got answers after them
     elif any(lasts):
         state = "down"
     else:
@@ -173,6 +182,18 @@ def build(db: Database, t: int | None = None) -> dict:
     traffic: dict[str, list] = {}
     latencies: dict[str, list[int]] = {}
     last_seen: dict[str, int] = {}
+    # Checked models: answers clients got, whatever channel served them (see the module note).
+    served: dict[str, dict] = {}
+    checked_ids = [r["id"] for r in visible if r["provider"] in PROBED]
+    if checked_ids:
+        marks = ",".join("?" for _ in checked_ids)
+        for x in db.all(
+                f"SELECT model, created_at / {HOUR} AS h, COUNT(*) AS ok, MAX(created_at) AS last"
+                f" FROM usage_logs WHERE model IN ({marks}) AND created_at >= ? AND status_code = 200"
+                f" GROUP BY model, created_at / {HOUR}", (*checked_ids, since)):
+            s = served.setdefault(x["model"], {"hours": {}, "last": 0})
+            s["hours"][int(x["h"])] = (int(x["ok"]), 0)
+            s["last"] = max(s["last"], int(x["last"]))
     if traffic_ids:
         marks = ",".join("?" for _ in traffic_ids)
         # Server-side failures only: a client's own 4xx says nothing about the model.
@@ -210,7 +231,7 @@ def build(db: Database, t: int | None = None) -> dict:
 
     groups: dict[str, list] = {}
     for r in sorted(visible, key=lambda r: r["id"]):
-        card = (_probed_card(r, rows, probes, now_h, t) if r["provider"] in PROBED
+        card = (_probed_card(r, rows, probes, now_h, t, served.get(r["id"])) if r["provider"] in PROBED
                 else _traffic_card(r, traffic, probes, latencies, last_seen, now_h))
         buckets = card.pop("buckets")
         card["history"] = [buckets.get(h, "none") for h in range(now_h - HISTORY_POINTS + 1, now_h + 1)]

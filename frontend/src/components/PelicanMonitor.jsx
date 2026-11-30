@@ -3,6 +3,10 @@
 // side by side. A model that got worse, or was swapped for a
 // weaker one, shows it at a glance. Data: /portal/status/pelican (backend app/pelican.py).
 //
+// A model whose channels are unwell skips its hour ("paused", so paying clients keep the
+// capacity); its last good drawing stays on the page with its date. Failures in a row share
+// one card, so a bad day does not push the drawings out of sight.
+//
 // The drawings are pages written by a model: they are framed from the API, which serves them
 // with a CSP sandbox, and the iframe is sandboxed too (scripts only, never same-origin).
 import { useEffect, useRef, useState } from 'react'
@@ -13,7 +17,7 @@ import { fmtAgo, fmtDateTime, fmtNumber, fmtTime } from '../format.js'
 
 const artUrl = (id) => `/portal/status/pelican/${id}.html`
 
-const STATE_TEXT = { ok: 'Chizdi', fail: 'Chizmadi', drawing: 'Chizyapti', none: 'Navbatda' }
+const STATE_TEXT = { ok: 'Chizdi', fail: 'Chizmadi', drawing: 'Chizyapti', none: 'Navbatda', paused: 'Pauza' }
 const ERROR_TEXT = {
   timeout: 'Vaqt tugadi',
   no_html: "Javob keldi, lekin rasm yo'q",
@@ -33,12 +37,13 @@ function failText(run) {
   return tr(ERROR_TEXT[run.error] || ERROR_TEXT.no_answer)
 }
 
-function Thumb({ run, label }) {
+function Thumb({ run, label, count }) {
   if (!run.ok) {
     return (
       <div className="pel-thumb pel-thumb--fail">
         <b>{tr('Rasm chiqmadi')}</b>
         <span>{failText(run)}</span>
+        {count > 1 && <span>{tr('{v0} marta ketma-ket', { v0: count })}</span>}
       </div>
     )
   }
@@ -49,11 +54,12 @@ function Thumb({ run, label }) {
   )
 }
 
-function ArtCard({ run, model, latest, task, onOpen }) {
+function ArtCard({ run, model, latest, saved, count, task, onOpen }) {
   const label = tr('{v0}: {v1}', { v0: model.display_name, v1: tr(task.title) })
+  const badge = saved ? tr('Saqlangan') : latest ? tr('Eng so‘nggi') : null
   const body = (
     <>
-      <Thumb run={run} label={label} />
+      <Thumb run={run} label={label} count={count} />
       <div className="pel-card__meta">
         <div className="pel-card__row">
           <b>{tr(task.title)}</b>
@@ -61,10 +67,10 @@ function ArtCard({ run, model, latest, task, onOpen }) {
         </div>
         <div className="pel-card__row">
           <span className="pel-card__time">{fmtDateTime(run.ts)}</span>
-          {latest && <span className="pel-latest">{tr('Eng so‘nggi')}</span>}
+          {badge && <span className="pel-latest">{badge}</span>}
         </div>
         <div className="pel-card__row pel-card__row--dim">
-          <span>{model.display_name}</span>
+          <span>{run.channel ? tr('Kanal {v0}', { v0: run.channel }) : model.display_name}</span>
           <span className="num">{fmtTook(run.duration_ms)}</span>
         </div>
       </div>
@@ -78,13 +84,33 @@ function ArtCard({ run, model, latest, task, onOpen }) {
   )
 }
 
+// Newest first; failures in a row become one card; the last good drawing closes the strip
+// when it is older than the kept results.
+function stripItems(model) {
+  const out = []
+  for (const run of model.runs) {
+    const prev = out[out.length - 1]
+    if (!run.ok && prev && !prev.run.ok) prev.count += 1
+    else out.push({ run, count: 1 })
+  }
+  if (model.saved) out.push({ run: model.saved, count: 1 })
+  // While the model fails or pauses, its last good drawing is the one the page stands on.
+  const good = out.find((x) => x.run.ok)
+  if (good && out[0] !== good) good.saved = true
+  return out
+}
+
 function Strip({ model, tasks, onOpen }) {
-  if (!model.runs.length) {
+  const items = stripItems(model)
+  if (!items.length) {
     return <p className="pel-empty">{model.state === 'drawing' ? tr('Birinchi rasm chizilmoqda…') : tr('Hali rasm yo‘q. Birinchisi bir soat ichida chiziladi.')}</p>
   }
   return (
     <div className="pel-strip">
-      {model.runs.map((r, i) => <ArtCard key={r.id} run={r} model={model} latest={i === 0} task={tasks[r.prompt] || {}} onOpen={onOpen} />)}
+      {items.map((x, i) => (
+        <ArtCard key={x.run.id} run={x.run} model={model} latest={i === 0} saved={x.saved} count={x.count}
+          task={tasks[x.run.prompt] || {}} onOpen={onOpen} />
+      ))}
     </div>
   )
 }
@@ -133,6 +159,11 @@ function Group({ group, layout, tasks, onOpen }) {
               <b>{layout === 'compare' ? m.display_name : tr("So'nggi rasmlar")}</b>
               <span>{tr('Avval yangilari, {v0} tagacha', { v0: m.runs.length || 10 })}</span>
             </div>
+            {m.state === 'paused' && (
+              <p className="pel-note">
+                {tr('Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.', { v0: fmtTime(m.paused_at).slice(0, 5) })}
+              </p>
+            )}
             <Strip model={m} tasks={tasks} onOpen={onOpen} />
           </div>
         ))}
