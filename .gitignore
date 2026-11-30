@@ -19,3 +19,6 @@ backend/cluster/proxies.json
 .env
 Caddyfile
 backups/
+
+# a committed symlink to a local install path (leaked a home path in the public repo)
+frontend/node_modules
