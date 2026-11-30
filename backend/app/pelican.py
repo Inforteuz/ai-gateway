@@ -28,6 +28,12 @@ MIN_UPTIME of its checks over the last HEALTH_HOURS, gets no drawing. With no he
 the model skips the hour ("paused") and the page keeps showing its last good drawing, which
 retention never deletes.
 
+Web-chat accounts never draw (owner's call 2026-11-30): on 30-noy at 00:40 UTC a drawing went
+to the DeepSeek web chat, its stream died after ~40 s, the source retried on every account and
+all three were locked ("invalid token"). A row whose own upstream is a web-chat account
+(deepseek-web/..., any `-web` source) is left out of `claim` altogether, like the economy
+models in the channel status; its card keeps the saved drawing. Its reserves may still draw.
+
 The pages are written by a model, so they are untrusted: the API serves each one with a CSP
 sandbox (scripts run in an opaque origin, no network, no cookies), and the frontend frames it
 with a sandboxed iframe on top of that. Framing is open (`frame-ancestors *`): under the CSP
@@ -99,6 +105,12 @@ BUDGET = 900.0           # every try of one drawing together
 STALE = int(BUDGET) + 120    # a drawing still "running" after this was cut off by a restart
 HEALTH_HOURS = 24
 MIN_UPTIME = 0.75
+# An upstream on a web-chat account: scheduled traffic there locks the account (module note).
+WEB_CHAT = re.compile(r"(?:^|/)web(?:[-_]?chat)?(?:/|$)|(?:^|/)[a-z0-9.-]*[-_/]web(?:/|$)", re.I)
+# Rows whose bare id the source resolves to a web chat. The router sends `deepseek-v4-pro` and
+# `deepseek-v4-flash` to the DeepSeek web chat, so their own upstream column shows no `-web`;
+# the same is true of the Gemini web chat. A setting, so a changed route needs no deploy.
+WEB_CHAT_MODELS = ("deepseek-v4-pro", "deepseek-v4-flash", "gemini-4-hydrogen")
 MAX_HTML = 400_000
 CACHE_TTL = 30.0
 _cache: dict = {"at": 0.0, "data": None}
@@ -121,6 +133,18 @@ def configured(db: Database) -> list[str]:
     raw = (db.scalar("SELECT value FROM settings WHERE key='pelican_models'", default="") or "").strip()
     ids = [x.strip() for x in raw.split(",") if x.strip()] if raw else list(DEFAULT_MODELS)
     return list(dict.fromkeys(ids))
+
+
+def web_chat_models(db: Database) -> set:
+    raw = db.scalar("SELECT value FROM settings WHERE key='pelican_webchat'", default=None)
+    if raw is None:                       # no setting yet: the known web-chat rows
+        return set(WEB_CHAT_MODELS)
+    return {x.strip() for x in raw.split(",") if x.strip()}
+
+
+def web_chat(row, ids=frozenset()) -> bool:
+    """Whether the row is served by a web-chat account (see the module note)."""
+    return row["id"] in ids or bool(WEB_CHAT.search(row["upstream_name"] or ""))
 
 
 def models(db: Database, providers=channels.PROBED) -> list:
@@ -223,19 +247,25 @@ def claim(db: Database, providers, t: int | None = None):
         due = [r for i, r in enumerate(rows) if t >= hour + i * step and last.get(r["id"], 0) < hour]
         if not due:
             return None
-        row = due[0]
         key = prompt_for(t)[0]
-        usable = usable_channels(db, row, providers, t)
-        usable = [u for u in usable if u[1]["provider"] in providers]
-        if not usable:
-            c.execute("INSERT INTO pelican_runs(model, ts, prompt, ok, duration_ms, error) VALUES (?, ?, ?, 0, 0, 'paused')",
-                      (row["id"], t, key))
-            _prune(c, row["id"])
+        chat_ids = web_chat_models(db)
+        for row in due:
+            if web_chat(row, chat_ids):
+                continue                      # its row never draws; its reserves may (module note)
+            usable = usable_channels(db, row, providers, t)
+            usable = [u for u in usable if u[1]["provider"] in providers and not web_chat(u[1], chat_ids)]
+            if not usable:
+                # No healthy channel: skip the hour and let the next model due have it.
+                c.execute("INSERT INTO pelican_runs(model, ts, prompt, ok, duration_ms, error)"
+                          " VALUES (?, ?, ?, 0, 0, 'paused')", (row["id"], t, key))
+                _prune(c, row["id"])
+                continue
+            run_id = c.execute("INSERT INTO pelican_runs(model, ts, prompt) VALUES (?, ?, ?) RETURNING id",
+                               (row["id"], t, key)).fetchone()["id"]
             _cache["data"] = None
-            return None
-        run_id = c.execute("INSERT INTO pelican_runs(model, ts, prompt) VALUES (?, ?, ?) RETURNING id",
-                           (row["id"], t, key)).fetchone()["id"]
-    return run_id, row, key, usable
+            return run_id, row, key, usable
+    _cache["data"] = None
+    return None
 
 
 def finish(db: Database, run_id: int, model_id: str, ok: bool, ms: int | None,
@@ -335,6 +365,7 @@ async def loop(app) -> None:
 def build(db: Database, t: int | None = None) -> dict:
     t = int(t or time.time())
     rows = models(db)
+    chat_ids = web_chat_models(db)
     ids = [r["id"] for r in rows]
     runs: dict[str, list] = {}
     if ids:
@@ -360,16 +391,19 @@ def build(db: Database, t: int | None = None) -> dict:
         drawn = [x for x in mine if x["ok"] is not None and x["error"] != "paused"]
         paused = next((x for x in mine if x["error"] == "paused"), None)
         saved = next((x for x in drawn if x["ok"]), None)
-        state = ("drawing" if mine and mine[0]["ok"] is None else
+        state = ("webchat" if web_chat(r, chat_ids) else
+                 "drawing" if mine and mine[0]["ok"] is None else
                  "paused" if mine and mine[0] is paused else
                  "none" if not drawn else "ok" if drawn[0]["ok"] else "fail")
         last = mine[0]["ts"] if mine else None          # a skipped hour counts for the next slot
         g = groups.setdefault(r["family"] or "", {"family": r["family"] or "", "models": []})
         g["models"].append({"id": r["id"], "display_name": r["display_name"] or r["id"], "state": state,
                             "last_at": next((x["ts"] for x in mine if x["error"] != "paused"), None),
-                            "next_at": hour + i * step if (last or 0) < hour else hour + INTERVAL + i * step,
+                            "next_at": None if state == "webchat" else
+                            hour + i * step if (last or 0) < hour else hour + INTERVAL + i * step,
                             "paused_at": paused["ts"] if state == "paused" else None,
-                            "saved": saved if saved and saved not in drawn[:KEEP] else None,
+                            # Its own row never draws, so it always shows the saved drawing.
+                            "saved": saved if saved and (state == "webchat" or saved not in drawn[:KEEP]) else None,
                             "runs": drawn[:KEEP]})
     return {"prompts": [{"key": k, "title": title, "text": prompt_text(subject)} for k, title, subject in PROMPTS],
             "current": prompt_for(t)[0], "next": prompt_for(hour + INTERVAL)[0], "next_at": hour + INTERVAL,

@@ -2682,6 +2682,7 @@ body {
 .pel-dot.is-fail { background: var(--danger); }
 .pel-dot.is-drawing { background: var(--amber); animation: pel-pulse 1.4s ease-in-out infinite; }
 .pel-dot.is-paused { background: var(--amber); }
+.pel-dot.is-webchat { background: var(--fg-subtle); }
 @keyframes pel-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .pel-dot.is-drawing { animation: none; } }
 
@@ -2693,6 +2694,7 @@ body {
   margin: 0; padding: 8px 12px; border-left: 3px solid var(--amber); border-radius: var(--radius);
   background: var(--bg-sunken); color: var(--fg-muted); font-size: 0.82rem; max-width: 72ch;
 }
+.pel-note--plain { border-left-color: var(--border-strong); }
 .pel-strip {
   display: flex; gap: 12px; overflow-x: auto; padding-bottom: 8px;
   scroll-snap-type: x proximity; overscroll-behavior-x: contain;

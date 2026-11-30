@@ -2030,6 +2030,8 @@ export default {
   "Saqlangan": "Saved",
   "{v0} marta ketma-ket": "{v0} in a row",
   "Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.": "The {v0} drawing was skipped: the model is unstable right now, so its capacity is left for client requests.",
+  "Bu model o‘z hisobida chizmaydi: shunday rasm chizish hisobni bloklab qo‘yadi. Oxirgi yaxshi rasm sanasi bilan saqlanadi.": "This model does not draw on its own account: a drawing there locks the account. The last good drawing is kept with its date.",
+  "Chizmaydi": "Does not draw",
   "Rasm chiqmadi": "No drawing",
   "Eng so‘nggi": "Latest",
   "{v0}, {v1}: kattalashtirish": "{v0}, {v1}: open larger",

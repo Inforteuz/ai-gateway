@@ -17,7 +17,7 @@ import { fmtAgo, fmtDateTime, fmtNumber, fmtTime } from '../format.js'
 
 const artUrl = (id) => `/portal/status/pelican/${id}.html`
 
-const STATE_TEXT = { ok: 'Chizdi', fail: 'Chizmadi', drawing: 'Chizyapti', none: 'Navbatda', paused: 'Pauza' }
+const STATE_TEXT = { ok: 'Chizdi', fail: 'Chizmadi', drawing: 'Chizyapti', none: 'Navbatda', paused: 'Pauza', webchat: "O'yin hisobida" }
 const ERROR_TEXT = {
   timeout: 'Vaqt tugadi',
   no_html: "Javob keldi, lekin rasm yo'q",
@@ -117,13 +117,17 @@ function Strip({ model, tasks, onOpen }) {
 
 function nextText(group) {
   if (group.models.some((m) => m.state === 'drawing')) return tr('Hozir chizyapti')
-  const t = Math.min(...group.models.map((m) => m.next_at).filter(Boolean))
-  return !Number.isFinite(t) || t <= Date.now() / 1000 ? tr('Navbatda') : fmtTime(t).slice(0, 5)
+  const next = group.models.map((m) => m.next_at).filter(Boolean)
+  if (!next.length) return tr('Chizmaydi')      // only web-chat rows here
+  const t = Math.min(...next)
+  return t <= Date.now() / 1000 ? tr('Navbatda') : fmtTime(t).slice(0, 5)
 }
 
 function Group({ group, layout, tasks, onOpen }) {
-  const [pick, setPick] = useState(group.models[0]?.id)
-  const current = group.models.find((m) => m.id === pick) || group.models[0]
+  // Open on a model that draws: a web-chat row is a saved drawing, not the group's news.
+  const first = group.models.find((m) => m.state !== 'webchat') || group.models[0]
+  const [pick, setPick] = useState(first?.id)
+  const current = group.models.find((m) => m.id === pick) || first
   const last = Math.max(0, ...group.models.map((m) => m.last_at || 0))
   const label = group.family ? tr(FAMILY_LABELS[group.family] || group.family) : tr('Boshqa')
   const shown = layout === 'compare' ? group.models : [current]
@@ -157,8 +161,14 @@ function Group({ group, layout, tasks, onOpen }) {
           <div key={m.id} className="pel-lane">
             <div className="pel-lane__head">
               <b>{layout === 'compare' ? m.display_name : tr("So'nggi rasmlar")}</b>
+              {layout !== 'compare' && <span>{tr('{v0}: {v1}', { v0: m.display_name, v1: tr(STATE_TEXT[m.state] || STATE_TEXT.none) })}</span>}
               <span>{tr('Avval yangilari, {v0} tagacha', { v0: m.runs.length || 10 })}</span>
             </div>
+            {m.state === 'webchat' && (
+              <p className="pel-note pel-note--plain">
+                {tr('Bu model o‘z hisobida chizmaydi: shunday rasm chizish hisobni bloklab qo‘yadi. Oxirgi yaxshi rasm sanasi bilan saqlanadi.', {})}
+              </p>
+            )}
             {m.state === 'paused' && (
               <p className="pel-note">
                 {tr('Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.', { v0: fmtTime(m.paused_at).slice(0, 5) })}

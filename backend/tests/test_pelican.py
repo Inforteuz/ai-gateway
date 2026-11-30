@@ -58,6 +58,14 @@ def _clock(monkeypatch):
     monkeypatch.setattr(pelican, "time", types.SimpleNamespace(time=lambda: CLOCK[0], monotonic=time.monotonic))
 
 
+@pytest.fixture(autouse=True)
+def _webchat_rows(env):
+    """The real router sends these bare ids to a web chat, so tests say which rows those are."""
+    with env.db.tx() as c:
+        c.execute("""INSERT INTO settings(key, value) VALUES ('pelican_webchat', '')
+                     ON CONFLICT (key) DO UPDATE SET value=excluded.value""")
+
+
 def _draw(env, at=None, healthy=True):
     """One tick of the loop at `at`. With `healthy`, every checked row passed its hourly check
     a minute earlier (a drawing only goes to a channel that did)."""
@@ -232,3 +240,53 @@ def test_an_unhealthy_model_skips_its_hour_and_keeps_its_last_drawing(env, monke
     _check(env, "deepseek-v4-pro", True, H0 + 14 * HOUR)
     assert _draw(env, H0 + 14 * HOUR + 5, healthy=False) is None and not seen
     assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE error='paused'") == 1   # the last one only
+
+
+def test_a_web_chat_model_never_draws_and_keeps_its_saved_drawing(env, monkeypatch):
+    # 2026-11-30 00:40 UTC: a drawing went to the DeepSeek web chat, the stream died and the
+    # source retried on every account, locking all three. Such rows draw nothing now.
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("deepseek-v4-pro", "deepseek-v4-flash", "grok-4.7"))
+    add_model(env, "deepseek-v4-pro", upstream="deepseek-web/deepseek-v4-pro", provider="omni", display="DeepSeek V4 Pro")
+    add_model(env, "deepseek-v4-flash", upstream="deepseek-v4-flash", provider="omni")   # API row: may draw
+    add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
+    with env.db.tx() as c:
+        c.execute("INSERT INTO pelican_runs(model, ts, prompt, ok, duration_ms, html) VALUES ('deepseek-v4-pro', ?, 'city', 1, 900, ?)",
+                  (H0 - HOUR, PAGE))
+    seen = _source(env, [PAGE, PAGE])
+    assert _draw(env, H0 + 5) is None                          # the web row's slot: nothing goes out
+    assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE ok=0") == 0
+    assert _draw(env, H0 + HOUR // 2 + 5) == "deepseek-v4-flash"   # its own slot: the API row draws
+    assert [b["model"] for _, b in seen] == ["deepseek-v4-flash"]
+    body = env.client.get("/portal/status/pelican").json()
+    cards = {m["id"]: m for g in body["groups"] for m in g["models"]}
+    assert cards["deepseek-v4-pro"]["state"] == "webchat" and cards["deepseek-v4-pro"]["next_at"] is None
+    assert cards["deepseek-v4-pro"]["saved"]["ts"] == H0 - HOUR
+    # A web-chat row as a reserve is passed over too.
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET upstream_name='deepseek-ai/DeepSeek-V4-Pro' WHERE id='grok-4.7'")
+        c.execute("UPDATE models SET upstream_name='kiro/deepseek-3.2', fallback_to='grok-4.7' WHERE id='deepseek-v4-flash'")
+        c.execute("UPDATE models SET upstream_name='deepseek-web/x' WHERE id='grok-4.7'")
+    seen = _source(env, [PAGE])
+    _check(env, "deepseek-v4-flash", False, H0 + HOUR)        # its own row is unwell...
+    _check(env, "grok-4.7", True, H0 + HOUR)                  # ...and the only healthy reserve is a web chat
+    assert _draw(env, H0 + HOUR + 5, healthy=False) is None and not seen
+
+
+def test_a_bare_web_chat_id_never_draws(env, monkeypatch):
+    # The router sends `deepseek-v4-pro` to the DeepSeek web chat although its upstream column
+    # is bare; the row is named in the setting (or in WEB_CHAT_MODELS without one).
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("deepseek-v4-pro",))
+    add_model(env, "deepseek-v4-pro", upstream="deepseek-v4-pro", provider="omni")
+    with env.db.tx() as c:
+        c.execute("UPDATE settings SET value='deepseek-v4-pro' WHERE key='pelican_webchat'")
+    seen = _source(env, [PAGE])
+    assert _draw(env, H0 + 5) is None and not seen
+    body = env.client.get("/portal/status/pelican").json()
+    (m,) = body["groups"][0]["models"]
+    assert m["state"] == "webchat" and m["next_at"] is None
+    # Without a setting the known web-chat rows are used.
+    with env.db.tx() as c:
+        c.execute("DELETE FROM settings WHERE key='pelican_webchat'")
+    pelican._cache["data"] = None
+    assert env.client.get("/portal/status/pelican").json()["groups"][0]["models"][0]["state"] == "webchat"
+    assert _draw(env, H0 + HOUR + 5) is None and not seen

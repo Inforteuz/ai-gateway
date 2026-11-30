@@ -2030,6 +2030,8 @@ export default {
   "Saqlangan": "Сохранён",
   "{v0} marta ketma-ket": "Подряд: {v0}",
   "Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.": "Рисунок в {v0} пропущен: модель сейчас работает нестабильно, её мощность оставлена для запросов клиентов.",
+  "Bu model o‘z hisobida chizmaydi: shunday rasm chizish hisobni bloklab qo‘yadi. Oxirgi yaxshi rasm sanasi bilan saqlanadi.": "Эта модель в своём аккаунте не рисует: такой рисунок блокирует аккаунт. Последний удачный рисунок сохранён с датой.",
+  "Chizmaydi": "Не рисует",
   "Rasm chiqmadi": "Рисунка нет",
   "Eng so‘nggi": "Последний",
   "{v0}, {v1}: kattalashtirish": "{v0}, {v1}: открыть крупно",

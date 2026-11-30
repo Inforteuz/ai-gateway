@@ -2030,6 +2030,8 @@ export default {
   "Saqlangan": "Saqlangan",
   "{v0} marta ketma-ket": "{v0} marta ketma-ket",
   "Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.": "Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.",
+  "Bu model o‘z hisobida chizmaydi: shunday rasm chizish hisobni bloklab qo‘yadi. Oxirgi yaxshi rasm sanasi bilan saqlanadi.": "Bu model o‘z hisobida chizmaydi: shunday rasm chizish hisobni bloklab qo‘yadi. Oxirgi yaxshi rasm sanasi bilan saqlanadi.",
+  "Chizmaydi": "Chizmaydi",
   "Rasm chiqmadi": "Rasm chiqmadi",
   "Eng so‘nggi": "Eng so‘nggi",
   "{v0}, {v1}: kattalashtirish": "{v0}, {v1}: kattalashtirish",
