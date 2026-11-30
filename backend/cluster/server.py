@@ -202,11 +202,13 @@ async def session_watchdog(app: FastAPI, interval: int = 300) -> None:
             else:
                 # Heartbeat: a silent log must mean "all healthy", never "watchdog dead".
                 log.info("session watchdog: %d workers ok (%.1fs)", len(targets), time.monotonic() - t0)
+            # None, never []: an empty list made every later sweep probe zero
+            # workers, and no tab was checked for 20 h (2026-11-30).
             retry_workers = [
                 w for w in pool.workers
                 if isinstance(w.last_probe, dict) and not w.last_probe.get("ok")
                 and str(w.last_probe.get("reason") or "").startswith(("probe_failed", "ws:"))
-            ]
+            ] or None
         except asyncio.CancelledError:
             # Shutdown cancels this task; a CancelledError leaking out of a CDP call
             # must not end the watchdog for the life of the process.

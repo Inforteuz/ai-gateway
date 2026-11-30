@@ -101,3 +101,36 @@ def test_failed_flow_probes_never_show_as_ok_in_the_admin_panel():
                           ("login", inst.STATE_LOGIN)):
         w.last_probe = {"ts": 0, "ok": False, "reason": reason}
         assert inst.worker_state(w) == state, reason
+
+
+def test_after_a_clean_retry_the_next_sweep_probes_every_worker(monkeypatch):
+    """The 20 h silence: once no tab needed a retry, every sweep probed an empty list."""
+    from cluster import server
+
+    class _Stop(BaseException):
+        pass
+
+    w = WorkerTab(19904, "g", "gemini", "ws://unused", SimpleNamespace())
+    calls = []
+
+    async def probe_sessions(force=False, workers=None):
+        calls.append(None if workers is None else list(workers))
+        w.last_probe = {"ts": 0, "ok": True, "reason": "ok"}
+        return {}
+
+    real_sleep = asyncio.sleep
+    sleeps = []
+
+    async def fake_sleep(sec, *a, **k):
+        sleeps.append(sec)
+        if len(sleeps) > 3:
+            raise _Stop
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    app = SimpleNamespace(state=SimpleNamespace(pool=SimpleNamespace(workers=[w], probe_sessions=probe_sessions)))
+    try:
+        asyncio.run(server.session_watchdog(app, 600))
+    except _Stop:
+        pass
+    assert len(calls) == 3 and all(c is None for c in calls)  # full sweeps, never workers=[]
