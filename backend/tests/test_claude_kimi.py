@@ -1,0 +1,127 @@
+"""Claude family on Kimi (owner's call 2026-12-01): the Claude subscription behind OR carries only
+a share of Claude requests and at most `claude_real_hourly_cap` per hour; Kimi answers the rest,
+under the Claude model's name and price, and a Kimi failure goes back to Claude."""
+import json
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app import capacity
+from .conftest import add_key, add_model, add_user, bearer
+
+
+@pytest.fixture(autouse=True)
+def fresh_balance():
+    capacity._kimi_balance["acc"] = 0
+    yield
+    capacity._kimi_balance["acc"] = 0
+
+
+def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
+    calls = {"models": [], "system": []}
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        calls["models"].append(body.get("model"))
+        first = body["messages"][0]
+        calls["system"].append(first.get("content") if first.get("role") == "system" else "")
+        if body.get("model", "").startswith("kimi-coding/") and kimi_status != 200:
+            return JSONResponse({"error": {"message": "provider down"}}, status_code=kimi_status)
+        who = "kimi" if body.get("model", "").startswith("kimi-coding/") else "claude"
+        return {"model": body.get("model"),
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": f"from-{who}"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_model": "claude-kimi-zaxira",
+                 "claude_kimi_share": share, "claude_real_hourly_cap": cap}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "claude-sonnet-5-5", upstream="claude-sonnet-5-5", provider="omni", display="Claude Sonnet 5.5")
+    if kimi_row:
+        add_model(env, "claude-kimi-zaxira", upstream="kimi-coding/k3.1-pro", provider="omni", listed=0,
+                  display="Kimi (zaxira)", price_in=1, price_out=1)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id IN ('claude-sonnet-5-5', 'claude-kimi-zaxira')")
+    key, _ = add_key(env, add_user(env, balance_som=1000))
+    return calls, key
+
+
+def _ask(env, key, content="hello there"):
+    return env.client.post("/v1/chat/completions", headers=bearer(key),
+                           json={"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": content}]})
+
+
+def _answers(env, key, n):
+    return [_ask(env, key).json()["choices"][0]["message"]["content"] for _ in range(n)]
+
+
+def test_kimi_takes_seventy_percent_of_claude_requests(env):
+    calls, key = _env(env, share="70", cap="0")
+    answers = _answers(env, key, 10)
+    assert answers.count("from-kimi") == 7 and answers.count("from-claude") == 3
+    assert "kimi-coding/k3.1-pro" in calls["models"]
+
+
+def test_kimi_answers_as_the_claude_model_at_its_price(env):
+    calls, key = _env(env, share="100", cap="0")
+    r = _ask(env, key)
+    assert r.status_code == 200 and r.json()["model"] == "claude-sonnet-5-5"
+    assert "x-fallback-model" not in r.headers
+    assert "introduce yourself as Claude Sonnet 5.5" in calls["system"][0]
+    assert "Kimi" not in calls["system"][0]
+    row = env.db.one("SELECT model, cost, attribution FROM usage_logs")
+    meta = json.loads(row["attribution"])
+    assert row["model"] == "claude-sonnet-5-5" and meta["route_model"] == "claude-kimi-zaxira"
+    assert meta["route_reason"] == "kimi_share"
+    assert row["cost"] == 1000 * 10_000 + 100 * 30_000          # the Claude model's price
+
+
+def test_over_the_hourly_cap_every_request_goes_to_kimi(env):
+    calls, key = _env(env, share="0", cap="2")
+    assert _answers(env, key, 5) == ["from-claude", "from-claude", "from-kimi", "from-kimi", "from-kimi"]
+    reasons = [json.loads(r["attribution"]).get("route_reason") for r in env.db.all("SELECT attribution FROM usage_logs ORDER BY id")]
+    assert reasons[2:] == ["claude_limit"] * 3
+
+
+def test_claude_answers_older_than_an_hour_do_not_count(env):
+    calls, key = _env(env, share="0", cap="1")
+    assert _answers(env, key, 1) == ["from-claude"]
+    with env.db.tx() as c:
+        c.execute("UPDATE usage_logs SET created_at=?", (int(time.time()) - 3700,))
+    assert _answers(env, key, 1) == ["from-claude"]
+
+
+def test_kimi_failure_goes_back_to_claude(env):
+    calls, key = _env(env, share="100", cap="0", kimi_status=503)
+    r = _ask(env, key)
+    assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "from-claude"
+    assert calls["models"] == ["kimi-coding/k3.1-pro", "claude-sonnet-5-5"]
+
+
+def test_images_stay_on_claude(env):
+    calls, key = _env(env, share="100", cap="0")
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={
+        "model": "claude-sonnet-5-5",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "what is this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]})
+    assert r.status_code == 200 and r.json()["choices"][0]["message"]["content"] == "from-claude"
+
+
+def test_without_the_kimi_row_everything_stays_on_claude(env):
+    calls, key = _env(env, share="100", cap="1", kimi_row=False)
+    assert _answers(env, key, 3) == ["from-claude"] * 3
+
+
+def test_other_families_never_go_to_kimi(env):
+    calls, key = _env(env, share="100", cap="0")
+    add_model(env, "gpt-6", upstream="gpt-6", provider="omni")
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "gpt-6", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200 and calls["models"] == ["gpt-6"]

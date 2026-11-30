@@ -132,6 +132,61 @@ async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0)
     return (dict(row), reason) if row else None
 
 
+_kimi_balance = {"acc": 0}
+
+
+def claude_family(model) -> bool:
+    """A Claude row served through OR, not one of its `-zaxira` stand-ins."""
+    model = model or {}
+    return ((model.get("family") or "").lower() == "claude" and model.get("provider") == "omni"
+            and not str(model.get("id") or "").endswith("-zaxira"))
+
+
+def claude_real_last_hour(db) -> int:
+    """Claude answers routed to a real Claude row (not a stand-in) within the last hour."""
+    row = db.one("""SELECT COUNT(*) AS n FROM usage_logs WHERE created_at >= ?
+                    AND attribution::jsonb->>'route_model' LIKE ?
+                    AND attribution::jsonb->>'route_model' NOT LIKE ?""",
+                 (int(time.time()) - 3600, "claude-%", "%-zaxira"))
+    return int(row["n"]) if row else 0
+
+
+def claude_kimi_turn(settings) -> bool:
+    """Weighted round-robin: `claude_kimi_share` % of Claude requests go to Kimi."""
+    try:
+        share = max(0, min(100, int(settings.get("claude_kimi_share") or 0)))
+    except ValueError:
+        share = 0
+    if share <= 0:
+        return False
+    _kimi_balance["acc"] += share
+    if _kimi_balance["acc"] >= 100:
+        _kimi_balance["acc"] -= 100
+        return True
+    return False
+
+
+async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
+    """(Kimi's row, reason) when this Claude request goes to Kimi: the subscription reached its
+    hourly cap ("claude_limit") or it is Kimi's round-robin turn ("kimi_share"); else None.
+    A failure on Kimi goes back to the Claude row (gateway sets fallback_to)."""
+    name = (settings.get("claude_kimi_model") or "").strip()
+    if not name or not claude_family(model) or not omni_ready(settings):
+        return None
+    try:
+        cap = max(0, int(settings.get("claude_real_hourly_cap") or 0))
+    except ValueError:
+        cap = 0
+    if cap and await run_in_threadpool(claude_real_last_hour, db) >= cap:
+        reason = "claude_limit"
+    elif claude_kimi_turn(settings):
+        reason = "kimi_share"
+    else:
+        return None
+    row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
+    return (dict(row), reason) if row else None
+
+
 _image_balance = {"acc": 0}
 
 

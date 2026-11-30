@@ -708,6 +708,21 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             model = {**omni, "public_id": public_id, "fallback_to": source["id"],
                      "price_in_per_1m": source["price_in_per_1m"], "price_out_per_1m": source["price_out_per_1m"]}
             route_meta = {**route_meta, "route_reason": reason, "source_model": source["id"]}
+    # Claude family (app/capacity.py, owner's call 2026-12-01): Kimi answers its share and all
+    # requests over the subscription's hourly cap, as the Claude model asked for (name, family,
+    # price). A failure on Kimi goes back to that Claude row. Attachments stay on Claude.
+    if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "omni"
+            and not count_attachments(body) and not has_images(body)):
+        picked = await capacity.claude_kimi_target(db, settings, model)
+        if picked:
+            kimi, reason = picked
+            source = price_source or model
+            log.info("%s route: %s -> %s (%s)", reason, source["id"], kimi["id"], request_id)
+            price_source = source
+            model = {**kimi, "public_id": public_id, "fallback_to": source["id"],
+                     "family": source.get("family"), "display_name": source["display_name"],
+                     "price_in_per_1m": source["price_in_per_1m"], "price_out_per_1m": source["price_out_per_1m"]}
+            route_meta = {**route_meta, "route_reason": reason, "source_model": source["id"]}
     # Load spill (app/capacity.py): the browser model about to take this request has
     # no free tab, so a background layer (key pool, else OmniRoute) answers now instead of queueing.
     # Attachments and web search stay on the cluster: the pool passes neither.

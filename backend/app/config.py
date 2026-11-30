@@ -120,6 +120,12 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "omni_cover_local": "1",
     "omni_big_prompt_tokens": "6000",  # chat prompts at least this big go to OR first (BK takes ~30 s on them); 0 = off
     "omni_image_model": "omni-rasm",   # hidden OR row for pictures (its upstream is OR's image model); "" = off
+    # Claude family (owner's call 2026-12-01): the Claude subscription behind OR must not carry
+    # much traffic. A hidden Kimi row answers `claude_kimi_share` % of Claude requests, and every
+    # request once the subscription has answered `claude_real_hourly_cap` within the last hour.
+    "claude_kimi_model": "claude-kimi-zaxira",  # hidden OR row (upstream Kimi Code); "" = off
+    "claude_kimi_share": "70",                 # % of Claude requests Kimi answers (round-robin)
+    "claude_real_hourly_cap": "30",            # Claude-subscription answers per hour; 0 = no cap
     "omni_image_share": "50",          # % of 1K picture requests OR draws (round-robin); 0 = only overflow/failures         # 1 = a failed local (private) model answers from OmniRoute; 0 = the error passes
     "pool_spill_model": "gemini-zaxira",   # pool model that takes requests when the browser model has no free tab; "" = off
     "refiner_model": "",  # verifier model (name at the external provider)
