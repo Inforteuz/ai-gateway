@@ -1,14 +1,16 @@
+import { useState } from 'react'
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
 import { META_FIELD, MODEL_PLACEHOLDER, apiOrigin, freeModel, hostOf, isVideoModel, isImageOnlyModel, isMediaModel } from '../site.js'
 import { CategoryChart, OverallChart } from '../components/BenchmarkChart.jsx'
+import { FAMILY_LABELS, FamilyMark, familyGroups } from '../components/Families.jsx'
 import DemoReceipt from '../components/DemoReceipt.jsx'
-import { CodeTabs, Status, useLoad } from '../components/ui.jsx'
-import { MICRO, fmtNumber } from '../format.js'
+import { CodeTabs, CurrencySwitch, Status, useLoad } from '../components/ui.jsx'
+import { fmtNumber, fmtPrice } from '../format.js'
 import { snippets } from './snippets.js'
-import { localeOf, useLang, useT } from '../i18n/index.jsx'
+import { getUsdRate, localeOf, useLang, useT } from '../i18n/index.jsx'
 
 // Sign-up gift for new users. The visible counterpart of the server's
 // `signup_bonus_micro` setting — update this number when that setting changes.
@@ -82,6 +84,92 @@ function fastest(items) {
 
 const secs = (ms) => fmtNumber(Math.round(ms / 100) / 10, 1)
 
+// Rows shown per family before "show more". Four fits the tallest card on a phone.
+const ROWS_SHOWN = 4
+
+/** Plural form key for a count. Russian needs one/few/many, Uzbek and English
+ *  only one/other, so the category comes from Intl rather than a hand-written rule. */
+const plural = (lang, n) => new Intl.PluralRules(localeOf(lang)).select(n)
+
+/** Catalog rows grouped for the pricing table, in the brand order the catalog and
+ *  the playground already use. One flat list of ~50 rows could not be read.
+ *  Only the two labels that are words rather than brand names get translated. */
+function pricingGroups(list, t) {
+  return familyGroups(list).map(([family, models]) => ({
+    key: family || 'media',
+    family,
+    label: family === 'economy' ? t('landing.famEconomy')
+      : family ? (FAMILY_LABELS[family] || family)
+        : t('landing.famMedia'),
+    models,
+  }))
+}
+
+/** One catalog row: name, id, context, capability tags and the price pair.
+ *  Prices go through `fmtPrice`, so they follow the so'm/$ switch above the table. */
+function PriceRow({ m, freeMode, t }) {
+  const isFree = !m.price_in_per_1m && !m.price_out_per_1m
+  return (
+    <div className="price-row">
+      <div>
+        <div className="price-model">{tr(m.display_name)}</div>
+        <div className="dim small" style={{ marginTop: 2 }}>
+          {tr(m.id)} · {t('landing.context', { n: fmtNumber(m.context_window) })}
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
+          {isFree && !freeMode && <span className="tag tag--ok">{t('common.free')}</span>}
+          {m.capabilities?.conditional_verification && <span className="tag tag--ok" title={t('landing.tagVerifyTitle', { field: `${META_FIELD}.verified` })}>{t('landing.tagVerify')}</span>}
+          {m.capabilities?.vision && <span className="tag tag--new">{t('landing.tagVision')}</span>}
+          {m.capabilities?.file_input && <span className="tag tag--new">{t('landing.tagFiles')}</span>}
+          {m.capabilities?.image_generation && <span className="tag tag--new">{t('landing.tagImages')}</span>}
+          {m.capabilities?.tool_calling && <span className="tag tag--new">{t('landing.tagTools')}</span>}
+          {m.data_processing === 'third_party' && <span className="tag tag--warn">{t('landing.tagThirdParty')}</span>}
+        </div>
+        {m.description && <p className="muted small" style={{ marginTop: 10, maxWidth: '32rem' }}>{modelDescription(m)}</p>}
+      </div>
+      {freeMode
+        ? <div className="price-figs"><div><b>{t('common.free')}</b><span>{t('landing.forPartners')}</span></div></div>
+        : isFree
+          ? <div className="price-figs"><div><b>{t('common.free')}</b><span>{t('landing.noCharge')}</span></div></div>
+          : isVideoModel(m)
+            ? <div className="price-figs"><div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{tr('1 klip')} ({m.capabilities?.video_seconds || 8} {tr('soniya')})</span></div></div>
+            : isImageOnlyModel(m)
+              ? <div className="price-figs"><div><b>{fmtPrice(m.price_out_per_1m / 1000)}</b><span>{tr('1 rasm')}</span></div></div>
+              : (
+                <div className="price-figs">
+                  <div><b>{fmtPrice(m.price_in_per_1m)}</b><span>{t('landing.per1mIn')}</span></div>
+                  <div><b>{fmtPrice(m.price_out_per_1m)}</b><span>{t('landing.per1mOut')}</span></div>
+                </div>
+              )}
+    </div>
+  )
+}
+
+/** One family block. Long families stay collapsed so the page keeps its shape. */
+function PriceGroup({ group, freeMode, t, lang }) {
+  const [open, setOpen] = useState(false)
+  const hidden = group.models.length - ROWS_SHOWN
+  const rows = open ? group.models : group.models.slice(0, ROWS_SHOWN)
+  return (
+    <section className="price-group">
+      <header className="price-group__head">
+        <FamilyMark family={group.family} small />
+        <h3>{group.label}</h3>
+        <span className="dim small">{t(`landing.famCount.${plural(lang, group.models.length)}`, { n: group.models.length })}</span>
+      </header>
+      <div className="price-list">
+        {rows.map((m) => <PriceRow key={m.id} m={m} freeMode={freeMode} t={t} />)}
+      </div>
+      {hidden > 0 && (
+        <button type="button" className="price-group__more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? t('landing.famLess') : t(`landing.famMore.${plural(lang, hidden)}`, { n: hidden })}
+        </button>
+      )}
+    </section>
+  )
+}
+
+
 export default function Landing() {
   useLocaleRefresh()
   const t = useT()
@@ -109,6 +197,8 @@ export default function Landing() {
   const signupOpen = (authLoading || registrationOpen) && !freeMode
   const signupLink = user ? null : (signupOpen ? '/login?mode=register' : '/login')
   const maxCtx = Math.max(...list.map((m) => m.context_window || 0))
+  // 1 000 000 reads as "1M", not "1000k"
+  const maxCtxLabel = maxCtx >= 1_000_000 ? `${fmtNumber(maxCtx / 1_000_000)}M` : `${Math.round(maxCtx / 1000)}k`
   // The page always shows the best measured result — recomputed on every load
   const fast = fastest(list)
   // Only from the real catalog (so the placeholder model never shows up as "free" while loading)
@@ -205,7 +295,7 @@ export default function Landing() {
               ? <div className="stat"><b>{tr(bonus)}</b><span>{t('landing.statBonus')}</span></div>
               : <div className="stat"><b>OpenAI</b><span>{t('landing.compatible')}</span></div>}
             {freeM && <div className="stat"><b>0 {tr(som)}</b><span>{t('landing.statFreePrice', { name: freeM.display_name })}</span></div>}
-            <div className="stat"><b>{Math.round(maxCtx / 1000)}k</b><span>{t('landing.statContext')}</span></div>
+            <div className="stat"><b>{maxCtxLabel}</b><span>{t('landing.statContext')}</span></div>
             <div className="stat"><b>24/7</b><span>{t('landing.statMonitoring')}</span></div>
           </div>
         </div>
@@ -342,45 +432,17 @@ export default function Landing() {
             <h2>{tr(freeMode ? t('landing.priceTitleFree') : t('landing.priceTitle'))}</h2>
             <p>{tr(freeMode ? t('landing.priceLeadFree') : t('landing.priceLead'))}</p>
           </div>
-          <div className="price-list">
-            {list.map((m) => {
-              const isFree = !m.price_in_per_1m && !m.price_out_per_1m
-              return (
-                <div className="price-row" key={m.id}>
-                  <div>
-                    <div className="price-model">{tr(m.display_name)}</div>
-                    <div className="dim small" style={{ marginTop: 2 }}>
-                      {tr(m.id)} · {t('landing.context', { n: fmtNumber(m.context_window) })}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                      {isFree && !freeMode && <span className="tag tag--ok">{t('common.free')}</span>}
-                      {m.capabilities?.conditional_verification && <span className="tag tag--ok" title={t('landing.tagVerifyTitle', { field: `${META_FIELD}.verified` })}>{t('landing.tagVerify')}</span>}
-                      {m.capabilities?.vision && <span className="tag tag--new">{t('landing.tagVision')}</span>}
-                      {m.capabilities?.file_input && <span className="tag tag--new">{t('landing.tagFiles')}</span>}
-                      {m.capabilities?.image_generation && <span className="tag tag--new">{t('landing.tagImages')}</span>}
-                      {m.capabilities?.tool_calling && <span className="tag tag--new">{t('landing.tagTools')}</span>}
-                      {m.data_processing === 'third_party' && <span className="tag tag--warn">{t('landing.tagThirdParty')}</span>}
-                    </div>
-                    {m.description && <p className="muted small" style={{ marginTop: 10, maxWidth: '32rem' }}>{modelDescription(m)}</p>}
-                  </div>
-                  {freeMode
-                    ? <div className="price-figs"><div><b>{t('common.free')}</b><span>{t('landing.forPartners')}</span></div></div>
-                    : isFree
-                      ? <div className="price-figs"><div><b>{t('common.free')}</b><span>{t('landing.noCharge')}</span></div></div>
-                      : isVideoModel(m)
-                        ? <div className="price-figs"><div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr(som)}</b><span>{tr('1 klip')} ({m.capabilities?.video_seconds || 8} {tr('soniya')})</span></div></div>
-                        : isImageOnlyModel(m)
-                        ? <div className="price-figs"><div><b>{fmtNumber(m.price_out_per_1m / MICRO / 1000)} {tr(som)}</b><span>{tr('1 rasm')}</span></div></div>
-                        : (
-                        <div className="price-figs">
-                          <div><b>{fmtNumber(m.price_in_per_1m / MICRO)} {tr(som)}</b><span>{t('landing.per1mIn')}</span></div>
-                          <div><b>{fmtNumber(m.price_out_per_1m / MICRO)} {tr(som)}</b><span>{t('landing.per1mOut')}</span></div>
-                        </div>
-                      )}
-                </div>
-              )
-            })}
-          </div>
+          {/* So'm / $ is a view: the table below re-renders in the currency picked here. */}
+          {!freeMode && getUsdRate() > 0 && (
+            <div className="price-bar">
+              <span className="price-bar__label">{t('landing.priceCurrency')}</span>
+              <CurrencySwitch />
+              <span className="price-bar__rate">{t('landing.priceRate', { rate: fmtNumber(getUsdRate(), 2) })}</span>
+            </div>
+          )}
+          {pricingGroups(list, t).map((g) => (
+            <PriceGroup key={g.key} group={g} freeMode={freeMode} t={t} lang={lang} />
+          ))}
           <ul className="muted small" style={{ margin: '20px 0 0', paddingLeft: '1.2em', display: 'grid', gap: 6 }}>
             {signupOpen && <li>{t('landing.noteBonus', { bonus })}</li>}
             {!freeMode && <li>{t('landing.noteNoCharge')}</li>}

@@ -1,7 +1,7 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 import { useEffect, useMemo, useState } from 'react'
 import { useSite } from '../auth.js'
-import { MICRO, fmtInt, fmtNumber, fmtSom } from '../format.js'
+import { MICRO, fmtInt, fmtPrice, fmtSom } from '../format.js'
 import { MODEL_PLACEHOLDER } from '../site.js'
 import { useT } from '../i18n/index.jsx'
 
@@ -58,13 +58,13 @@ export default function DemoReceipt({ priceIn, priceOut, model = MODEL_PLACEHOLD
       {step >= 1 && (
         <div className="rline rline--item print-in">
           <div className="rline"><span>{t('receipt.inTokens')}</span><span>{fmtInt(s.tin)}</span></div>
-          {!free && <div className="rline rcalc"><span>{fmtInt(s.tin)} x {fmtNumber(priceIn / MICRO)} {t('common.som')} / 1M</span><span>{fmtSom(cin)}</span></div>}
+          {!free && <div className="rline rcalc"><span>{fmtInt(s.tin)} x {fmtPrice(priceIn)} / 1M</span><span>{fmtSom(cin)}</span></div>}
         </div>
       )}
       {step >= 2 && (
         <div className="rline rline--item print-in">
           <div className="rline"><span>{t('receipt.outTokens')}</span><span>{fmtInt(count)}</span></div>
-          {!free && <div className="rline rcalc"><span>{fmtInt(s.tout)} x {fmtNumber(priceOut / MICRO)} {t('common.som')} / 1M</span><span>{tr(step >= 3 ? fmtSom(cout) : '...')}</span></div>}
+          {!free && <div className="rline rcalc"><span>{fmtInt(s.tout)} x {fmtPrice(priceOut)} / 1M</span><span>{tr(step >= 3 ? fmtSom(cout) : '...')}</span></div>}
         </div>
       )}
       {step >= 3 && (<><hr className="rsep" /><div className="rtotal print-in"><span>{tr(free ? t('receipt.payment') : t('receipt.total'))}</span><b>{tr(free ? t('receipt.free') : fmtSom(total))}</b></div></>)}

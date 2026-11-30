@@ -3837,3 +3837,38 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 .tier-t1 { background: color-mix(in oklab, var(--primary) 14%, transparent); color: var(--primary); }
 .tier-t2 { background: var(--warn-wash); color: var(--warn); }
 .tier-t3 { background: var(--ok-wash); color: var(--ok); }
+
+/* ---------- landing: pricing grouped by provider family ----------
+   One flat table of ~50 models could not be read: rows are grouped by
+   provider, long groups stay collapsed, and the so'm/$ switch sits above
+   the first group so a price can be read in either currency. */
+.price-bar {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+.price-bar__label { font-size: 0.86rem; color: var(--fg-muted); }
+.price-bar__rate { font-size: 0.8rem; color: var(--fg-subtle); }
+
+.price-group + .price-group { margin-top: 28px; }
+.price-group__head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+/* The brand mark comes from components/Families.jsx, the same one the catalog uses. */
+.price-group__head .fam-mark { width: 18px; height: 18px; flex: none; display: block; }
+.price-group__head .fam-mark svg { width: 100%; height: 100%; display: block; }
+.price-group__head .fam-mark--plain { color: var(--primary); }
+.price-group__head h3 {
+  font-family: var(--font-display); font-weight: 650;
+  font-size: 1.05rem; letter-spacing: -0.02em; margin: 0;
+}
+.price-group__more {
+  margin-top: 10px;
+  border: 1px solid var(--border-strong); background: var(--bg-elev);
+  color: var(--fg-muted); font: inherit; font-size: 0.86rem;
+  padding: 9px 16px; border-radius: 999px; cursor: pointer;
+  transition: color 0.14s, border-color 0.14s, background 0.14s;
+}
+.price-group__more:hover { color: var(--fg); border-color: var(--fg-subtle); background: var(--bg-sunken); }
+.price-group__more:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+@media (max-width: 640px) {
+  .price-bar__rate { flex-basis: 100%; }
+}
