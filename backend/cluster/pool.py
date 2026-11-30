@@ -1538,12 +1538,22 @@ class ClusterPool:
 
             # IMPORTANT: take the lock; otherwise the probe connects to the same tab
             # as a real request and the CDP replies get mixed up.
-            async with w.lock:
-                try:
-                    async with await w.connect(open_timeout=5) as ws:
-                        healthy, reason = await w.adapter.check_session(ws)
-                except Exception as e:
-                    healthy, reason = False, f"ws:{type(e).__name__}"
+            async def probe_tab(w=w) -> tuple:
+                async with w.lock:
+                    try:
+                        async with await w.connect(open_timeout=5) as ws:
+                            return await w.adapter.check_session(ws)
+                    except Exception as e:
+                        return False, f"ws:{type(e).__name__}"
+
+            try:
+                # Bounded, lock wait included: one stuck tab must not stall the sweep.
+                healthy, reason = await asyncio.wait_for(probe_tab(), cfg.SESSION_PROBE_TIMEOUT)
+            except asyncio.TimeoutError:
+                if w.lock.locked():
+                    # A real request took the tab meanwhile; it is not a probe failure.
+                    continue
+                healthy, reason = False, "probe_failed:timeout"
             # Short pause so Chrome can finish closing the CDP connection
             await asyncio.sleep(0.3)
 

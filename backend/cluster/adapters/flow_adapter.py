@@ -55,6 +55,7 @@ NEW_PROJECT = ["Новый проект", "New project"]
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
 TRY_AGAIN = ["Try again", "Повторить попытку", "Повторить", "Попробовать ещё раз"]
 MAX_VIDEO_BYTES = 40 * 1024 * 1024
+FLOW_HOME = "https://flow.google.com/"
 
 
 class FlowError(RuntimeError):
@@ -88,7 +89,7 @@ class FlowAdapter(BaseAIAdapter):
             await self.goto(ws, url)
         elif not url:
             if not (here or "").startswith("https://flow.google.com"):
-                await self.goto(ws, "https://flow.google.com/")
+                await self.goto(ws, FLOW_HOME)
             await self.wait_until(ws, "document.readyState === 'complete'", 15)
             if await self._js(ws, "location.pathname.startsWith('/age-restricted')"):
                 raise FlowError("flow_unavailable", "Flow is not available for this account")
@@ -119,9 +120,23 @@ class FlowAdapter(BaseAIAdapter):
         if val.get("signin"):
             return False, "login"
         if val.get("host") != "flow.google.com":
-            return False, "wrong_page"
-        if str(val.get("path") or "").startswith("/age-restricted"):
+            # A tab opened while the network was down keeps Chrome's error page
+            # ("chromewebdata", DNS_PROBE_FINISHED_NO_INTERNET) forever: all six Flow
+            # tabs sat on it for 20 h on 2026-11-30 and every video waited out the
+            # queue. Going home again keeps the login cookies.
+            if recover:
+                log.warning("flow: tab is on %s, not Flow — reopening the Flow home page", val.get("host"))
+                await self.goto(ws, FLOW_HOME)
+                await self.wait_until(ws, "document.readyState === 'complete'", 15)
+                return await self.check_session(ws, timeout=timeout, recover=False)
+            return False, "page_error" if val.get("host") == "chromewebdata" else "wrong_page"
+        path = str(val.get("path") or "")
+        if path.startswith("/age-restricted"):
             return False, "flow_restricted"
+        if path.startswith("/about"):
+            # Signed in, but the account never went through Flow's first-run screens:
+            # Flow sends it to the marketing page, which has no "New project" button.
+            return False, "flow_not_onboarded"
         if await self.detect_challenge(ws):
             return False, "captcha"
         # The home page and a tile editor have no composer; both are fine between jobs.

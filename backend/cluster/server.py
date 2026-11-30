@@ -171,6 +171,10 @@ def _auth(authorization: Optional[str] = Header(None)) -> None:
         raise HTTPException(status_code=401, detail="API kalit noto'g'ri")
 
 
+# Last finished sweep of `session_watchdog`, shown in /cluster/status.
+SESSION_WATCHDOG: dict = {"ts": 0, "took": 0.0, "probed": 0, "problems": 0}
+
+
 async def session_watchdog(app: FastAPI, interval: int = 300) -> None:
     """Check worker sessions every `interval` seconds.
 
@@ -186,16 +190,30 @@ async def session_watchdog(app: FastAPI, interval: int = 300) -> None:
             # Probe only transiently unhealthy tabs on the short retry.  A
             # full sweep every 30 s would add CDP load to all 15 browsers;
             # healthy workers retain the normal, inexpensive 10-minute cycle.
+            t0 = time.monotonic()
+            targets = retry_workers if retry_workers is not None else list(pool.workers)
             problems = await pool.probe_sessions(
                 force=retry_workers is not None, workers=retry_workers)
+            SESSION_WATCHDOG.update(ts=int(time.time()), took=round(time.monotonic() - t0, 1),
+                                    probed=len(targets), problems=len(problems))
             if problems:
                 log.warning("session watchdog: %d problematic workers: %s",
                             len(problems), problems)
+            else:
+                # Heartbeat: a silent log must mean "all healthy", never "watchdog dead".
+                log.info("session watchdog: %d workers ok (%.1fs)", len(targets), time.monotonic() - t0)
             retry_workers = [
                 w for w in pool.workers
                 if isinstance(w.last_probe, dict) and not w.last_probe.get("ok")
                 and str(w.last_probe.get("reason") or "").startswith(("probe_failed", "ws:"))
             ]
+        except asyncio.CancelledError:
+            # Shutdown cancels this task; a CancelledError leaking out of a CDP call
+            # must not end the watchdog for the life of the process.
+            if (task := asyncio.current_task()) is not None and task.cancelling():
+                raise
+            log.error("session watchdog: probe cancelled internally, continuing")
+            retry_workers = None
         except Exception as e:
             log.error("session watchdog error: %s", e)
             retry_workers = None
@@ -432,6 +450,7 @@ async def cluster_status(request: Request):
         "health": pool.health(),
         "workers": pool.summary(),
         "circuits": balancer.circuits.snapshot(),
+        "session_watchdog": SESSION_WATCHDOG,
     }
 
 

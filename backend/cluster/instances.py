@@ -53,7 +53,12 @@ CLEANUP_POLICIES = ("registry", "pin", "all")
 _MAX_TITLES = 150
 
 # Probe reasons that mean the page itself is broken, not a login problem
-_CRASH_REASONS = ("no_chat_input", "probe_failed", "probe_bad_result", "ws:")
+_CRASH_REASONS = ("no_chat_input", "probe_failed", "probe_bad_result", "ws:",
+                  # Flow tab off its site (Chrome's error page after a network drop)
+                  "page_error", "wrong_page")
+# Failed probes the operator fixes inside the account (VNC): shown with login problems.
+# Flow reports a lost sign-in as "login"; without these a failed Flow tab looked "ok".
+_ACCOUNT_REASONS = ("login", "flow_not_onboarded", "flow_restricted")
 
 # Last manual action per instance (in memory)
 LAST_ACTION: Dict[int, Dict[str, Any]] = {}
@@ -85,6 +90,8 @@ def worker_state(w: WorkerTab, now: Optional[float] = None) -> str:
     if w.needs_attention == "captcha" or reason == "captcha":
         return STATE_CAPTCHA
     if w.needs_attention == "login" or reason == "login_required":
+        return STATE_LOGIN
+    if probe and not probe.get("ok") and reason in _ACCOUNT_REASONS:
         return STATE_LOGIN
     if w.needs_attention == "quota" or now < w.cooldown_until:
         return STATE_RESTING

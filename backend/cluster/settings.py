@@ -256,6 +256,11 @@ SESSION_PROBE_INTERVAL = int(os.getenv("SF_CLUSTER_SESSION_PROBE", "600"))
 # tab soon; a 10-minute normal watchdog interval otherwise strands recovered
 # tabs for most of the hour's useful traffic window.
 SESSION_PROBE_RETRY_INTERVAL = int(os.getenv("SF_CLUSTER_SESSION_PROBE_RETRY", "30"))
+# Upper bound for one tab's probe, the wait for its lock included. Without it one
+# hung CDP call (or a long request holding the lock) stopped the watchdog: on
+# 2026-11-30 no tab was probed for 20 h and broken Flow tabs were never noticed.
+# A recovering probe may reload the home page (15 s) and check again.
+SESSION_PROBE_TIMEOUT = float(os.getenv("SF_CLUSTER_SESSION_PROBE_TIMEOUT", "60"))
 
 # Approximate tokenization (not real, but matches the backend's CHARS_PER_TOKEN_EST=2.5)
 CHARS_PER_TOKEN = 2.5
