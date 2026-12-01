@@ -166,10 +166,21 @@ def claude_kimi_turn(settings) -> bool:
     return False
 
 
+def kiro_row(db, model):
+    """The Claude row's own `-zaxira` stand-in when Kiro serves it (the same Claude model, owner's
+    call 2026-12-01: Claude 4.5 takes Kiro instead of Kimi), else None."""
+    fallback = (model or {}).get("fallback_to") or ""
+    if not fallback.endswith("-zaxira"):
+        return None
+    return db.one("SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni' AND upstream_name LIKE ?",
+                  (fallback, "kiro/%"))
+
+
 async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
-    """(Kimi's row, reason) when this Claude request goes to Kimi: the subscription reached its
-    hourly cap ("claude_limit") or it is Kimi's round-robin turn ("kimi_share"); else None.
-    A failure on Kimi goes back to the Claude row (gateway sets fallback_to)."""
+    """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
+    hourly cap ("claude_limit") or it is the stand-in's round-robin turn ("kiro_share" /
+    "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
+    Kimi. A failure there goes back to the Claude row (gateway sets fallback_to)."""
     name = (settings.get("claude_kimi_model") or "").strip()
     if not name or not claude_family(model) or not omni_ready(settings):
         return None
@@ -180,11 +191,14 @@ async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
     if cap and await run_in_threadpool(claude_real_last_hour, db) >= cap:
         reason = "claude_limit"
     elif claude_kimi_turn(settings):
-        reason = "kimi_share"
+        reason = "share"
     else:
         return None
+    row = await run_in_threadpool(kiro_row, db, model)
+    if row:
+        return dict(row), "kiro_share" if reason == "share" else reason
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    return (dict(row), reason) if row else None
+    return (dict(row), "kimi_share" if reason == "share" else reason) if row else None
 
 
 _image_balance = {"acc": 0}

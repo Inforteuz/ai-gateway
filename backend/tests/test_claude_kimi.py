@@ -119,6 +119,46 @@ def test_without_the_kimi_row_everything_stays_on_claude(env):
     assert _answers(env, key, 3) == ["from-claude"] * 3
 
 
+def _with_kiro(env):
+    add_model(env, "claude-haiku-4-5-zaxira", upstream="kiro/claude-haiku-4.5", provider="omni", listed=0,
+              display="Claude Haiku 4.5 (zaxira)", price_in=1, price_out=1)
+    add_model(env, "claude-haiku-4-5", upstream="claude-haiku-4-5", provider="omni", display="Claude Haiku 4.5",
+              fallback=None)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id IN ('claude-haiku-4-5', 'claude-haiku-4-5-zaxira')")
+        c.execute("UPDATE models SET fallback_to='claude-haiku-4-5-zaxira' WHERE id='claude-haiku-4-5'")
+
+
+def _ask_haiku(env, key):
+    return env.client.post("/v1/chat/completions", headers=bearer(key),
+                           json={"model": "claude-haiku-4-5", "messages": [{"role": "user", "content": "hi"}]})
+
+
+def test_claude_with_a_kiro_backup_shares_with_kiro_not_kimi(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_kiro(env)
+    r = _ask_haiku(env, key)
+    assert r.status_code == 200 and r.json()["model"] == "claude-haiku-4-5"
+    assert calls["models"] == ["kiro/claude-haiku-4.5"]
+    meta = json.loads(env.db.one("SELECT attribution FROM usage_logs")["attribution"])
+    assert meta["route_model"] == "claude-haiku-4-5-zaxira" and meta["route_reason"] == "kiro_share"
+
+
+def test_over_the_cap_a_kiro_model_goes_to_kiro(env):
+    calls, key = _env(env, share="0", cap="1")
+    _with_kiro(env)
+    _ask_haiku(env, key)
+    _ask_haiku(env, key)
+    assert calls["models"] == ["claude-haiku-4-5", "kiro/claude-haiku-4.5"]
+
+
+def test_a_model_without_kiro_still_goes_to_kimi(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_kiro(env)
+    _ask(env, key)
+    assert calls["models"] == ["kimi-coding/k3.1-pro"]
+
+
 def test_other_families_never_go_to_kimi(env):
     calls, key = _env(env, share="100", cap="0")
     add_model(env, "gpt-6", upstream="gpt-6", provider="omni")
