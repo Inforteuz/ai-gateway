@@ -216,6 +216,13 @@ class QwenAdapter(BaseAIAdapter):
             await asyncio.sleep(0.4)
         if cur == target:
             return target
+        # Measured 2026-12-01: an instance holds two Qwen tabs and the one behind ignores the
+        # menu clicks (document hidden), so every switch there failed after ~25 s and the request
+        # went to another tab (Fable: 37 s instead of 12 s). Same cause as image mode below.
+        try:
+            await cdp.call(ws, "Page.bringToFront", timeout=5)
+        except Exception:
+            pass
         # The list opens with an animation: the first position found is still
         # moving and the click misses (measured: because of this the 3.8 variants
         # and switching back to the main model failed after ~5 s).

@@ -328,3 +328,49 @@ def test_failure_spill_requires_configured_destination(monkeypatch):
         return await bal.execute("test", "gemini", timeout_per_worker=3)
 
     assert asyncio.run(run())[1] == "gemini" and order == [19890, 19891, 19892]
+
+
+def test_qwen_brings_its_tab_forward_before_switching_model(monkeypatch):
+    """2026-12-01: the hidden second Qwen tab of an instance ignored the model menu (~25 s lost
+    per Fable request). The tab comes to the front before the menu opens, and only then."""
+    from cluster.adapters import qwen_adapter as qa
+
+    adapter = qa.QwenAdapter()
+    events = []
+    current = {"model": "Qwen3.7-Plus"}
+
+    async def evaluate(ws, script, timeout=20):
+        if script == adapter._IMAGE_MODE_JS:
+            return False
+        if script == adapter._CUR_MODEL_JS:
+            return current["model"]
+        if script == adapter._TRIGGER_JS:
+            events.append("menu")
+            return {"x": 10, "y": 10}
+        if "wms-list__name-info" in script:
+            return {"x": 20, "y": 40}
+        pytest.fail("unexpected script")
+
+    async def call(ws, method, params=None, timeout=20):
+        events.append(method)
+        return {}
+
+    async def click(ws, x, y):
+        if (x, y) == (20, 40):
+            current["model"] = "Qwen4-Max"
+
+    async def no_wait(_):
+        return None
+
+    monkeypatch.setattr(qa.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(qa.cdp, "call", call)
+    monkeypatch.setattr(qa.cdp, "click_at", click)
+    monkeypatch.setattr(qa.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(qa.runmeta, "get", lambda: {})
+
+    assert asyncio.run(adapter.select_variant(object(), "Qwen4-Max")) == "Qwen4-Max"
+    assert events[:2] == ["Page.bringToFront", "menu"]
+
+    events.clear()
+    assert asyncio.run(adapter.select_variant(object(), "Qwen4-Max")) == "Qwen4-Max"
+    assert events == []                      # already selected: no focus change, no menu
