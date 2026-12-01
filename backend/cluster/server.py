@@ -1713,6 +1713,11 @@ async def videos_generations(req: VideoRequest, request: Request):
             free = [w for w in tabs if w.is_available() and not w.lock.locked()]
             if free:
                 return min(free, key=lambda w: w.last_used)
+            # Every tab failed its last session check (wrong page, login, onboarding): nothing
+            # will free up by waiting. 2026-11-30 two clips waited the whole queue and were told
+            # "busy" while no Flow tab was usable at all.
+            if all(isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False for w in tabs):
+                raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
             if time.monotonic() > deadline:
                 raise ClusterError(503, "server_busy", "All video slots are busy. Try again shortly.", 30)
             await asyncio.sleep(1.0)

@@ -144,6 +144,20 @@ def test_no_flow_tab_is_503():
     assert _post([], {"prompt": "x"}).status_code == 503
 
 
+def test_no_healthy_flow_tab_fails_at_once_as_unavailable(monkeypatch):
+    """2026-11-30: every Flow tab sat on a wrong page; two clips waited the whole queue
+    (120 s) and were told "busy". With no healthy tab the answer is immediate."""
+    import time as _t
+    monkeypatch.setattr(server.cfg, "VIDEO_QUEUE_WAIT", 30)
+    tabs = [_Worker(19806 + i, f"flow-{i}", "flow", "ws://unused", _FakeFlow(result=MP4)) for i in range(2)]
+    for w in tabs:
+        w.last_probe = {"ts": 0, "ok": False, "reason": "wrong_page"}
+    t0 = _t.monotonic()
+    r = _post(tabs, {"prompt": "x"})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "model_unavailable"
+    assert _t.monotonic() - t0 < 5
+
+
 # --- pro model: frame-rate post-processing ---------------------------------------------------------------
 def test_pro_without_ffmpeg_fails_before_spending_credits(monkeypatch):
     from cluster import video_post
