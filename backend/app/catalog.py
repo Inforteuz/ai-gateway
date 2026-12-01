@@ -189,6 +189,9 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
                  "tool_calling": False, "image_only": True, "image_resolution": "2K"}
     elif r["provider"] == "cluster":
         extra = _cluster_caps(r["upstream_name"])
+        if forced_variant(r["id"]):
+            # Fable is a text model of the Claude family: the web chat's picture mode is not its own
+            extra.update(image_generation=False, image_editing=False)
         if extra.get("image_generation"):
             extra["image_resolution"] = "1K"     # the web chat's own size (~1024 px); Image Pro is 2K
     elif r["provider"] == "local":

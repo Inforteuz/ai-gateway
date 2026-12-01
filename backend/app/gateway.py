@@ -644,8 +644,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         # Image generation/editing exists only on cluster models (local models are text-only) and
         # the external source's picture rows (app/ext_media.py, generation only);
         # OR's picture row is reached only as the gateway's own stand-in (force_model)
-        if (model["provider"] != "cluster" and not (force_model and model["provider"] == "omni")
-                and not ext_media.is_image_model(model)):
+        if ((model["provider"] != "cluster" and not (force_model and model["provider"] == "omni")
+                and not ext_media.is_image_model(model)) or catalog.forced_variant(model["id"])):
             raise ApiError(400, "unsupported_endpoint",
                            "Bu model rasm generatsiya qilmaydi.")
     elif (model["provider"] in ("external", "cluster", "pool", "omni") or model["refine"]) and endpoint != "chat/completions":

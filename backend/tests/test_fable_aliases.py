@@ -65,3 +65,20 @@ def test_fable_repricing_updates_prices_without_reenabling(env):
     assert (row["price_in_per_1m"], row["price_out_per_1m"]) == (80_118 * SOM, 400_590 * SOM)
     assert row["provider"] == "cluster" and row["upstream_name"] == "qwen"
     assert row["ref_price_in_usd"] == row["ref_price_out_usd"] == 0
+
+
+def test_fable_is_a_text_model_with_its_checked_speed(env):
+    """Owner's call 2026-12-01: Fable lists no picture making, refuses image requests,
+    and shows the speed of its one-off check until real requests are enough."""
+    from app import model_probe
+    catalog.provision_fable_aliases(env.db, enable=True)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET listed=1 WHERE id LIKE 'fable-%'")
+    model_probe.record(env.db, "fable-5.1", True, 37_000, None)
+    fable = next(m for m in env.client.get("/portal/models").json()["items"] if m["id"] == "fable-5.1")
+    assert fable["capabilities"]["image_generation"] is False and fable["capabilities"]["image_editing"] is False
+    assert "image_resolution" not in fable["capabilities"]
+    assert fable["measured"]["typical_latency_ms"] == 37_000 and fable["measured"]["source"] == "probe"
+    key, _ = add_key(env, add_user(env, balance_som=100_000))
+    r = env.client.post("/v1/images/generations", headers=bearer(key), json={"model": "fable-5.1", "prompt": "a cat"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "unsupported_endpoint"
