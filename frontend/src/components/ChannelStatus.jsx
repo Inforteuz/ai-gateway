@@ -47,6 +47,7 @@ function Card({ item, period, hours }) {
   return (
     <article className={`chan-card is-${item.state}`}>
       <header className="chan-card__head">
+        <FamilyMark family={item.family} small />
         <div className="chan-card__name">
           <b>{item.display_name}</b>
           <code>{item.id}</code>

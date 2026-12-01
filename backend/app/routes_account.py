@@ -188,7 +188,7 @@ def benchmark_results(db: Database = Depends(get_db)):
 
 @router.get("/models")
 def public_models(request: Request, db: Database = Depends(get_db)):
-    rows = db.all("SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+    rows = sorted(db.all("SELECT * FROM models WHERE enabled=1 AND listed=1"), key=lambda r: catalog.display_order(r["id"]))
     s = db.get_settings()
     speeds = _real_speed(db)
     local_outage_cover = capacity.cover_state(s)["local"]

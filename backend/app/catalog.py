@@ -55,6 +55,15 @@ def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) 
                        int(enable), int(reprice), int(reprice)))
 
 
+# Fable leads its family wherever the catalog is listed (owner's call 2026-12-01).
+LEAD_PREFIXES = ("fable-",)
+
+
+def display_order(model_id: str) -> tuple:
+    """Sort key for public model lists: the lead models first, then by id."""
+    return (0 if model_id.lower().startswith(LEAD_PREFIXES) else 1, model_id)
+
+
 def reserved_id(model_id: str) -> bool:
     model_id = model_id.lower()
     return model_id.startswith("reserve-") or model_id.endswith("-zaxira")

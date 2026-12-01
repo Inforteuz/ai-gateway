@@ -172,3 +172,17 @@ def test_answers_through_the_unchecked_last_reserve_show_degraded(env):
     assert pro["state"] == "degraded" and pro["history"][-1] == "warn" and pro["history"][-3] == "fail"
     assert pro["uptime"]["7"] == 50.0
     assert flash["state"] == "down" and flash["history"][-1] == "warn"
+
+
+def test_fable_leads_the_claude_family(env):
+    """Owner's call 2026-12-01: Fable comes first in its family on the status page and in the catalog."""
+    for mid, provider in (("claude-haiku-5-5", "omni"), ("claude-opus-5-5", "omni"),
+                          ("fable-5.2", "cluster"), ("fable-5.1", "cluster")):
+        add_model(env, mid, upstream="qwen" if provider == "cluster" else mid, provider=provider)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id LIKE 'fable-%' OR id LIKE 'claude-%'")
+    data = channels.build(env.db)
+    claude = next(g for g in data["groups"] if g["family"] == "claude")
+    assert [x["id"] for x in claude["items"]] == ["fable-5.1", "fable-5.2", "claude-haiku-5-5", "claude-opus-5-5"]
+    listed = [m["id"] for m in env.client.get("/portal/models").json()["items"]]
+    assert listed[:2] == ["fable-5.1", "fable-5.2"]

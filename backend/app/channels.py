@@ -230,7 +230,7 @@ def build(db: Database, t: int | None = None) -> dict:
                 last_seen[mid] = max(seen + [last_seen.get(mid, 0)])
 
     groups: dict[str, list] = {}
-    for r in sorted(visible, key=lambda r: r["id"]):
+    for r in sorted(visible, key=lambda r: catalog.display_order(r["id"])):
         card = (_probed_card(r, rows, probes, now_h, t, served.get(r["id"])) if r["provider"] in PROBED
                 else _traffic_card(r, traffic, probes, latencies, last_seen, now_h))
         buckets = card.pop("buckets")
