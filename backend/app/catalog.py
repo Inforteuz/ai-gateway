@@ -34,8 +34,8 @@ def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) 
     12,017.70 UZS/USD on 2026-11-28, rounded down to whole som.
     """
     aliases = (
-        ("claude-fable-5-1", "Fable 5.1", 80_118, 400_590),
-        ("claude-fable-5-2", "Fable 5.2", 64_094, 320_472),
+        ("claude-fable-5-1", "Claude Fable 5.1", 80_118, 400_590),
+        ("claude-fable-5-2", "Claude Fable 5.2", 64_094, 320_472),
     )
     with db.tx() as c:
         for model_id, name, price_in, price_out in aliases:
@@ -44,7 +44,7 @@ def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) 
                           price_in_per_1m, price_out_per_1m, provider, enabled, created_at)
                          VALUES (?, 'qwen', ?, 'claude', ?, ?, ?, ?, ?, 'cluster', ?, ?)
                          ON CONFLICT (id) DO UPDATE SET
-                           provider='cluster', upstream_name='qwen',
+                           provider='cluster', upstream_name='qwen', display_name=excluded.display_name,
                            enabled=CASE WHEN ?=1 THEN 1 ELSE models.enabled END,
                            price_in_per_1m=CASE WHEN ?=1 THEN excluded.price_in_per_1m ELSE models.price_in_per_1m END,
                            price_out_per_1m=CASE WHEN ?=1 THEN excluded.price_out_per_1m ELSE models.price_out_per_1m END,

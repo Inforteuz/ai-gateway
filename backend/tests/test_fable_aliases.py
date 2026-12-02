@@ -8,8 +8,8 @@ from .conftest import SOM, add_key, add_user, bearer
 
 
 @pytest.mark.parametrize("model_id, variant, name, price_in, price_out", [
-    ("claude-fable-5-1", "Qwen3.8-Max", "Fable 5.1", 80_118, 400_590),
-    ("claude-fable-5-2", "Qwen4-Max", "Fable 5.2", 64_094, 320_472),
+    ("claude-fable-5-1", "Qwen3.8-Max", "Claude Fable 5.1", 80_118, 400_590),
+    ("claude-fable-5-2", "Qwen4-Max", "Claude Fable 5.2", 64_094, 320_472),
 ])
 def test_alias_pins_the_exact_qwen_variant_and_prices(env, model_id, variant, name, price_in, price_out):
     assert catalog.forced_variant(model_id) == variant
