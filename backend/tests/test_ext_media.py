@@ -139,6 +139,32 @@ def test_a_picture_model_takes_only_picture_requests(env, source):
     assert source["pictures"] == []
 
 
+class _DropsFirstConnect(httpx.AsyncBaseTransport):
+    """The first request never connects (a failed DNS lookup); the rest reach the fake source."""
+    def __init__(self, inner, drops=1):
+        self.inner, self.drops = inner, drops
+
+    async def handle_async_request(self, request):
+        if self.drops:
+            self.drops -= 1
+            raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution", request=request)
+        return await self.inner.handle_async_request(request)
+
+
+@pytest.mark.parametrize("drops, status", [(1, 200), (2, 503)])
+def test_a_picture_that_never_connected_is_tried_once_more(env, source, monkeypatch, drops, status):
+    monkeypatch.setattr(ext_media, "CONNECT_RETRY_PAUSE", 0)
+    inner = env.app.state.ext_http._transport
+    env.app.state.ext_http = httpx.AsyncClient(transport=_DropsFirstConnect(inner, drops), base_url="http://external")
+    uid = add_user(env, balance_som=5_000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/images/generations", headers=bearer(key), json={"model": "image-x", "prompt": "x"})
+    assert r.status_code == status, r.text
+    assert len(source["pictures"]) == (1 if status == 200 else 0)          # drawn once, never twice
+    if status != 200:
+        assert r.json()["error"]["code"] == "model_offline" and wallet(env, uid) == (5_000 * SOM, 0)
+
+
 @pytest.mark.parametrize("mode, status, code", [("429", 503, "model_busy"), ("empty", 502, "generation_failed")])
 def test_a_failed_picture_charges_nothing(env, source, mode, status, code):
     source["mode"] = mode

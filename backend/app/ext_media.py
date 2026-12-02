@@ -41,6 +41,7 @@ VIDEO_PATH = "/api/v1/services/aigc/video-generation/video-synthesis"
 TASK_PATH = "/api/v1/tasks/"
 
 IMAGE_TIMEOUT = 150.0       # the slowest picture model takes about a minute
+CONNECT_RETRY_PAUSE = 1.0   # before the one retry of a request that never connected
 VIDEO_TIMEOUT = 600.0       # a 5 s clip renders in one to three minutes
 POLL_EVERY = 5.0
 MAX_IMAGES = 4
@@ -140,8 +141,15 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
             "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
             "parameters": {"size": size, "n": n, "watermark": False}}
     try:
-        resp = await client.post(_host(settings) + IMAGE_PATH, json=body, headers=_headers(settings),
-                                 timeout=httpx.Timeout(IMAGE_TIMEOUT, connect=10.0))
+        try:
+            resp = await client.post(_host(settings) + IMAGE_PATH, json=body, headers=_headers(settings),
+                                     timeout=httpx.Timeout(IMAGE_TIMEOUT, connect=10.0))
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            # Nothing reached the source, so a second try cannot draw (or bill) twice. The office
+            # link's resolver drops a lookup now and then: a picture failed after 10 s on 2026-12-02.
+            await asyncio.sleep(CONNECT_RETRY_PAUSE)
+            resp = await client.post(_host(settings) + IMAGE_PATH, json=body, headers=_headers(settings),
+                                     timeout=httpx.Timeout(IMAGE_TIMEOUT, connect=10.0))
     except httpx.TimeoutException:
         raise ApiError(504, "upstream_timeout", "Model vaqtida javob bermadi.", "server_error",
                        en="The model did not answer in time.")
