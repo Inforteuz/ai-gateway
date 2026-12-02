@@ -14,6 +14,8 @@ import { IconImage, IconRefresh, IconSliders } from './icons.jsx'
 const MAX_IMAGE = 10 * 1024 * 1024
 // One picture is billed as 1000 output tokens (the cluster's image usage)
 const IMAGE_TOKENS = 1000
+// Pictures drawn at once from this page (owner's call 2026-12-02): the server allows more per key
+const MAX_PARALLEL = 2
 const FORMATS = [
   ['1024x1024', '1:1'], ['1536x1024', '3:2'], ['1024x1536', '2:3'], ['1792x1024', '16:9'],
   ['1024x1792', '9:16'], ['1536x1152', '4:3'], ['1152x1536', '3:4'],
@@ -39,7 +41,8 @@ export default function ImageStudio({ models, userId, onCharged }) {
   const items = useImageItems(userId, onCharged)   // { id, prompt, model, status, src?, error?, cost?, started, edited }
   const fileRef = useRef(null)
   const promptRef = useRef(null)
-  const busy = items.some((i) => i.status === 'running')
+  const running = items.filter((i) => i.status === 'running').length
+  const busy = running >= MAX_PARALLEL
   const current = models.find((m) => m.id === model) || models[0]
   const editing = Boolean(source) && canEdit(current)
 
