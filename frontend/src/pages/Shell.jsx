@@ -10,8 +10,9 @@ import RouteOutlet from '../components/RouteOutlet.jsx'
 import UserAvatar from '../components/Avatar.jsx'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
-  IconActivity, IconCard, IconChart, IconCoins, IconDoc, IconHome, IconKey,
-  IconLayers, IconLogout, IconSettings, IconSparkles, IconUser, IconUsers, IconWallet, IconZap,
+  IconActivity, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
+  IconGift, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
+  IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconUsers, IconWallet, IconX, IconZap,
 } from '../components/icons.jsx'
 
 const RAIL_KEY = 'sf-rail'
@@ -29,13 +30,9 @@ function SideLink({ to, end, children, badge, icon, collapsed }) {
 }
 
 function ThemeIcon({ mode }) {
-  if (mode === 'dark') return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" /></svg>
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" opacity={mode === 'auto' ? 0.5 : 1} />
-    </svg>
-  )
+  if (mode === 'dark') return <IconMoon />
+  if (mode === 'auto') return <IconSunMoon />
+  return <IconSun />
 }
 
 /** Account menu in the top bar: profile, back to the site, sign out. */
@@ -62,7 +59,7 @@ function UserMenu({ user }) {
       <button type="button" className="umenu-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
         <UserAvatar user={user} />
         <span className="umenu-who"><b>{tr(who)}</b><small>{tr(user.role === 'admin' ? t('shell.admin') : user.email)}</small></span>
-        <svg className="umenu-caret" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        <IconChevronDown className="umenu-caret" width="14" height="14" />
       </button>
       {open && (
         <div className="umenu-pop" role="menu">
@@ -130,7 +127,7 @@ export default function Shell() {
             <span className="side-link__text">{tr(site.brand_name)}</span>
           </Link>
           <button type="button" className="side-close" aria-label={tr('Menyuni yopish')} onClick={() => setDrawer(false)}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+            <IconX width="18" height="18" />
           </button>
         </div>
         <nav className="side-nav">
@@ -139,26 +136,26 @@ export default function Shell() {
             <SideLink collapsed={c} to="/app/keys" icon={<IconKey />}>{t('shell.keys')}</SideLink>
             <SideLink collapsed={c} to="/app/playground" icon={<IconZap />}>{t('shell.playground')}</SideLink>
             <SideLink collapsed={c} to="/app/catalog" icon={<IconLayers />}>{t('shell.catalog')}</SideLink>
-            <SideLink collapsed={c} to="/app/status" icon={<IconActivity />}>{tr('Kanal holati')}</SideLink>
+            <SideLink collapsed={c} to="/app/status" icon={<IconSignal />}>{tr('Kanal holati')}</SideLink>
           </div>
           <div className="side-group">
             <span className="side-group__t">{tr('Hisob va sarf')}</span>
-            <SideLink collapsed={c} to="/app/usage" icon={<IconChart />}>{t('shell.usage')}</SideLink>
-            {!freeMode && <SideLink collapsed={c} to="/app/billing" icon={<IconCard />}>{t('shell.billing')}</SideLink>}
-            {!freeMode && <SideLink collapsed={c} to="/app/referral" icon={<IconSparkles />}>{t('shell.referral')}</SideLink>}
-            <SideLink collapsed={c} to="/app/docs" icon={<IconDoc />}>{t('shell.docs')}</SideLink>
+            <SideLink collapsed={c} to="/app/usage" icon={<IconReceipt />}>{t('shell.usage')}</SideLink>
+            {!freeMode && <SideLink collapsed={c} to="/app/billing" icon={<IconWallet />}>{t('shell.billing')}</SideLink>}
+            {!freeMode && <SideLink collapsed={c} to="/app/referral" icon={<IconGift />}>{t('shell.referral')}</SideLink>}
+            <SideLink collapsed={c} to="/app/docs" icon={<IconBook />}>{t('shell.docs')}</SideLink>
           </div>
           {isAdmin && (
             <div className="side-group">
               <span className="side-group__t">{t('shell.admin')}</span>
               <SideLink collapsed={c} to="/app/admin" end icon={<IconChart />}>{t('shell.adminStats')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/monitoring" icon={<IconActivity />}>{t('shell.adminMonitoring')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/usage" icon={<IconChart />}>{tr("So‘rovlar va tokenlar")}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/instances" icon={<IconLayers />}>{t('shell.adminInstances')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/usage" icon={<IconList />}>{tr("So‘rovlar va tokenlar")}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/instances" icon={<IconServer />}>{t('shell.adminInstances')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/users" icon={<IconUsers />}>{t('shell.adminUsers')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconCoins />}>{t('shell.adminTopups')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconSparkles />}>{t('shell.adminReferrals')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/models" icon={<IconLayers />}>{t('shell.adminModels')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconInbox />}>{t('shell.adminTopups')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconGift />}>{t('shell.adminReferrals')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/models" icon={<IconGauge />}>{t('shell.adminModels')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/settings" icon={<IconSettings />}>{t('shell.adminSettings')}</SideLink>
             </div>
           )}
@@ -171,9 +168,7 @@ export default function Shell() {
           </button>
           <button type="button" className="side-link side-collapse" onClick={() => setCollapsed((v) => !v)}
             aria-pressed={c} title={tr(c ? 'Menyuni yoyish' : 'Menyuni yig‘ish')} aria-label={tr(c ? 'Menyuni yoyish' : 'Menyuni yig‘ish')}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {c ? <path d="m7 6 6 6-6 6M13 6l6 6-6 6" /> : <path d="m17 6-6 6 6 6M11 6l-6 6 6 6" />}
-            </svg>
+            {c ? <IconChevronsRight /> : <IconChevronsLeft />}
             <span className="side-link__text">{tr('Menyuni yig‘ish')}</span>
           </button>
         </div>
@@ -184,7 +179,7 @@ export default function Shell() {
         <header className="ctop">
           <button type="button" className="ctop-burger" aria-controls="console-side" aria-expanded={drawer}
             aria-label={tr('Menyu')} onClick={() => setDrawer(true)}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+            <IconMenu />
           </button>
           <Link to="/app" className="ctop-brand" aria-label={tr(site.brand_name)}><Logo size={30} /></Link>
           <div className="ctop-tools">

@@ -1,6 +1,10 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
-// Line icons in a single consistent style. 24x24 viewBox, `currentColor`.
-// Size is set via CSS (`.ico-chip svg`, `.rail-link svg`, etc.).
+// The one icon set of the site: line icons on a 24x24 grid, `currentColor`,
+// round caps and joins. Every icon carries the `ico` class; styles.css draws its
+// stroke at the same on-screen width whatever size a context gives it, so a 14px
+// icon in a pill and a 20px one in the sidebar look like one family.
+// Size is set via CSS (`.side-link svg`, `.btn svg`, etc.). Do not inline new
+// <svg> icons in components: add them here.
 
 const base = {
   width: 20,
@@ -14,9 +18,9 @@ const base = {
   'aria-hidden': 'true',
 }
 
-const make = (path) => function Icon(props) {
+const make = (path) => function Icon({ className, ...props }) {
   useLocaleRefresh()
-  return <svg {...base} {...props}>{tr(path)}</svg>
+  return <svg {...base} {...props} className={className ? `ico ${className}` : 'ico'}>{tr(path)}</svg>
 }
 
 export const IconHome = make(<><path d="M3 10.5 12 3l9 7.5" /><path d="M5.5 9.5V20h13V9.5" /><path d="M9.5 20v-5.5h5V20" /></>)
@@ -61,3 +65,28 @@ export const IconX = make(<path d="M6 6l12 12M18 6 6 18" />)
 export const IconImage = make(<><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9" /></>)
 export const IconVideo = make(<><rect x="2.5" y="5.5" width="13" height="13" rx="3" /><path d="m15.5 10.5 6-3.5v10l-6-3.5" /></>)
 export const IconGlobe = make(<><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z" /></>)
+export const IconArrowLeft = make(<path d="M20 12H5m6-6-6 6 6 6" />)
+export const IconChevronDown = make(<path d="m6 9 6 6 6-6" />)
+export const IconChevronsLeft = make(<path d="m17 6-6 6 6 6M11 6l-6 6 6 6" />)
+export const IconChevronsRight = make(<path d="m7 6 6 6-6 6M13 6l6 6-6 6" />)
+export const IconMenu = make(<path d="M4 7h16M4 12h16M4 17h16" />)
+export const IconSun = make(<><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" /></>)
+export const IconMoon = make(<path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7Z" />)
+export const IconSunMoon = make(<><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 8a4 4 0 1 0 4 4" /><path d="M16 3.5v1.5M19.5 5l-1 1M21 8.5h-1.5" /></>)
+export const IconEye = make(<><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></>)
+export const IconEyeOff = make(<><path d="M10.6 5.6A9.6 9.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a16 16 0 0 1-2.2 2.9M6.5 6.6C3.9 8.3 2.5 12 2.5 12S6 18.5 12 18.5c1.9 0 3.5-.6 4.9-1.5" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" /></>)
+export const IconMail = make(<><rect x="3" y="5" width="18" height="14" rx="3" /><path d="m3.5 7 8.5 6 8.5-6" /></>)
+export const IconLock = make(<><rect x="4.5" y="10" width="15" height="10.5" rx="3" /><path d="M8 10V7.5a4 4 0 1 1 8 0V10" /></>)
+export const IconReceipt = make(<><path d="M5.5 3h13v18l-2.6-1.6L13.3 21 12 20.2 10.7 21l-2.6-1.6L5.5 21Z" /><path d="M9 8h6M9 12h6M9 16h3.5" /></>)
+export const IconGift = make(<><rect x="3.5" y="8" width="17" height="4" rx="1" /><path d="M5 12v8h14v-8M12 8v12" /><path d="M12 8S10.8 3.5 8.3 3.5a2.2 2.2 0 0 0 0 4.5H12Zm0 0s1.2-4.5 3.7-4.5a2.2 2.2 0 0 1 0 4.5H12Z" /></>)
+export const IconServer = make(<><rect x="3.5" y="4" width="17" height="7" rx="2" /><rect x="3.5" y="13" width="17" height="7" rx="2" /><circle cx="7" cy="7.5" r="1.1" fill="currentColor" stroke="none" /><circle cx="7" cy="16.5" r="1.1" fill="currentColor" stroke="none" /><path d="M11 7.5h6M11 16.5h6" /></>)
+export const IconInbox = make(<><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19Z" /><path d="M3.5 13.5H8l1.5 2.5h5l1.5-2.5h4.5" /></>)
+export const IconGauge = make(<><path d="M4.2 17.5a9 9 0 1 1 15.6 0" /><path d="m12 13.5 4-5" /><circle cx="12" cy="14" r="1.6" /></>)
+export const IconSignal = make(<><circle cx="12" cy="12" r="2" /><path d="M8.2 15.8a5.4 5.4 0 0 1 0-7.6M15.8 8.2a5.4 5.4 0 0 1 0 7.6M5.2 18.8a9.6 9.6 0 0 1 0-13.6M18.8 5.2a9.6 9.6 0 0 1 0 13.6" /></>)
+export const IconList = make(<><path d="M9 6h11M9 12h11M9 18h11" /><circle cx="4.5" cy="6" r="1.1" fill="currentColor" stroke="none" /><circle cx="4.5" cy="12" r="1.1" fill="currentColor" stroke="none" /><circle cx="4.5" cy="18" r="1.1" fill="currentColor" stroke="none" /></>)
+export const IconCpu = make(<><rect x="6" y="6" width="12" height="12" rx="2.5" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /><path d="M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5" /></>)
+export const IconTerminal = make(<><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7.5 9.5 3 2.5-3 2.5M13 15h3.5" /></>)
+export const IconRocket = make(<><path d="M5.5 15c-1.6 1.7-2 5.5-2 5.5s3.8-.4 5.5-2" /><path d="M9 15 7 13c1-5.6 5.3-9.4 13.5-9.5C20.4 11.7 16.6 16 11 17Z" /><circle cx="14.5" cy="9.5" r="1.6" /></>)
+export const IconStream = make(<path d="M3.5 7h17M5.5 12h13M8 17h8" />)
+export const IconInfo = make(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none" /></>)
+export const IconAlert = make(<><path d="M10.3 4.2 2.9 17.5A2 2 0 0 0 4.6 20.5h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9.5v4.5" /><circle cx="12" cy="17.2" r="1.1" fill="currentColor" stroke="none" /></>)

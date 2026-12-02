@@ -937,9 +937,6 @@
 @media (max-width: 560px) {
   .console .metric-grid, .console .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-/* Neutral notice (fallback mode): tinted like the other alerts, not a bare white frame */
-.alert--info { background: var(--primary-wash); border-color: color-mix(in oklab, var(--primary) 30%, transparent); color: var(--fg); }
-.alert--info a { color: var(--primary); font-weight: 600; }
 
 /* Playground: the chat column never grows past its track (it pushed the composer 70 px
    off-screen at 1000 px), and the two panes stack while the content area is narrow. */
@@ -951,3 +948,30 @@
 /* 24 h status strip: 144 ten-minute segments fit a phone (they forced a sideways scroll). */
 .timeline .tl { min-width: 0; }
 @media (max-width: 640px) { .timeline { gap: 1px; } }
+
+/* ---------- icon sizes: four steps (--ico-xs … --ico-lg) ----------
+   The contexts above grew 15, 17, 19 and 21 px variants; they snap to the scale
+   here so neighbouring icons line up on the same optical size. */
+.btn svg, .retry-btn svg, .pg-act svg, .console .pg-modes button svg, .icon-btn svg { width: var(--ico-sm); height: var(--ico-sm); }
+.pg-tile svg, .pg-tool svg, .pg-starter__ico svg, .vs-head__tile svg, .ctop-balance svg,
+.umenu-pop a svg, .umenu-pop button svg, .docs-nav a svg, .date-pill svg { width: var(--ico-md); height: var(--ico-md); }
+.side-link svg, .metric-ico svg, .feature-ico svg { width: var(--ico-lg); height: var(--ico-lg); }
+.pg-chip-select svg, .pg-file svg, .pg-avatar svg, .metric .label svg { width: var(--ico-xs); height: var(--ico-xs); }
+/* large single glyphs and tiny ticks keep a slightly heavier line */
+.pg-hero .ico, .ico-chip--lg .ico, .point__ico .ico, .auth-card--star .ico { --ico-stroke: var(--ico-stroke-bold); }
+.auth-tick .ico { --ico-stroke: 2.2px; }
+.side-link .ico { opacity: 0.88; }
+.side-link.is-active .ico { opacity: 1; }
+.back-link { display: inline-flex; align-items: center; gap: 4px; }
+
+/* ---------- figures never split mid-number ----------
+   At 390 px "240 066" broke into "240 06 / 6" and "4 510 so'm" into two lines. */
+.console .metric b { white-space: nowrap; }
+@media (max-width: 560px) {
+  .console .metric-grid .metric { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .console .metric-grid .metric > * { grid-column: 1; }
+  .console .metric-grid .metric-ico { grid-row: auto; width: 34px; height: 34px; border-radius: 10px; margin-bottom: 6px; }
+  .console .metric-grid .metric-ico svg { width: var(--ico-md); height: var(--ico-md); }
+  .console .metric b { font-size: 1.2rem; }
+  .console .metric .label, .console .metric .trend { overflow-wrap: anywhere; hyphens: auto; }
+}

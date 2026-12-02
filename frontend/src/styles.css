@@ -99,6 +99,14 @@
   --radius-pill: 999px;
   --rail: 272px;
 
+  /* Icons — one set (components/icons.jsx), one on-screen stroke, four sizes */
+  --ico-stroke: 1.5px;
+  --ico-stroke-bold: 1.9px;
+  --ico-xs: 14px;
+  --ico-sm: 16px;
+  --ico-md: 18px;
+  --ico-lg: 20px;
+
   /* Shadows — very soft, as in the mockup */
   --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 1px rgba(16, 24, 40, 0.03);
@@ -358,17 +366,7 @@ label.field { display: grid; gap: 6px; font-size: 0.86rem; font-weight: 500; col
 .check { display: flex; gap: 10px; align-items: center; font-size: 0.93rem; cursor: pointer; }
 .check input { width: 16px; height: 16px; accent-color: var(--primary); }
 
-/* ---------- alerts ---------- */
-.alert {
-  padding: 12px 16px;
-  border-radius: var(--radius);
-  font-size: 0.9rem;
-  border: 1px solid;
-  display: flex; gap: 10px; align-items: flex-start;
-}
-.alert--error { background: var(--danger-wash); border-color: color-mix(in oklab, var(--danger) 30%, transparent); color: var(--danger); }
-.alert--ok { background: var(--ok-wash); border-color: color-mix(in oklab, var(--ok) 30%, transparent); color: var(--ok); }
-.alert--warn { background: var(--warn-wash); border-color: color-mix(in oklab, var(--warn) 30%, transparent); color: var(--warn); }
+/* alerts: see the alerts section further down */
 
 /* ---------- tags / badges ---------- */
 .tag {
@@ -1977,8 +1975,49 @@ body {
 .seg button { padding: 7px 16px; border-radius: 9px; font-size: 0.86rem; font-weight: 500; color: var(--fg-muted); }
 .seg button.is-on { background: var(--bg-elev); color: var(--primary); box-shadow: var(--shadow-xs); font-weight: 600; }
 
-/* ---------- alerts ---------- */
-.alert { border-radius: var(--radius); padding: 14px 16px; font-size: 0.92rem; border-width: 1px; }
+/* ---------- alerts ----------
+   Block flow, not flex: a sentence with a link inside ("{create}, then run ...")
+   used to break into flex items with a 10px gap around every link and comma.
+   The tone sits in the icon, the border and the link; the text stays --fg so it
+   reads in both themes. */
+.alert {
+  --alert-tone: var(--fg-muted);
+  --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5.5'/%3E%3Ccircle cx='12' cy='7.8' r='.6' fill='%23000'/%3E%3C/svg%3E");
+  display: block; position: relative;
+  padding: 13px 16px 13px 46px; border-radius: var(--radius);
+  font-size: 0.92rem; line-height: 1.55; color: var(--fg);
+  background: color-mix(in oklab, var(--alert-tone) 8%, var(--bg-elev));
+  border: 1px solid color-mix(in oklab, var(--alert-tone) 28%, var(--border));
+}
+.alert::before {
+  content: ''; position: absolute; left: 16px; top: 14px; width: 19px; height: 19px;
+  background: var(--alert-tone);
+  -webkit-mask: var(--alert-icon) center / contain no-repeat; mask: var(--alert-icon) center / contain no-repeat;
+}
+.alert a { color: var(--alert-tone); font-weight: 600; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.alert a:hover { text-decoration-thickness: 2px; }
+.alert .btn--link { margin-left: 4px; }
+.alert--info { --alert-tone: var(--primary); }
+.alert--ok {
+  --alert-tone: var(--ok);
+  --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8.2 12.3 2.6 2.6 5-5.4'/%3E%3C/svg%3E");
+}
+.alert--warn {
+  --alert-tone: var(--warn);
+  --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.3 4.2 2.9 17.5A2 2 0 0 0 4.6 20.5h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z'/%3E%3Cpath d='M12 9.5v4.5'/%3E%3Ccircle cx='12' cy='17.2' r='.6' fill='%23000'/%3E%3C/svg%3E");
+}
+.alert--error {
+  --alert-tone: var(--danger);
+  --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m9 9 6 6M15 9l-6 6'/%3E%3C/svg%3E");
+}
+
+/* ---------- icons ----------
+   Every glyph from icons.jsx is drawn with the same on-screen stroke, whatever
+   size its context sets, so 14px and 20px icons read as one family. */
+.ico { flex: none; overflow: visible; }
+.ico :is(path, circle, rect, line, ellipse, polyline, polygon):not([stroke='none']) {
+  vector-effect: non-scaling-stroke; stroke-width: var(--ico-stroke);
+}
 
 /* ---------- empty state ---------- */
 .empty {
@@ -3269,6 +3308,20 @@ button.key-analytics-row:hover, .key-analytics-row.is-selected { background: var
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .top-users td.num { white-space: nowrap; }
+/* Each row is a small grid (who | cost, with the request count under the cost):
+   as a table, a narrow card (1000 px, two-column layout) squeezed the name column
+   to zero and pushed the totals past the card edge. */
+.top-users tbody { display: block; }
+.top-users tr {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'who cost' 'who req'; column-gap: 14px; row-gap: 2px; align-items: center;
+  padding: 11px 0; border-bottom: 1px solid var(--border);
+}
+.top-users tr:last-child { border-bottom: 0; }
+.top-users td, .top-users td.num { display: block; padding: 0; border: 0; max-width: none; width: auto; }
+.top-users td:first-child { grid-area: who; width: auto; max-width: none; min-width: 0; }
+.top-users td:nth-child(2) { grid-area: req; text-align: right; font-size: 0.8rem; color: var(--fg-subtle); }
+.top-users td:nth-child(3) { grid-area: cost; text-align: right; }
 
 /* Live model speed: red when it slowed down, green when it sped up (with a mark
    and a word, so color is not the only signal). */

@@ -11,6 +11,10 @@ import { CodeTabs, CurrencySwitch, Status, useLoad } from '../components/ui.jsx'
 import { fmtNumber, fmtPrice } from '../format.js'
 import { snippets } from './snippets.js'
 import { getUsdRate, localeOf, useLang, useT } from '../i18n/index.jsx'
+import {
+  IconArrowRight, IconCheck, IconCode, IconCpu, IconGift, IconGlobe, IconLayers, IconReceipt, IconRocket,
+  IconShield, IconStream, IconTerminal, IconZap,
+} from '../components/icons.jsx'
 
 // Sign-up gift for new users. The visible counterpart of the server's
 // `signup_bonus_micro` setting — update this number when that setting changes.
@@ -22,25 +26,19 @@ const FALLBACK = {
   context_window: 16384, capabilities: { verified_answers: false, conditional_verification: false }, data_processing: 'private',
 }
 
+// Feature and audience icons come from the shared set, so the landing page and the
+// cabinet draw the same glyph for the same idea.
+const ICONS = {
+  bolt: IconZap, shield: IconShield, receipt: IconReceipt, stream: IconStream, brain: IconCpu,
+  stack: IconLayers, globe: IconGlobe, gift: IconGift, code: IconCode, rocket: IconRocket,
+  terminal: IconTerminal, check: IconCheck,
+}
+
 function Icon({ name }) {
   useLocaleRefresh()
-  const p = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round', viewBox: '0 0 24 24' }
-  switch (name) {
-    case 'bolt': return <svg {...p}><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
-    case 'shield': return <svg {...p}><path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5l8-3z" /><path d="M9 12l2 2 4-4" /></svg>
-    case 'receipt': return <svg {...p}><path d="M5 3h14v18l-3-2-3 2-3-2-3 2-2-2V3z" /><path d="M9 8h6M9 12h6M9 16h4" /></svg>
-    case 'stream': return <svg {...p}><path d="M3 7h18M5 12h14M7 17h10" /></svg>
-    case 'brain': return <svg {...p}><path d="M9 3a3 3 0 00-3 3v1a3 3 0 00-2 5 3 3 0 002 5v1a3 3 0 006 0V3a3 3 0 00-3 0zM15 3a3 3 0 013 3v1a3 3 0 012 5 3 3 0 01-2 5v1a3 3 0 01-6 0V3a3 3 0 013 0z" /></svg>
-    case 'stack': return <svg {...p}><path d="M12 3l9 5-9 5-9-5 9-5z" /><path d="M3 13l9 5 9-5M3 18l9 5 9-5" /></svg>
-    case 'globe': return <svg {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.5 2.6 2.5 15.4 0 18M12 3c-2.5 2.6-2.5 15.4 0 18" /></svg>
-    case 'gift': return <svg {...p}><path d="M3 11h18v10H3zM3 7h18v4H3z" /><path d="M12 7v14" /><path d="M12 7S10.5 3 8.5 3a2 2 0 000 4zM12 7s1.5-4 3.5-4a2 2 0 010 4z" /></svg>
-    case 'code': return <svg {...p}><path d="M9 18l-6-6 6-6M15 6l6 6-6 6" /></svg>
-    case 'rocket': return <svg {...p}><path d="M5 15c-1.5 2-1.5 5-1.5 5s3 0 5-1.5" /><path d="M9 15l-3-3c0-6 4-10 11-10 0 7-4 11-10 11l-1 2z" /><circle cx="14.5" cy="9.5" r="1.5" /></svg>
-    case 'terminal': return <svg {...p}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M7 9l3 3-3 3M13 15h4" /></svg>
-    case 'arrow': return <svg {...p} width="14" height="14"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-    case 'check': return <svg {...p}><path d="M4 12l5 5L20 6" /></svg>
-    default: return null
-  }
+  if (name === 'arrow') return <IconArrowRight width="14" height="14" />
+  const Glyph = ICONS[name]
+  return Glyph ? <Glyph /> : null
 }
 
 // Texts live in the dictionaries under `landing.feat.<id>.*` / `landing.aud.<id>.*`.
@@ -242,11 +240,15 @@ export default function Landing() {
                 </Link>
                 <Link className="btn btn--large" to="/docs">{t('nav.docs')}</Link>
               </div>
-              <div className="tick-list">
-                <span className="tick"><i>&#10003;</i> {t('landing.tick1')}</span>
-                <span className="tick"><i>&#10003;</i> {t('landing.tick2')}</span>
-                <span className="tick"><i>&#10003;</i> {t('landing.tick3')}</span>
-              </div>
+              {/* Real figures from the catalog and settings, not slogans */}
+              <dl className="hero-facts">
+                {signupOpen
+                  ? <div><dd>{tr(bonus)}</dd><dt>{t('landing.statBonus')}</dt></div>
+                  : <div><dd>OpenAI</dd><dt>{t('landing.compatible')}</dt></div>}
+                {freeM && <div><dd>0 {tr(som)}</dd><dt>{t('landing.statFreePrice', { name: freeM.display_name })}</dt></div>}
+                <div><dd>{maxCtxLabel}</dd><dt>{t('landing.statContext')}</dt></div>
+                <div><dd>24/7</dd><dt>{t('landing.statMonitoring')}</dt></div>
+              </dl>
               {status && (
                 <div style={{ marginTop: 2 }}>
                   <Status online={status.model_online} state={status.state} />
@@ -288,19 +290,6 @@ export default function Landing() {
         </div>
       </section>
 
-      <section className="section">
-        <div className="wrap">
-          <div className="stats">
-            {signupOpen
-              ? <div className="stat"><b>{tr(bonus)}</b><span>{t('landing.statBonus')}</span></div>
-              : <div className="stat"><b>OpenAI</b><span>{t('landing.compatible')}</span></div>}
-            {freeM && <div className="stat"><b>0 {tr(som)}</b><span>{t('landing.statFreePrice', { name: freeM.display_name })}</span></div>}
-            <div className="stat"><b>{maxCtxLabel}</b><span>{t('landing.statContext')}</span></div>
-            <div className="stat"><b>24/7</b><span>{t('landing.statMonitoring')}</span></div>
-          </div>
-        </div>
-      </section>
-
       <section className="section" id="imkoniyatlar">
         <div className="wrap">
           <div className="section-head">
@@ -308,7 +297,7 @@ export default function Landing() {
             <h2>{t('landing.whyTitle')}</h2>
             <p>{t('landing.whyLead')}</p>
           </div>
-          <div className="point-list">
+          <div className="point-list point-list--features">
             {FEATURES.map((f) => (
               <article key={f.icon} className="point">
                 <span className="point__ico"><Icon name={f.icon} /></span>

@@ -8,18 +8,8 @@ import { useT } from '../i18n/index.jsx'
 import AuthArt from '../components/AuthArt.jsx'
 import SocialLogin, { oauthErrorText } from '../components/SocialLogin.jsx'
 import { CaptchaNotice, useCaptcha } from '../components/Captcha.jsx'
-import { IconArrowRight, IconCheck, IconUser } from '../components/icons.jsx'
+import { IconArrowRight, IconCheck, IconLock, IconMail, IconUser } from '../components/icons.jsx'
 
-const IconMail = (props) => (
-  <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="3" y="5" width="18" height="14" rx="3" /><path d="m3.5 7 8.5 6 8.5-6" />
-  </svg>
-)
-const IconLock = (props) => (
-  <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <rect x="4.5" y="10" width="15" height="10.5" rx="3" /><path d="M8 10V7.5a4 4 0 1 1 8 0V10" />
-  </svg>
-)
 
 const POINTS = ['login.point1', 'login.point2', 'login.point3']
 

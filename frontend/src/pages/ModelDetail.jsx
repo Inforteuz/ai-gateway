@@ -7,6 +7,7 @@ import { CategoryChart, OverallChart } from '../components/BenchmarkChart.jsx'
 import { ErrorNote, Loading, useLoad } from '../components/ui.jsx'
 import { MICRO, fmtNumber, fmtPrice, fmtSom } from '../format.js'
 import SpeedFigure from '../components/SpeedFigure.jsx'
+import { IconArrowLeft } from '../components/icons.jsx'
 
 // Model capabilities, in the user's language, without internal jargon
 const CAPS = [
@@ -89,7 +90,7 @@ export default function ModelDetail() {
     <>
       <div className="page-head">
         <div>
-          <Link to="/app/catalog" className="dim small">{tr("← Modellar")}</Link>
+          <Link to="/app/catalog" className="dim small back-link"><IconArrowLeft width="14" height="14" />{tr("Modellar")}</Link>
           <h1 style={{ marginTop: 6 }}>{tr(m.display_name)}</h1>
           <p><code>{m.id}</code> &middot; {modelDescription(m)}</p>
         </div>

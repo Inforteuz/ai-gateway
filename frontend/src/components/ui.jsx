@@ -2,6 +2,7 @@ import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTheme } from '../theme.js'
 import { LANGS, getUsdRate, useLang, useT } from '../i18n/index.jsx'
+import { IconCheck, IconCopy, IconEye, IconEyeOff, IconMoon, IconSun, IconSunMoon } from './icons.jsx'
 
 // ---------- theme toggle ----------
 export function ThemeToggle() {
@@ -11,15 +12,9 @@ export function ThemeToggle() {
   const title = t('theme.title', { mode: t(`theme.${mode}`) })
   return (
     <button type="button" className="theme-toggle" onClick={cycle} title={tr(title)} aria-label={tr(title)}>
-      {mode === 'auto' && (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" opacity="0.5" /></svg>
-      )}
-      {mode === 'light' && (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4.5" /><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" /></svg>
-      )}
-      {mode === 'dark' && (
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z" /></svg>
-      )}
+      {mode === 'auto' && <IconSunMoon width="18" height="18" />}
+      {mode === 'light' && <IconSun width="18" height="18" />}
+      {mode === 'dark' && <IconMoon width="18" height="18" />}
     </button>
   )
 }
@@ -69,17 +64,7 @@ export function PasswordInput({ value, onChange, ...props }) {
       <button type="button" className="pw-eye" onClick={() => setShow((s) => !s)}
               tabIndex={-1} aria-label={show ? t('pw.hideLabel') : t('pw.showLabel')}
               title={show ? t('pw.hide') : t('pw.show')}>
-        {show ? (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9.88 9.88a3 3 0 004.24 4.24M10.73 5.08A10.43 10.43 0 0112 5c7 0 10 7 10 7a13.16 13.16 0 01-1.67 2.68M6.61 6.61A13.526 13.526 0 002 12s3 7 10 7a9.74 9.74 0 005.39-1.61" />
-            <line x1="2" y1="2" x2="22" y2="22" />
-          </svg>
-        ) : (
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
-        )}
+        {show ? <IconEyeOff width="18" height="18" /> : <IconEye width="18" height="18" />}
       </button>
     </span>
   )
@@ -164,8 +149,8 @@ export function CopyIcon({ text, title }) {
   return (
     <button type="button" className="icon-btn" onClick={copy} title={tr(label)} aria-label={tr(label)}>
       {done
-        ? <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 12.5 4.5 4.5L19 7" /></svg>
-        : <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="12" height="12" rx="2.5" /><path d="M15 6.5V5.5A2.5 2.5 0 0 0 12.5 3H5.5A2.5 2.5 0 0 0 3 5.5v7A2.5 2.5 0 0 0 5.5 15h1" /></svg>}
+        ? <IconCheck />
+        : <IconCopy />}
     </button>
   )
 }
