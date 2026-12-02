@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
-from . import avatar, videos
+from . import avatar, notifications, videos
 from . import topup_telegram
 from .vnc import TicketStore
 from . import cluster_watch
@@ -191,6 +191,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     app.include_router(routes_auth.router)
     app.include_router(routes_account.router)
     app.include_router(avatar.router)
+    app.include_router(notifications.router)
+    app.include_router(notifications.admin_router)
     app.include_router(routes_admin.router)
     app.include_router(routes_referral.router)
     app.include_router(routes_referral.admin_router)

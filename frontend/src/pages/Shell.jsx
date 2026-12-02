@@ -9,9 +9,10 @@ import { fmtSom } from '../format.js'
 import RouteOutlet from '../components/RouteOutlet.jsx'
 import { SITE_VERSION } from '../version.js'
 import UserAvatar from '../components/Avatar.jsx'
+import NotificationBell from '../components/NotificationBell.jsx'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
-  IconActivity, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
+  IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
   IconGift, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
   IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconUsers, IconWallet, IconX, IconZap,
 } from '../components/icons.jsx'
@@ -156,6 +157,7 @@ export default function Shell() {
               <SideLink collapsed={c} to="/app/admin/users" icon={<IconUsers />}>{t('shell.adminUsers')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconInbox />}>{t('shell.adminTopups')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconGift />}>{t('shell.adminReferrals')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/notifications" icon={<IconBell />}>{t('shell.adminNotifications')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/models" icon={<IconGauge />}>{t('shell.adminModels')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/settings" icon={<IconSettings />}>{t('shell.adminSettings')}</SideLink>
             </div>
@@ -192,6 +194,7 @@ export default function Shell() {
             )}
             <CurrencySwitch className="cur-switch--top" />
             <LangSwitch />
+            <NotificationBell />
             <UserMenu user={user} />
           </div>
         </header>

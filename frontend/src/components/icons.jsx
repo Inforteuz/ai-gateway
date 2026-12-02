@@ -90,3 +90,4 @@ export const IconRocket = make(<><path d="M5.5 15c-1.6 1.7-2 5.5-2 5.5s3.8-.4 5.
 export const IconStream = make(<path d="M3.5 7h17M5.5 12h13M8 17h8" />)
 export const IconInfo = make(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><circle cx="12" cy="7.8" r="1.1" fill="currentColor" stroke="none" /></>)
 export const IconAlert = make(<><path d="M10.3 4.2 2.9 17.5A2 2 0 0 0 4.6 20.5h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z" /><path d="M12 9.5v4.5" /><circle cx="12" cy="17.2" r="1.1" fill="currentColor" stroke="none" /></>)
+export const IconBell = make(<><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15l1.5-2Z" /><path d="M10 21h4" /></>)

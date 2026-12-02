@@ -29,6 +29,7 @@ const AdminMonitoring = lazy(() => import('./pages/admin/Monitoring.jsx'))
 const AdminReferrals = lazy(() => import('./pages/admin/Referrals.jsx'))
 const AdminInstances = lazy(() => import('./pages/admin/Instances.jsx'))
 const AdminVnc = lazy(() => import('./pages/admin/Vnc.jsx'))
+const AdminNotifications = lazy(() => import('./pages/admin/Notifications.jsx'))
 const Referral = lazy(() => import('./pages/Referral.jsx'))
 const Playground = lazy(() => import('./pages/Playground.jsx'))
 const Status = lazy(() => import('./pages/Status.jsx'))
@@ -128,6 +129,7 @@ export default function App() {
                 <Route path="users" element={<AdminUsers />} />
                 <Route path="topups" element={<AdminTopups />} />
                 <Route path="referrals" element={<AdminReferrals />} />
+                <Route path="notifications" element={<AdminNotifications />} />
                 <Route path="models" element={<AdminModels />} />
                 <Route path="settings" element={<AdminSettings />} />
               </Route>
