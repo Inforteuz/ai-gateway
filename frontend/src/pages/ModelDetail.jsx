@@ -1,5 +1,5 @@
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription, translate } from '../i18n/index.jsx'
-import { isVideoModel, isImageOnlyModel } from '../site.js'
+import { isVideoModel, isImageOnlyModel, isMediaModel } from '../site.js'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth } from '../auth.js'
@@ -16,6 +16,8 @@ const CAPS = [
   ['image_generation', 'Rasm yaratadi', 'Tavsif bo\'yicha yangi rasm chizadi.'],
   ['image_editing', 'Rasmni tahrirlaydi', 'Yuborilgan rasmni ko‘rsatma bo‘yicha o‘zgartiradi.'],
   ['tool_calling', 'Agent rejimi', 'Dasturingizdagi funksiyalarni o\'zi chaqira oladi.'],
+  ['video_generation', 'Video yaratadi', 'Tavsif bo\'yicha qisqa video klip yaratadi.'],
+  ['video_image_input', 'Rasmdan video', 'Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.'],
 ]
 
 // Typical request: 300 input + 500 output tokens
@@ -233,6 +235,8 @@ export default function ModelDetail() {
         )
       })()}
 
+      {/* Speed, context and per-token price describe text models; a clip or picture has its own figures above */}
+      {!isMediaModel(m) && (
       <div className="block">
         <div className="block-head">
           <h2>{tr("Boshqa modellar bilan taqqoslash")}</h2>
@@ -269,6 +273,7 @@ export default function ModelDetail() {
           />
         )}
       </div>
+      )}
 
       {(m.data_processing === 'third_party' || m.outage_data_processing === 'third_party') && (
         <div className="block">
@@ -284,7 +289,13 @@ export default function ModelDetail() {
       <div className="block">
         <div className="block-head"><h2>{tr("Qanday ishlatish")}</h2></div>
         <div className="panel">
-          <pre className="code" style={{ margin: 0 }}>{`client.chat.completions.create(
+          <pre className="code" style={{ margin: 0 }}>{isVideoModel(m) ? `video = client.videos.create(model="${m.id}", prompt="${tr("Tog' ustidagi quyosh chiqishi")}")
+while video.status in ("queued", "in_progress"):
+    time.sleep(10)
+    video = client.videos.retrieve(video.id)
+client.videos.download_content(video.id).write_to_file("klip.mp4")` : isImageOnlyModel(m) ? `img = client.images.generate(model="${m.id}",
+                            prompt="${tr("Tog' ustidagi quyosh chiqishi")}", n=1)
+open("rasm.png", "wb").write(base64.b64decode(img.data[0].b64_json))` : `client.chat.completions.create(
     model="${m.id}",
     messages=[{"role": "user", "content": "Salom!"}],
 )`}</pre>

@@ -151,8 +151,9 @@ def test_a_passing_probe_after_the_failures_switches_it_back_on(env):
 
 
 def test_a_browser_tab_that_becomes_usable_switches_it_back_on(video):
-    outcome(video, "clip-a", 502, 300)
-    outcome(video, "clip-a", 502, 60)
+    outcome(video, "clip-a", 502, 5 * H)
+    outcome(video, "clip-a", 502, 4 * H)
+    t = int(time.time()) - 3 * H
     first = model_gate.ready_tabs([
         {"model": "flow", "browser_port": 9222, "state": "ACTIVE", "cooldown_left": 0},
         {"model": "flow", "browser_port": 9223, "state": "COOLDOWN", "cooldown_left": 0},     # failed session check
@@ -160,30 +161,44 @@ def test_a_browser_tab_that_becomes_usable_switches_it_back_on(video):
         {"model": "gemini", "browser_port": 9222, "state": "ACTIVE", "needs_attention": "login"},
     ])
     assert first == {"flow": {9222, 9224}, "gemini": set()}
-    assert model_gate.note_workers(video.db, first) == []          # first sighting: only a baseline
+    assert model_gate.note_workers(video.db, first, t=t) == []                 # first sighting: a baseline
     assert state(video, "clip-a")
     # A tab that drops out for one check and comes back is not a reason
-    assert model_gate.note_workers(video.db, {"flow": {9222}, "gemini": set()}) == []
-    assert model_gate.note_workers(video.db, {"flow": {9222, 9224}, "gemini": set()}) == []
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t + 60) == []
+    assert model_gate.note_workers(video.db, {"flow": {9222, 9224}}, t=t + 120) == []
+    # The owner finished an account on 9223 (never usable before): counted once it stays usable
+    assert model_gate.note_workers(video.db, {"flow": {9222, 9223, 9224}}, t=t + 600) == []
+    assert model_gate.note_workers(video.db, {"flow": {9222, 9223, 9224}}, t=t + 1200) == []
     assert state(video, "clip-a")
-    # The owner finished an account on 9223 (never usable before): a new usable tab
-    assert model_gate.note_workers(video.db, {"flow": {9222, 9223}, "gemini": set()}) == ["flow"]
+    assert model_gate.note_workers(video.db, {"flow": {9222, 9223, 9224}}, t=t + 1600) == ["flow"]
     assert state(video, "clip-a") is None and state(video, "clip-b") is None
     marks = json.loads(video.db.get_settings()[model_gate.WORKERS_KEY])
-    assert marks["flow"]["ports"] == [9222, 9223]
-    assert marks["flow"]["gone"] == {"9224": marks["flow"]["gone"]["9224"]}
+    assert marks["flow"]["ports"] == [9222, 9223, 9224] and marks["flow"]["fresh"] == {}
+
+
+def test_tabs_that_look_usable_only_until_their_first_check_do_not_count(video):
+    """Right after the cluster program restarts every tab looks usable until the watchdog probes it."""
+    outcome(video, "clip-a", 502, 5 * H)
+    outcome(video, "clip-a", 502, 4 * H)
+    t = int(time.time()) - 3 * H
+    model_gate.note_workers(video.db, {"flow": {9222}}, t=t)
+    assert model_gate.note_workers(video.db, {"flow": {9222, 9225, 9232}}, t=t + 60) == []    # restart
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t + 400) == []               # probed: not usable
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t + 2000) == []
+    assert state(video, "clip-a")
 
 
 def test_a_tab_back_after_a_long_absence_counts(video):
-    outcome(video, "clip-a", 502, 300)
-    outcome(video, "clip-a", 502, 60)
+    outcome(video, "clip-a", 502, 6 * H)
+    outcome(video, "clip-a", 502, 5 * H)
     t = int(time.time())
-    model_gate.note_workers(video.db, {"flow": {9222}}, t=t - 3 * H)
-    model_gate.note_workers(video.db, {"flow": set()}, t=t - 2 * H)      # account broke
-    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t - 2 * H + 600) == []   # 10 min: a blip
-    model_gate.note_workers(video.db, {"flow": set()}, t=t - H)
+    model_gate.note_workers(video.db, {"flow": {9222}}, t=t - 4 * H)
+    model_gate.note_workers(video.db, {"flow": set()}, t=t - 3 * H)            # account broke
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t - 3 * H + 600) == []   # 10 min: a blip
+    model_gate.note_workers(video.db, {"flow": set()}, t=t - 2 * H)
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t - H) == []           # back after 1 h ...
     assert state(video, "clip-a")
-    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t) == ["flow"]           # gone 1 h, fixed
+    assert model_gate.note_workers(video.db, {"flow": {9222}}, t=t - H + 1000) == ["flow"]   # ... and it stays
     assert state(video, "clip-a") is None
 
 
@@ -195,8 +210,11 @@ def test_image_pro_follows_the_gemini_tabs(env):
     assert state(env, "pic-pro") is None            # pictures need three
     outcome(env, "pic-pro", 502, 60)
     assert state(env, "pic-pro")["until"] == int(time.time()) - 60 + 1800
-    model_gate.note_workers(env.db, {"gemini": set()})
-    model_gate.note_workers(env.db, {"gemini": {9230}})
+    t = int(time.time())
+    model_gate.note_workers(env.db, {"gemini": set()}, t=t - 30)
+    model_gate.note_workers(env.db, {"gemini": {9230}}, t=t - 20)
+    assert state(env, "pic-pro")
+    model_gate.note_workers(env.db, {"gemini": {9230}}, t=t - 20 + model_gate.STABLE_MIN)
     assert state(env, "pic-pro") is None
 
 

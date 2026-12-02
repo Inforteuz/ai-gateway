@@ -2100,5 +2100,9 @@ export default {
   "Model vaqtincha mavjud emas": "This model is temporarily unavailable",
   "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Its latest requests failed, so the model is switched off for now. It comes back on its own once it works again; choose another model meanwhile.",
   "api.err.model_temporarily_unavailable": "This model is temporarily unavailable: its latest requests failed. It comes back on its own once it works again; choose another model for now.",
-  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model temporarily switched off: its latest requests failed"
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model temporarily switched off: its latest requests failed",
+  "Video yaratadi": "Creates video",
+  "Tavsif bo'yicha qisqa video klip yaratadi.": "Creates a short video clip from a description.",
+  "Rasmdan video": "Video from an image",
+  "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.": "Starts the clip from the uploaded image or uses it as a reference."
 }

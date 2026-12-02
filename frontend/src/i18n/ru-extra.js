@@ -2100,5 +2100,9 @@ export default {
   "Model vaqtincha mavjud emas": "Модель временно недоступна",
   "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Последние запросы к модели завершились ошибкой, поэтому она временно отключена. Модель включится сама, когда снова заработает; пока выберите другую.",
   "api.err.model_temporarily_unavailable": "Модель временно недоступна: последние запросы завершились ошибкой. Она включится сама, когда снова заработает; пока выберите другую модель.",
-  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Модель временно отключена: последние запросы завершились ошибкой"
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Модель временно отключена: последние запросы завершились ошибкой",
+  "Video yaratadi": "Создаёт видео",
+  "Tavsif bo'yicha qisqa video klip yaratadi.": "Создаёт короткий видеоклип по описанию.",
+  "Rasmdan video": "Видео из изображения",
+  "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.": "Начинает клип с загруженного изображения или берёт его за образец."
 }

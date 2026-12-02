@@ -115,7 +115,10 @@ class FlowAdapter(BaseAIAdapter):
             val = await self._js(ws, """(() => ({
                 host: location.host, path: location.pathname,
                 composer: !!document.querySelector('[contenteditable="true"]'),
-                signin: /accounts\\.google\\.com/.test(location.host)
+                signin: /accounts\\.google\\.com/.test(location.host),
+                consent: Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+                    .some(d => d.offsetWidth > 0 && d.querySelector('input[type="checkbox"], [role="checkbox"]')
+                        && /marketing|research|маркетинг|исследован/i.test(d.innerText))
             }))()""", timeout=timeout)
         except Exception as e:
             return False, f"probe_failed:{type(e).__name__}"
@@ -140,6 +143,11 @@ class FlowAdapter(BaseAIAdapter):
         if path.startswith("/about"):
             # Signed in, but the account never went through Flow's first-run screens:
             # Flow sends it to the marketing page, which has no "New project" button.
+            return False, "flow_not_onboarded"
+        if val.get("consent"):
+            # The first-run consent dialog ("Experience and shape AI tools…", marketing and research
+            # opt-ins, "Next") sits over the home page and blocks every click. Two Flow tabs passed
+            # this check while stuck on it (2026-12-02) and were offered clips that could not start.
             return False, "flow_not_onboarded"
         if await self.detect_challenge(ws):
             return False, "captcha"

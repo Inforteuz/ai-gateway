@@ -2100,5 +2100,9 @@ export default {
   "Model vaqtincha mavjud emas": "Model vaqtincha mavjud emas",
   "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.",
   "api.err.model_temporarily_unavailable": "Bu model vaqtincha ishlamayapti: oxirgi so'rovlar yiqildi. Model qayta ishlaganda o'zi yonadi, hozircha boshqa modelni tanlang.",
-  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan"
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan",
+  "Video yaratadi": "Video yaratadi",
+  "Tavsif bo'yicha qisqa video klip yaratadi.": "Tavsif bo'yicha qisqa video klip yaratadi.",
+  "Rasmdan video": "Rasmdan video",
+  "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.": "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi."
 }

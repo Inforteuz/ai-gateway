@@ -248,3 +248,24 @@ def test_reCAPTCHA_badge_is_not_a_captcha_and_chat_tab_gets_the_front_back(monke
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     assert P.ClusterPool.activate_chat_tab(19811) is True
     assert calls[-1].endswith("/json/activate/g1")
+
+
+@pytest.mark.parametrize("page, want", [
+    ({"host": "flow.google.com", "path": "/", "consent": True}, (False, "flow_not_onboarded")),
+    ({"host": "flow.google.com", "path": "/", "consent": False}, (True, "ok")),
+    ({"host": "flow.google.com", "path": "/project/abc", "consent": False}, (True, "ok")),
+])
+def test_the_first_run_consent_dialog_is_not_a_usable_session(page, want):
+    """2026-12-02: two Flow tabs sat on Flow's first-run consent dialog (marketing and research
+    opt-ins, "Next") and passed the session check, so clips were sent to tabs that could not start."""
+    adapter = FlowAdapter()
+
+    async def js(ws, expr, timeout=15.0, await_promise=False):
+        assert "consent" in expr
+        return {"composer": False, "signin": False, **page}
+
+    async def no_challenge(ws):
+        return None
+
+    adapter._js, adapter.detect_challenge = js, no_challenge
+    assert asyncio.run(adapter.check_session(object(), recover=False)) == want

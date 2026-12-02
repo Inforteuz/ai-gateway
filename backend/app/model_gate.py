@@ -51,6 +51,7 @@ SHARED_TABS = {"flow-pro": "flow", "image-pro": "gemini"}
 DEEPSEEK_CHANNELS = ("deepseek", "deepseek-chat", "deepseek-reasoner", "deepseek-v3", "deepseek-r1")
 WORKERS_KEY = "model_gate_workers"
 ABSENT_MIN = 30 * 60             # a tab must be gone this long before its return counts (note_workers)
+STABLE_MIN = 15 * 60             # ... and then stay usable this long (longer than one session-watchdog cycle)
 ERROR_CODE = "model_temporarily_unavailable"
 
 _cache: dict[str, tuple[float, dict | None]] = {}
@@ -192,33 +193,51 @@ def note_workers(db: Database, ready: dict[str, set[int]], t: int | None = None)
 
     A tab that was not usable and now is (the owner signed an account in, an onboarding was
     finished) is the reason a switched-off model may work again, so its time is kept as "gain"
-    and compute() lets requests through. Counted as a gain: a port never seen usable before, or
-    one that was gone for at least ABSENT_MIN. A tab that drops out for one check and comes back
-    (a session probe timing out under load) is not: on 2026-12-02 such a blip switched the dead
-    video models back on within minutes. The first sighting of an upstream is only a baseline.
-    Written to settings only when something changed.
+    and compute() lets requests through. Counted: a port never usable before, or one gone for at
+    least ABSENT_MIN, once it has stayed usable for STABLE_MIN. Not counted:
+      * a tab that drops out for one check and comes back (a session probe timing out under
+        load): on 2026-12-02 such a blip switched the dead video models on within minutes;
+      * tabs that look usable only because nobody checked them yet: right after the cluster
+        program restarts, every tab is "usable" until the session watchdog (every 10 min)
+        probes it. STABLE_MIN is longer than that cycle.
+    The first sighting of an upstream is only a baseline. Written only when something changed.
     """
     t = int(time.time()) if t is None else t
     old = _workers_marks(db.get_settings())
     new, gained = {}, []
     for up in sorted(set(old) | set(ready)):
-        ports = {int(p) for p in ready.get(up, set())}
-        prev = old.get(up) or {}
-        before = {int(p) for p in prev.get("ports") or []}
+        now_ready = {int(p) for p in ready.get(up, set())}
+        if up not in old:
+            new[up] = {"ports": sorted(now_ready), "gain": 0, "gone": {}, "fresh": {}}
+            continue
+        prev = old[up]
+        ports = {int(p) for p in prev.get("ports") or []}
         gone = {int(p): int(ts) for p, ts in (prev.get("gone") or {}).items()}
+        fresh = {int(p): int(ts) for p, ts in (prev.get("fresh") or {}).items()}
         gain = int(prev.get("gain") or 0)
-        for p in before - ports:
+        for p in ports - now_ready:
             gone.setdefault(p, t)
-        back = False
-        for p in ports - before:
-            since = gone.pop(p, None)
-            if since is None or t - since >= ABSENT_MIN:
-                back = True
-        if up in old and back:
-            gain = t
-            gained.append(up)
+        ports &= now_ready
+        for p in set(fresh) - now_ready:
+            del fresh[p]                     # not usable after all (e.g. the first probe failed)
+        for p in now_ready - ports - set(fresh):
+            since = gone.get(p)
+            if since is not None and t - since < ABSENT_MIN:
+                ports.add(p)                 # a blip: back without counting
+                del gone[p]
+            else:
+                fresh[p] = t
+        for p, since in list(fresh.items()):
+            if t - since >= STABLE_MIN:
+                ports.add(p)
+                gone.pop(p, None)
+                del fresh[p]
+                if up not in gained:
+                    gain = t
+                    gained.append(up)
         new[up] = {"ports": sorted(ports), "gain": gain,
-                   "gone": {str(p): ts for p, ts in sorted(gone.items()) if p not in ports}}
+                   "gone": {str(p): ts for p, ts in sorted(gone.items()) if p not in ports},
+                   "fresh": {str(p): ts for p, ts in sorted(fresh.items())}}
     if new != old:
         db.set_setting(WORKERS_KEY, json.dumps(new, sort_keys=True))
         if gained:
