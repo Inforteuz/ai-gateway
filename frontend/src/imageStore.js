@@ -152,12 +152,14 @@ export async function startImage({ userId, body, modelName, edited }) {
 }
 
 /** Send a failed picture's request again (same model, prompt, format and source picture). The failed
- * card gives way to the new one. False when the card predates stored requests. */
-export function retryImage(id) {
+ * card gives way to the new one. `fallback` is the request for a card saved before requests were kept.
+ * False when there is nothing to send. */
+export function retryImage(id, fallback = null) {
   const item = state.items.find((i) => i.id === id)
-  if (!item?.request || item.status !== 'failed') return false
+  const body = item?.request || fallback
+  if (!body || item.status !== 'failed') return false
   removeImage(id)
-  startImage({ userId: state.userId, body: item.request, modelName: item.model, edited: item.edited })
+  startImage({ userId: state.userId, body, modelName: item.model, edited: Boolean(body.image) })
   return true
 }
 

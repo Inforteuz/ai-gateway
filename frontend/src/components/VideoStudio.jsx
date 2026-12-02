@@ -134,12 +134,12 @@ export default function VideoStudio({ models, userId, onCharged }) {
     if (await submit(body, current.display_name || current.id)) setPrompt('')
   }
 
-  // A failed clip goes again as it was. One that started from a picture (not kept) or predates
-  // stored model ids comes back into the form instead, so nothing has to be typed again.
+  // A failed clip goes again as it was (an older one finds its model by name). Only a clip that
+  // started from a picture comes back into the form: the picture was not kept.
   function retry(job) {
     if (busy) return
     const m = models.find((x) => x.id === job.modelId) || models.find((x) => (x.display_name || x.id) === job.model)
-    if (m && job.modelId && !job.withImage) {
+    if (m && job.prompt && !job.withImage && m.capabilities?.video_image_required !== true) {
       submit({ model: m.id, prompt: job.prompt, size: job.size || size }, job.model, job.id)
       return
     }

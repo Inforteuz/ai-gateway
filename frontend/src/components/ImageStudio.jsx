@@ -67,9 +67,12 @@ export default function ImageStudio({ models, userId, onCharged }) {
   }
 
   function retry(item) {
-    if (busy || retryImage(item.id)) return
-    // A card saved before requests were kept: put its prompt (and model) back in the form
+    if (busy) return
+    // A card saved before requests were kept goes again with its model (found by name) and the
+    // format chosen in the form. Only an old edit cannot: its source picture was not kept.
     const m = models.find((x) => (x.display_name || x.id) === item.model)
+    const fallback = m && !item.edited && item.prompt ? { model: m.id, prompt: item.prompt, size } : null
+    if (retryImage(item.id, fallback)) return
     if (m) setModel(m.id)
     setPrompt(item.prompt || '')
     promptRef.current?.focus()
