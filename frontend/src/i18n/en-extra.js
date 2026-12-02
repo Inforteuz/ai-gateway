@@ -2063,6 +2063,8 @@ export default {
   "Bitta model": "One model",
   "{v0} ta brend, {v1} ta model": "Brands: {v0}, models: {v1}",
   "Har soatda yangi rasm": "A new drawing every hour",
+  "Flagman modellar 10 ta vazifaning har birini bir martadan chizadi. Chizilgan rasmlar saqlanadi va har 3 kunda hammasi yangidan chiziladi. Model sifati pasaysa yoki almashtirilsa, rasmlarda ko‘rinadi.": "The flagship models draw each of the 10 tasks once. The drawings are kept, and every 3 days they are all drawn again. If a model gets worse or is swapped, the drawings show it.",
+  "Hammasi {v0} da yangilanadi": "Everything is redrawn on {v0}",
   "Hozircha kuzatiladigan model yo‘q.": "No models are being watched yet.",
   "Holat bo‘limlari": "Status sections",
   "Chizdi": "Drew",

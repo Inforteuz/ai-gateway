@@ -120,7 +120,10 @@ function nextText(group) {
   const next = group.models.map((m) => m.next_at).filter(Boolean)
   if (!next.length) return tr('Chizmaydi')      // only web-chat rows here
   const t = Math.min(...next)
-  return t <= Date.now() / 1000 ? tr('Navbatda') : fmtTime(t).slice(0, 5)
+  const now = Date.now() / 1000
+  if (t <= now) return tr('Navbatda')
+  // Within the cycle the next drawing is hours away; once all are drawn it is the next cycle's
+  return t - now < 20 * 3600 ? fmtTime(t).slice(0, 5) : fmtDateTime(t)
 }
 
 function Group({ group, layout, tasks, onOpen }) {
@@ -225,7 +228,7 @@ export default function PelicanMonitor({ data }) {
       <div className="chan-panel__head">
         <div className="panel-head__t">
           <h2>{tr('Pelican monitor')}</h2>
-          <p>{tr('Har soatda flagman modellar bir xil vazifani chizadi; 10 ta vazifa navbat bilan almashadi. Model sifati pasaysa yoki almashtirilsa, rasmlarda darrov ko‘rinadi.')}</p>
+          <p>{tr('Flagman modellar 10 ta vazifaning har birini bir martadan chizadi. Chizilgan rasmlar saqlanadi va har 3 kunda hammasi yangidan chiziladi. Model sifati pasaysa yoki almashtirilsa, rasmlarda ko‘rinadi.')}</p>
         </div>
         <div className="seg" role="group" aria-label={tr("Ko'rinish")}>
           <button type="button" className={layout === 'single' ? 'is-on' : ''} aria-pressed={layout === 'single'} onClick={() => setLayout('single')}>{tr('Bitta model')}</button>
@@ -243,7 +246,7 @@ export default function PelicanMonitor({ data }) {
       </ul>
       <p className="pel-count">
         {tr('{v0} ta brend, {v1} ta model', { v0: groups.length, v1: count })}
-        <span>{tr('Har soatda yangi rasm')}</span>
+        <span>{data.cycle_ends ? tr('Hammasi {v0} da yangilanadi', { v0: fmtDateTime(data.cycle_ends) }) : tr('Har soatda yangi rasm')}</span>
       </p>
       {count === 0 && <p className="pel-empty">{tr('Hozircha kuzatiladigan model yo‘q.')}</p>}
       {groups.map((g) => <Group key={g.family || 'other'} group={g} layout={layout} tasks={tasks} onOpen={(run, model, task) => setOpen({ run, model, task })} />)}

@@ -2063,6 +2063,8 @@ export default {
   "Bitta model": "Bitta model",
   "{v0} ta brend, {v1} ta model": "{v0} ta brend, {v1} ta model",
   "Har soatda yangi rasm": "Har soatda yangi rasm",
+  "Flagman modellar 10 ta vazifaning har birini bir martadan chizadi. Chizilgan rasmlar saqlanadi va har 3 kunda hammasi yangidan chiziladi. Model sifati pasaysa yoki almashtirilsa, rasmlarda ko‘rinadi.": "Flagman modellar 10 ta vazifaning har birini bir martadan chizadi. Chizilgan rasmlar saqlanadi va har 3 kunda hammasi yangidan chiziladi. Model sifati pasaysa yoki almashtirilsa, rasmlarda ko‘rinadi.",
+  "Hammasi {v0} da yangilanadi": "Hammasi {v0} da yangilanadi",
   "Hozircha kuzatiladigan model yo‘q.": "Hozircha kuzatiladigan model yo‘q.",
   "Holat bo‘limlari": "Holat bo‘limlari",
   "Chizdi": "Chizdi",

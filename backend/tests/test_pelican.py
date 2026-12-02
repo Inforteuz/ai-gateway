@@ -1,4 +1,4 @@
-"""Pelican monitor (app/pelican.py): the flagships draw the same picture every hour."""
+"""Pelican monitor (app/pelican.py): the flagships draw the same tasks, each once per cycle."""
 import asyncio
 import json
 import time
@@ -48,7 +48,8 @@ def _source(env, answers):
 
 
 HOUR = pelican.INTERVAL
-H0 = int(time.time()) // HOUR * HOUR - 50 * HOUR      # the start of an hour, in the past
+# The start of the previous drawing cycle (in the past), so a test never crosses into a new one
+H0 = pelican.cycle_start(int(time.time())) - pelican.CYCLE
 CLOCK = [H0]
 
 
@@ -162,18 +163,54 @@ def test_the_page_shows_drawings_and_failures_without_the_source(env, monkeypatc
     assert env.client.get(f"/portal/status/pelican/{runs[0]['id']}.html").status_code == 404
 
 
-def test_ten_drawings_are_kept_and_a_cut_off_one_is_closed(env, monkeypatch):
+def test_each_task_is_drawn_once_a_cycle_and_kept(env, monkeypatch):
+    # 2026-12-02 (owner's call, to cut the cost): ten drawings per model in three days, not one an hour.
     monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("grok-4.7",))
     add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
-    _source(env, [PAGE] * 12)
-    for i in range(12):
+    seen = _source(env, [PAGE] * 10)
+    for i in range(10):
         assert _draw(env, H0 + i * HOUR + 5) == "grok-4.7"
-    assert env.db.scalar("SELECT count(*) FROM pelican_runs") == pelican.KEEP
+    for i in range(10, 20):                          # every task has its drawing: nothing more this cycle
+        assert _draw(env, H0 + i * HOUR + 5) is None
+    assert len(seen) == 10 and env.db.scalar("SELECT count(*) FROM pelican_runs") == 10
+    pelican._cache["data"] = None
+    (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
+    assert m["done"] == 10 and len(m["runs"]) == 10 and all(r["ok"] for r in m["runs"])
+    assert m["next_at"] == H0 + pelican.CYCLE                 # the next cycle
+    # The next cycle draws everything again; the old drawings give way to the new ones.
+    nxt = H0 + pelican.CYCLE
+    _source(env, [PAGE] * 10)
+    for i in range(10):
+        assert _draw(env, nxt + i * HOUR + 5) == "grok-4.7"
+    pelican._cache["data"] = None
+    (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
+    assert all(r["ts"] >= nxt for r in m["runs"]) and len(m["runs"]) == 10
+
+
+def test_a_failed_task_is_tried_again_when_its_turn_comes(env, monkeypatch):
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("grok-4.7",))
+    add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
+    _source(env, [502] + [PAGE] * 9 + [PAGE])
+    for i in range(10):
+        assert _draw(env, H0 + i * HOUR + 5) == "grok-4.7"
+    pelican._cache["data"] = None
+    (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
+    assert m["done"] == 9 and m["next_at"] == H0 + 10 * HOUR          # the failed task's next turn
+    assert _draw(env, H0 + 10 * HOUR + 5) == "grok-4.7"                # same task as hour 0
+    assert _draw(env, H0 + 11 * HOUR + 5) is None
+    pelican._cache["data"] = None
+    (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
+    assert m["done"] == 10 and all(r["ok"] for r in m["runs"])
+
+
+def test_a_cut_off_drawing_is_closed(env, monkeypatch):
+    monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("grok-4.7",))
+    add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
     # A drawing left running by a restart is closed as interrupted, and the next hour's can start.
     with env.db.tx() as c:
-        c.execute("INSERT INTO pelican_runs(model, ts) VALUES ('grok-4.7', ?)", (H0 + 12 * HOUR + 5,))
+        c.execute("INSERT INTO pelican_runs(model, ts) VALUES ('grok-4.7', ?)", (H0 + 5,))
     _source(env, [PAGE])
-    assert _draw(env, H0 + 13 * HOUR + 5) == "grok-4.7"
+    assert _draw(env, H0 + HOUR + 5) == "grok-4.7"
     assert env.db.scalar("SELECT count(*) FROM pelican_runs WHERE error='interrupted'") == 1
 
 
@@ -216,10 +253,10 @@ def test_a_channel_that_cannot_draw_passes_the_task_to_its_reserve(env, monkeypa
 def test_an_unhealthy_model_skips_its_hour_and_keeps_its_last_drawing(env, monkeypatch):
     monkeypatch.setattr(pelican, "DEFAULT_MODELS", ("deepseek-v4-pro",))
     add_model(env, "deepseek-v4-pro", upstream="deepseek-v4-pro", provider="omni", display="DeepSeek V4 Pro")
-    _source(env, [PAGE] + [502] * 12)
+    _source(env, [PAGE] + [502] * 11)
     assert _draw(env, H0 + 5) == "deepseek-v4-pro"
-    for i in range(1, 13):                      # twelve failed hours: more than KEEP
-        assert _draw(env, H0 + i * HOUR + 5) == "deepseek-v4-pro"
+    for i in range(1, 13):                      # failed hours; hour 10 is the drawn task's turn again
+        assert _draw(env, H0 + i * HOUR + 5) == (None if i == 10 else "deepseek-v4-pro")
     good = env.db.scalar("SELECT id FROM pelican_runs WHERE ok=1")
     assert good and env.db.scalar("SELECT count(*) FROM pelican_runs") == pelican.KEEP + 1
     # The hourly check failed: no request goes out, the hour is marked as skipped.
@@ -232,8 +269,10 @@ def test_an_unhealthy_model_skips_its_hour_and_keeps_its_last_drawing(env, monke
     (m,) = env.client.get("/portal/status/pelican").json()["groups"][0]["models"]
     assert m["state"] == "paused" and m["paused_at"] == H0 + 13 * HOUR + 5
     assert m["last_at"] == H0 + 12 * HOUR + 5 and m["next_at"] == H0 + 14 * HOUR
-    assert m["saved"]["id"] == good and m["saved"]["ts"] == H0 + 5 and m["saved"]["ok"] is True
-    assert len(m["runs"]) == pelican.KEEP and all(r["error"] == "http" for r in m["runs"])
+    # One card per task: the good drawing stays among the failed tries of the other tasks.
+    assert len(m["runs"]) == pelican.KEEP and m["saved"] is None
+    assert [r["id"] for r in m["runs"] if r["ok"]] == [good]
+    assert all(r["error"] == "http" for r in m["runs"] if not r["ok"])
     # Mostly failing over the last day is just as unhealthy, even after one good check.
     for k in range(1, 41):
         _check(env, "deepseek-v4-pro", False, H0 + 14 * HOUR - k * 600)

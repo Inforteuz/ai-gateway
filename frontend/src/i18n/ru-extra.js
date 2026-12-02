@@ -2063,6 +2063,8 @@ export default {
   "Bitta model": "Одна модель",
   "{v0} ta brend, {v1} ta model": "Брендов: {v0}, моделей: {v1}",
   "Har soatda yangi rasm": "Новый рисунок каждый час",
+  "Flagman modellar 10 ta vazifaning har birini bir martadan chizadi. Chizilgan rasmlar saqlanadi va har 3 kunda hammasi yangidan chiziladi. Model sifati pasaysa yoki almashtirilsa, rasmlarda ko‘rinadi.": "Флагманские модели рисуют каждое из 10 заданий по одному разу. Рисунки сохраняются, и раз в 3 дня всё рисуется заново. Если качество модели упадёт или её подменят, это будет видно на рисунках.",
+  "Hammasi {v0} da yangilanadi": "Всё обновится {v0}",
   "Hozircha kuzatiladigan model yo‘q.": "Пока нет моделей для наблюдения.",
   "Holat bo‘limlari": "Разделы статуса",
   "Chizdi": "Нарисовал",

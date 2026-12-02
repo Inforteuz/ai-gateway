@@ -1,4 +1,9 @@
-"""Pelican monitor (owner's call 2026-11-30): the flagship models draw the same task every hour.
+"""Pelican monitor (owner's call 2026-11-30): the flagship models draw the same tasks.
+
+Since 2026-12-02 (owner's call, to cut the cost) each model draws each task once per CYCLE
+(three days): a drawing that came out is kept and not asked again until the next cycle starts,
+and a failed one is tried again when its task comes round (every ten hours). That is ten
+drawings per model in three days instead of one an hour.
 
 Every hour has one task (PROMPTS, ten of them in turn: a pelican on a bicycle, a tree that grows,
 blossoms and bears fruit, and so on), the same for every model: an HTML page with an SVG
@@ -86,6 +91,21 @@ STRICT = ("\n\nReply with the finished page only: one ```html code block holding
           "No plan, no explanation, no tools, no files.")
 
 
+def cycle_start(t: int) -> int:
+    return t // CYCLE * CYCLE
+
+
+def drawn_this_cycle(db_or_cursor, t: int) -> dict[str, set]:
+    """model -> the task keys it has a good drawing of in the cycle that contains `t`."""
+    sql, args = "SELECT DISTINCT model, prompt FROM pelican_runs WHERE ok=1 AND ts >= ?", (cycle_start(t),)
+    rows = (db_or_cursor.all(sql, args) if isinstance(db_or_cursor, Database)
+            else db_or_cursor.execute(sql, args).fetchall())
+    out: dict[str, set] = {}
+    for r in rows:
+        out.setdefault(r["model"], set()).add(r["prompt"])
+    return out
+
+
 def prompt_for(t: int) -> tuple:
     """The task of the hour that contains `t`."""
     return PROMPTS[(t // INTERVAL) % len(PROMPTS)]
@@ -94,7 +114,8 @@ def prompt_for(t: int) -> tuple:
 PROMPT_BY_KEY = {k: (title, prompt_text(subject)) for k, title, subject in PROMPTS}
 DEFAULT_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.2-astra", "gpt-6.2-sol",
                   "gemini-4-hydrogen", "gemini-3.8-flash", "deepseek-v4-pro", "deepseek-v4-flash", "grok-4.7")
-INTERVAL = 3600          # each model draws once an hour, as the owner chose
+INTERVAL = 3600          # the tasks take turns hour by hour
+CYCLE = 3 * 86400        # each task is drawn once per model per cycle, then kept (module note)
 TICK = 60                # how often the loop asks whether a drawing is due
 FIRST_DELAY = 120        # after a restart, let the hourly check go first
 KEEP = 10                # drawings kept per model
@@ -215,11 +236,12 @@ def usable_channels(db: Database, row, providers, t: int) -> list[tuple[int, dic
 
 
 def _prune(c, model_id: str) -> None:
-    """Keep the last KEEP results, the last good drawing whatever its age, and the last skip."""
+    """Keep the last KEEP results, the last good drawing of each task whatever its age (the page
+    shows one card per task), and the last skip."""
     c.execute("""DELETE FROM pelican_runs WHERE model=? AND ok IS NOT NULL
                  AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND COALESCE(error, '') <> 'paused'
                                 ORDER BY ts DESC, id DESC LIMIT ?)
-                 AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND ok=1 ORDER BY ts DESC, id DESC LIMIT 1)
+                 AND id NOT IN (SELECT MAX(id) FROM pelican_runs WHERE model=? AND ok=1 GROUP BY prompt)
                  AND id NOT IN (SELECT id FROM pelican_runs WHERE model=? AND error='paused'
                                 ORDER BY ts DESC, id DESC LIMIT 1)""",
               (model_id, model_id, KEEP, model_id, model_id))
@@ -243,11 +265,14 @@ def claim(db: Database, providers, t: int | None = None):
             return None                       # one drawing at a time
         hour = t // INTERVAL * INTERVAL
         step = INTERVAL // len(rows)
-        # A model is due once its slot in this hour has come and it has not drawn this hour yet.
-        due = [r for i, r in enumerate(rows) if t >= hour + i * step and last.get(r["id"], 0) < hour]
+        key = prompt_for(t)[0]
+        done = drawn_this_cycle(c, t)
+        # A model is due once its slot in this hour has come, it has not drawn this hour yet, and
+        # it has no good drawing of the hour's task in this cycle (module note).
+        due = [r for i, r in enumerate(rows) if t >= hour + i * step and last.get(r["id"], 0) < hour
+               and key not in done.get(r["id"], set())]
         if not due:
             return None
-        key = prompt_for(t)[0]
         chat_ids = web_chat_models(db)
         for row in due:
             if web_chat(row, chat_ids):
@@ -386,28 +411,50 @@ def build(db: Database, t: int | None = None) -> dict:
                         "status": err[5:] if ok is False and err.startswith("http_") else None})
     groups: dict[str, dict] = {}
     hour, step = t // INTERVAL * INTERVAL, INTERVAL // max(1, len(rows))
+    start = cycle_start(t)
+    done = drawn_this_cycle(db, t)
+
+    def next_slot(model_id: str, i: int, last: int | None) -> int:
+        """The next hour whose task this model still lacks in this cycle, else the next cycle."""
+        mine_done = done.get(model_id, set())
+        for k in range(len(PROMPTS) + 1):
+            h = hour + k * INTERVAL
+            if h >= start + CYCLE:
+                break
+            if prompt_for(h)[0] not in mine_done and (k > 0 or (last or 0) < hour):
+                return h + i * step
+        return start + CYCLE + i * step
+
     for i, r in enumerate(rows):
         mine = runs.get(r["id"], [])
-        drawn = [x for x in mine if x["ok"] is not None and x["error"] != "paused"]
+        attempts = [x for x in mine if x["ok"] is not None and x["error"] != "paused"]
+        # One card per task: its latest good drawing, or its latest try when none came out.
+        best: dict[str, dict] = {}
+        for x in attempts:
+            cur = best.get(x["prompt"])
+            if cur is None or (x["ok"] and not cur["ok"]):
+                best[x["prompt"]] = x
+        drawn = sorted(best.values(), key=lambda x: (x["ts"], x["id"]), reverse=True)
         paused = next((x for x in mine if x["error"] == "paused"), None)
         saved = next((x for x in drawn if x["ok"]), None)
         state = ("webchat" if web_chat(r, chat_ids) else
                  "drawing" if mine and mine[0]["ok"] is None else
                  "paused" if mine and mine[0] is paused else
-                 "none" if not drawn else "ok" if drawn[0]["ok"] else "fail")
+                 "none" if not attempts else "ok" if attempts[0]["ok"] else "fail")
         last = mine[0]["ts"] if mine else None          # a skipped hour counts for the next slot
         g = groups.setdefault(r["family"] or "", {"family": r["family"] or "", "models": []})
         g["models"].append({"id": r["id"], "display_name": r["display_name"] or r["id"], "state": state,
                             "last_at": next((x["ts"] for x in mine if x["error"] != "paused"), None),
-                            "next_at": None if state == "webchat" else
-                            hour + i * step if (last or 0) < hour else hour + INTERVAL + i * step,
+                            "next_at": None if state == "webchat" else next_slot(r["id"], i, last),
+                            "done": len(done.get(r["id"], set())),
                             "paused_at": paused["ts"] if state == "paused" else None,
                             # Its own row never draws, so it always shows the saved drawing.
                             "saved": saved if saved and (state == "webchat" or saved not in drawn[:KEEP]) else None,
                             "runs": drawn[:KEEP]})
     return {"prompts": [{"key": k, "title": title, "text": prompt_text(subject)} for k, title, subject in PROMPTS],
             "current": prompt_for(t)[0], "next": prompt_for(hour + INTERVAL)[0], "next_at": hour + INTERVAL,
-            "interval": INTERVAL, "keep": KEEP, "updated_at": t, "groups": list(groups.values())}
+            "interval": INTERVAL, "keep": KEEP, "cycle": CYCLE, "cycle_ends": start + CYCLE,
+            "updated_at": t, "groups": list(groups.values())}
 
 
 def cached(db: Database) -> dict:
