@@ -168,6 +168,12 @@ def detect_model_from_url(url: str) -> Optional[str]:
     return None
 
 
+def effective_effort(adapter, confirmed: Optional[str], wanted: Optional[str]) -> Optional[str]:
+    """Effort the page answers at: the confirmed setting, else the requested one, else the
+    adapter's default (the page keeps its own default when its menu cannot be found)."""
+    return confirmed or wanted or getattr(adapter, "DEFAULT_EFFORT", None) or None
+
+
 class WorkerTab:
     """Controller for a single Chromium tab. Lock + cooldown + statistics."""
 
@@ -729,7 +735,11 @@ class WorkerTab:
             # A client that omits effort still gets the adapter's default.
             # Poll deadlines must use that effective effort, not mistake it
             # for an unspecified/high request and wait the full minute.
-            meta["effective_effort"] = effort or want_effort
+            # MEASURED 2026-12-03: the new Gemini page ("Авто" mode picker) has no effort
+            # menu, so set_effort returns None. The page still answers at its default, but
+            # the poll then skipped the first-text limit and a tab that showed only the stop
+            # button kept a request for the full 60 s before the next tab answered in 5 s.
+            meta["effective_effort"] = effective_effort(self.adapter, effort, want_effort)
             meta["fallback"] = variant == "fallback"
 
             # Clear the composer before EVERY request. If a previous request was

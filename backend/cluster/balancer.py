@@ -473,6 +473,7 @@ class ClusterBalancer:
                         return (worker.adapter.clean_text(ans or ""), resp_model,
                                 worker, images)
                     last_error = f"{worker.model_name}: empty answer"
+                    log.warning("worker_failed %s (port %d)", last_error, worker.browser_port)
                     self.circuits.record_failure(_circuit_key(worker))
                     self.metrics.record_failure(worker.model_name)
                 except asyncio.CancelledError:

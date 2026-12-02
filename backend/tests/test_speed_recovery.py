@@ -374,3 +374,13 @@ def test_qwen_brings_its_tab_forward_before_switching_model(monkeypatch):
     events.clear()
     assert asyncio.run(adapter.select_variant(object(), "Qwen4-Max")) == "Qwen4-Max"
     assert events == []                      # already selected: no focus change, no menu
+
+
+def test_a_page_without_an_effort_menu_still_gets_the_first_text_limit():
+    # 2026-12-03: the new Gemini page has no effort menu; set_effort returned None and the
+    # poll waited 60 s on a tab that showed only the stop button.
+    from cluster.pool import effective_effort
+    assert effective_effort(ga.GeminiAdapter(), None, None) == "low"
+    assert effective_effort(ga.GeminiAdapter(), None, "high") == "high"
+    assert effective_effort(ga.GeminiAdapter(), "medium", None) == "medium"
+    assert effective_effort(object(), None, None) is None       # no default: unchanged
