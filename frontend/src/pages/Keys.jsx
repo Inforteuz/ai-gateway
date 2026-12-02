@@ -1,27 +1,58 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
-import { useState } from 'react'
+import { translateText as tr, useLang as useLocaleRefresh, getCurrency, getUsdRate } from '../i18n/index.jsx'
+import { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
 import { apiOrigin } from '../site.js'
 import { CodeBlock, CopyButton, CopyIcon, Empty, ErrorNote, Loading, Modal, PageHead, useLoad, useToast } from '../components/ui.jsx'
 import { IconCheck, IconClock, IconLayers, IconLink, IconPlus, IconShield, IconZap } from '../components/icons.jsx'
-import { fmtAgo, fmtDateTime, fmtSom, microToSom, somToMicro } from '../format.js'
+import { fmtAgo, fmtDateTime, fmtSom, inputToMicro, microToInput, MICRO } from '../format.js'
 import { LevelSelect, levelShort } from '../reasoning.jsx'
 import { useT } from '../i18n/index.jsx'
 
-// Ready-made monthly limits in so'm (the field's own unit): one tap fills the field.
-const LIMIT_PRESETS = [50_000, 100_000, 250_000, 500_000, 1_000_000]
+// Ready-made monthly limits in the currency the user views: one tap fills the field.
+// The server keeps so'm; dollars are converted at the day's rate (format.js inputToMicro).
+const LIMIT_PRESETS = { uzs: [50_000, 100_000, 250_000, 500_000, 1_000_000], usd: [5, 10, 25, 50, 100] }
+const limitUnit = (t) => (getCurrency() === 'usd' ? '$' : t('common.som'))
+
 function LimitPresets({ value, onPick }) {
   const t = useT()
-  const fmt = (n) => n.toLocaleString('ru-RU').replace(/\u00a0/g, ' ')
+  const usd = getCurrency() === 'usd'
+  const fmt = (n) => (usd ? `$${n}` : n.toLocaleString('ru-RU').replace(/ /g, ' '))
   return (
-    <div className="chips limit-presets" role="group" aria-label={t('keys.limit')}>
-      {LIMIT_PRESETS.map((n) => (
+    <div className="chips limit-presets" role="group" aria-label={t('keys.limit', { unit: limitUnit(t) })}>
+      {LIMIT_PRESETS[usd ? 'usd' : 'uzs'].map((n) => (
         <button key={n} type="button" className={`chip ${String(value) === String(n) ? 'is-on' : ''}`} onClick={() => onPick(String(n))}>{fmt(n)}</button>
       ))}
       <button type="button" className={`chip ${value === '' ? 'is-on' : ''}`} onClick={() => onPick('')}>{t('keys.unlimited')}</button>
     </div>
   )
+}
+
+/** The monthly-limit field, typed in the viewed currency. Switching the currency while the
+ * form is open converts what was typed, so the amount stays the same. */
+function useLimitField(initialMicro) {
+  useLocaleRefresh()
+  const unit = getCurrency()
+  const [field, setField] = useState(() => ({ text: microToInput(initialMicro), unit }))
+  useEffect(() => {
+    setField((f) => {
+      if (f.unit === unit) return f
+      if (f.text === '') return { ...f, unit }
+      const n = Number(String(f.text).replace(',', '.')) || 0
+      const micro = f.unit === 'usd' ? n * getUsdRate() * MICRO : n * MICRO
+      return { text: microToInput(micro), unit }
+    })
+  }, [unit])
+  const set = (text) => setField({ text, unit })
+  return [field.text, set, () => (field.text === '' ? null : inputToMicro(field.text))]
+}
+
+/** In dollars, what the limit is in so'm (the server keeps so'm). */
+function LimitInSom({ micro }) {
+  useLocaleRefresh()
+  if (getCurrency() !== 'usd' || !micro) return null
+  const som = fmtSom(micro, { currency: 'uzs' })
+  return <span className="hint">{tr("Hisob so'mda: {v0}", { v0: som })}</span>
 }
 
 function KeyReveal({ item }) {
@@ -71,7 +102,7 @@ function CreateKey({ onClose, onDone }) {
   const { freeMode } = useAuth()
   const t = useT()
   const [name, setName] = useState('')
-  const [limit, setLimit] = useState('')
+  const [limit, setLimit, limitMicro] = useLimitField(null)
   const [effort, setEffort] = useState('inherit')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -82,7 +113,7 @@ function CreateKey({ onClose, onDone }) {
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setError('')
     try {
-      const r = await api.post('/portal/keys', { name, monthly_limit: limit ? somToMicro(limit) : null, reasoning_effort: effort })
+      const r = await api.post('/portal/keys', { name, monthly_limit: limit ? limitMicro() : null, reasoning_effort: effort })
       setCreated(r.key); onDone()
       // Copy it right away, so the key is not lost if the window is closed by mistake.
       // A browser may refuse without a fresh click; the copy button below still works then.
@@ -112,9 +143,10 @@ function CreateKey({ onClose, onDone }) {
           <span className="hint">{t('keys.nameHint')}</span>
         </label>
         {!freeMode && (
-          <label className="field">{t('keys.limitOptional')}
-            <input className="input" type="number" min="0" step="1" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
+          <label className="field">{t('keys.limitOptional', { unit: limitUnit(t) })}
+            <input className="input" type="number" min="0" step={getCurrency() === 'usd' ? '0.01' : '1'} inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
             <LimitPresets value={limit} onPick={setLimit} />
+            <LimitInSom micro={limit ? limitMicro() : 0} />
             <span className="hint">{t('keys.limitHint')}</span>
           </label>
         )}
@@ -133,13 +165,13 @@ function EditKey({ item, onClose, onDone }) {
   const toast = useToast()
   const t = useT()
   const [name, setName] = useState(item.name)
-  const [limit, setLimit] = useState(item.monthly_limit != null ? String(microToSom(item.monthly_limit)) : '')
+  const [limit, setLimit, limitMicro] = useLimitField(item.monthly_limit)
   const [effort, setEffort] = useState(item.reasoning_effort || 'inherit')
   const [busy, setBusy] = useState(false)
   const save = async (e) => {
     e.preventDefault(); setBusy(true)
     try {
-      await api.patch(`/portal/keys/${item.id}`, { name, monthly_limit: limit === '' ? null : somToMicro(limit), clear_monthly_limit: limit === '', reasoning_effort: effort })
+      await api.patch(`/portal/keys/${item.id}`, { name, monthly_limit: limit === '' ? null : limitMicro(), clear_monthly_limit: limit === '', reasoning_effort: effort })
       toast(t('common.saved')); onDone(); onClose()
     } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
   }
@@ -151,9 +183,10 @@ function EditKey({ item, onClose, onDone }) {
       <form id="edit-key" className="form" onSubmit={save}>
         <label className="field">{t('keys.name')}<input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} required /></label>
         {!freeMode && (
-          <label className="field">{t('keys.limit')}
-            <input className="input" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
+          <label className="field">{t('keys.limit', { unit: limitUnit(t) })}
+            <input className="input" type="number" min="0" step={getCurrency() === 'usd' ? '0.01' : '1'} inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder={t('keys.unlimited')} />
             <LimitPresets value={limit} onPick={setLimit} />
+            <LimitInSom micro={limit ? limitMicro() : 0} />
           </label>
         )}
         <label className="field">{t('keys.reasoning')}

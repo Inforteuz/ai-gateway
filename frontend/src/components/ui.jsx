@@ -1,6 +1,8 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useTheme } from '../theme.js'
+import { api } from '../api.js'
+import { useAuth } from '../auth.js'
 import { LANGS, getUsdRate, useLang, useT } from '../i18n/index.jsx'
 import { IconCheck, IconCopy, IconEye, IconEyeOff, IconMoon, IconSun, IconSunMoon } from './icons.jsx'
 
@@ -38,15 +40,26 @@ export function LangSwitch() {
 
 // ---------- display currency (so'm / $) ----------
 // Only a view: balances and payments stay in so'm. Hidden until the server has a rate.
+// Signed in, the choice is the account's (users.currency): it follows the user to every device.
+export function useChooseCurrency() {
+  const { setCurrency } = useLang()
+  const auth = useAuth()
+  return useCallback((c) => {
+    setCurrency(c)
+    if (auth?.user) api.put('/portal/account/currency', { currency: c }).catch(() => { /* kept locally */ })
+  }, [setCurrency, auth?.user])  // always sent: auth.user may still hold the previous choice
+}
+
 export function CurrencySwitch({ className = '' }) {
-  const { currency, setCurrency } = useLang()
+  const { currency } = useLang()
+  const choose = useChooseCurrency()
   if (!(getUsdRate() > 0)) return null
   const label = tr('Valyuta')
   return (
     <div className={`lang-switch cur-switch ${className}`} role="group" aria-label={label} title={label}>
       {[['uzs', tr("so'm")], ['usd', '$']].map(([c, text]) => (
         <button key={c} type="button" className={currency === c ? 'is-on' : ''} aria-pressed={currency === c}
-                onClick={() => setCurrency(c)}>{text}</button>
+                onClick={() => choose(c)}>{text}</button>
       ))}
     </div>
   )

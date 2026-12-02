@@ -2874,6 +2874,19 @@ button.pel-card:focus-visible { outline: 2px solid var(--primary); outline-offse
 
 .auth-field { display: grid; gap: 7px; }
 .auth-field .lbl { font-size: 0.88rem; font-weight: 600; }
+/* Sign-up: the currency amounts are shown in (stored on the account) */
+.auth-cur { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.auth-cur button {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 10px 14px; border: 1px solid var(--border-strong); border-radius: var(--radius);
+  background: var(--bg-elev); color: var(--fg); font: 600 0.92rem var(--font-sans); cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.auth-cur button small { font: 600 0.74rem var(--font-mono); color: var(--fg-subtle); letter-spacing: 0.04em; }
+.auth-cur button:hover { border-color: var(--primary); }
+.auth-cur button.is-on { border-color: var(--primary); background: var(--primary-wash); color: var(--primary); }
+.auth-cur button.is-on small { color: var(--primary); }
+.auth-cur button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .in-wrap { position: relative; display: block; }
 .in-wrap > svg.lead {
   position: absolute; left: 15px; top: 50%; transform: translateY(-50%);
@@ -3776,6 +3789,7 @@ button.key-analytics-row:hover { background: var(--bg-sunken); }
 .account-card .kv { row-gap: 0; }
 .account-card .kv dt, .account-card .kv dd { padding: 11px 0; border-top: 1px solid var(--border); margin: 0; }
 .account-card .kv dd { overflow-wrap: anywhere; }
+.account-card .kv dd.account-cur { display: grid; gap: 6px; justify-items: start; }
 @media (max-width: 900px) { .account-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- Playground: settings breathe (grid gap does not reach into <details>) ---------- */
@@ -3903,6 +3917,50 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 .vs-card img.is-image { display: block; width: 100%; height: auto; background: var(--bg-sunken); }
 .vs-stage.is-square { aspect-ratio: 1 / 1; }
 .vs-list > .vs-empty { grid-column: 1 / -1; }
+
+/* How a Playground result arrives (components/MediaReveal.jsx, 2026-12-03).
+   Rendering: a soft colour field "develops" as the usual render time runs out (--p, 0..0.95).
+   Done: a fresh picture or clip shows blurred and dim, then sharpens into place. */
+.vs-develop {
+  --p: 0;
+  position: relative; overflow: hidden; isolation: isolate;
+}
+.vs-develop__field {
+  position: absolute; inset: -25%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(38% 46% at 30% 34%, var(--primary), transparent 70%),
+    radial-gradient(42% 38% at 72% 62%, var(--violet), transparent 70%),
+    radial-gradient(34% 40% at 46% 88%, var(--amber), transparent 72%);
+  opacity: calc(0.1 + 0.5 * var(--p));
+  filter: blur(calc(56px - 34px * var(--p))) saturate(1.2);
+  transition: opacity 0.6s linear, filter 0.6s linear;
+  animation: vs-drift 9s ease-in-out infinite alternate;
+}
+@keyframes vs-drift {
+  from { transform: translate3d(-5%, -3%, 0) rotate(0deg) scale(1); }
+  to { transform: translate3d(5%, 4%, 0) rotate(10deg) scale(1.1); }
+}
+.vs-develop .vs-rendering {
+  width: auto; min-width: min(78%, 260px); padding: 12px 16px; border-radius: var(--radius);
+  background: color-mix(in srgb, var(--bg-elev) 78%, transparent);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.vs-develop .vs-bar { width: 100%; }
+.vs-develop.is-near .vs-bar::after { animation-duration: 0.9s; }
+.vs-rendering .vs-near { color: var(--primary); font-weight: 600; animation: pg-pulse 1.6s ease-in-out infinite; }
+
+.vs-media { overflow: hidden; background: var(--bg-sunken); }
+.vs-reveal { opacity: 0; transition: opacity 0.35s ease-out; }
+.vs-reveal.is-on { opacity: 1; }
+.vs-reveal.is-fresh {
+  opacity: 0.4; filter: blur(28px) saturate(1.4); transform: scale(1.08);
+  transition: filter 1.5s cubic-bezier(0.2, 0.7, 0.2, 1), transform 1.5s cubic-bezier(0.2, 0.7, 0.2, 1), opacity 0.9s ease-out;
+}
+.vs-reveal.is-fresh.is-on { opacity: 1; filter: blur(0) saturate(1); transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .vs-develop__field, .vs-rendering .vs-near { animation: none; }
+  .vs-reveal.is-fresh { filter: none; transform: none; transition: opacity 0.3s ease-out; }
+}
 
 /* Image formats: seven ratios wrap into a grid instead of overflowing the form column */
 .vs-seg--grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }

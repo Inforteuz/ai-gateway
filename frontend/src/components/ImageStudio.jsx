@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { removeImage, retryImage, startImage, useImageItems } from '../imageStore.js'
 import { fmtSom } from '../format.js'
 import { IconImage, IconRefresh, IconSliders } from './icons.jsx'
+import { Developing, RevealImage } from './MediaReveal.jsx'
 
 /**
  * Playground image tab: POST /portal/playground/images (the same pipeline and billing as
@@ -16,6 +17,9 @@ const MAX_IMAGE = 10 * 1024 * 1024
 const IMAGE_TOKENS = 1000
 // Pictures drawn at once from this page (owner's call 2026-12-02): the server allows more per key
 const MAX_PARALLEL = 2
+// A picture usually takes 15–30 s: the developing stage is paced on this
+const EXPECTED_MS = 25_000
+const EXT = { 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 const FORMATS = [
   ['1024x1024', '1:1'], ['1536x1024', '3:2'], ['1024x1536', '2:3'], ['1792x1024', '16:9'],
   ['1024x1792', '9:16'], ['1536x1152', '4:3'], ['1152x1536', '3:4'],
@@ -69,11 +73,15 @@ export default function ImageStudio({ models, userId, onCharged }) {
     startImage({ userId, body, modelName: current.display_name || current.id, edited: editing })
   }
 
+  // History from the server names the model by id; cards made here, by its display name
+  const modelOf = (item) => models.find((x) => x.id === item.model) || models.find((x) => (x.display_name || x.id) === item.model)
+  const modelName = (item) => { const m = modelOf(item); return m ? m.display_name || m.id : item.model }
+
   function retry(item) {
     if (busy) return
-    // A card saved before requests were kept goes again with its model (found by name) and the
-    // format chosen in the form. Only an old edit cannot: its source picture was not kept.
-    const m = models.find((x) => (x.display_name || x.id) === item.model)
+    // A card saved before requests were kept goes again with its model and the format chosen in
+    // the form. Only an old edit cannot: its source picture was not kept.
+    const m = modelOf(item)
     const fallback = m && !item.edited && item.prompt ? { model: m.id, prompt: item.prompt, size } : null
     if (retryImage(item.id, fallback)) return
     if (m) setModel(m.id)
@@ -134,22 +142,24 @@ export default function ImageStudio({ models, userId, onCharged }) {
           : items.map((i) => (
             <article key={i.id} className={`vs-card vs-card--${i.status}`}>
               {i.status === 'done' && i.src
-                ? <img className="is-image" src={i.src} alt={i.prompt} />
-                : <div className="vs-stage is-square">
-                    {i.status === 'failed'
-                      ? (i.interrupted
-                          ? <p className="vs-error" role="alert">{tr('Sahifa yangilangani uchun natija olinmadi. Pul yechilgan bo‘lsa, rasm Sarf sahifasida ko‘rinadi.')}</p>
-                          : <p className="vs-error" role="alert">{i.network ? tr('Tarmoq xatosi. Qayta urinib ko‘ring.') : i.error} {tr('Pul yechilmadi.')}
-                              {i.code === 402 && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</p>)
-                      : <div className="vs-rendering" role="status"><span className="vs-bar" aria-hidden="true" />
-                          <span>{tr('Chizilmoqda')} <Elapsed since={i.started} /></span></div>}
-                  </div>}
+                ? <div className="vs-media"><RevealImage src={i.src} alt={i.prompt} fresh={i.fresh} /></div>
+                : i.status === 'running'
+                  ? <Developing sinceMs={i.started} expectedMs={EXPECTED_MS} shape="is-square">
+                      <span className="vs-bar" aria-hidden="true" />
+                      <span>{tr('Chizilmoqda')} <Elapsed since={i.started} /></span>
+                    </Developing>
+                  : <div className="vs-stage is-square">
+                      {i.interrupted
+                        ? <p className="vs-error" role="alert">{tr('Sahifa yangilangani uchun natija olinmadi. Pul yechilgan bo‘lsa, rasm Sarf sahifasida ko‘rinadi.')}</p>
+                        : <p className="vs-error" role="alert">{i.network ? tr('Tarmoq xatosi. Qayta urinib ko‘ring.') : i.error} {tr('Pul yechilmadi.')}
+                            {i.code === 402 && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</p>}
+                    </div>}
               <div className="vs-meta">
                 <p className="vs-prompt">{i.prompt}</p>
                 <div className="vs-row">
-                  <span>{i.model}{i.cost != null && <> · {fmtSom(i.cost)}</>}</span>
+                  <span>{modelName(i)}{i.cost != null && <> · {fmtSom(i.cost)}</>}</span>
                   <span className="vs-actions">
-                    {i.src && <a href={i.src} download={`image-${i.id.slice(0, 8)}.${i.src.startsWith('data:image/jpeg') ? 'jpg' : 'png'}`}>{tr('Yuklab olish')}</a>}
+                    {i.src && <a href={i.src} download={`image-${i.id.replace(/^img_/, '').slice(0, 8)}.${EXT[i.mime] || (i.src.startsWith('data:image/jpeg') ? 'jpg' : 'png')}`}>{tr('Yuklab olish')}</a>}
                     {i.status === 'failed' && (
                       <button type="button" className="retry-btn" onClick={() => retry(i)} disabled={busy}>
                         <IconRefresh aria-hidden="true" /><span>{tr('Qayta urinish')}</span>

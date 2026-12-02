@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, catalog, directions, ext_media, gateway, model_gate, prompt_boost
+from . import billing, catalog, directions, ext_media, gateway, model_gate, playground_media, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -226,6 +226,7 @@ def finish_job(db: Database, job_id: str, *, status_code: int, clip: bytes = b""
             latency_ms=latency_ms, error=None if ok else (label or (error or {}).get("code")), ip=job["ip"])
         if ok:
             c.execute("INSERT INTO video_files(job_id, mime, data, created_at) VALUES (?,?,?,?)", (job_id, mime, clip, ts))
+            playground_media.attach_clip(c, job_id, mime, clip)  # Playground clips outlive the one-day file
         done = c.execute(
             """UPDATE video_jobs SET status=?, progress=?, hold=0, cost=?, error=?, seconds=?, size=?, completed_at=?,
                    prompt=NULL, input_image=NULL, owner=NULL WHERE id=? RETURNING *""",

@@ -1,9 +1,9 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, getUsdRate } from '../i18n/index.jsx'
 import { useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
-import { LangSwitch, Logo, PasswordInput } from '../components/ui.jsx'
+import { LangSwitch, Logo, PasswordInput, useChooseCurrency } from '../components/ui.jsx'
 import { useT } from '../i18n/index.jsx'
 import AuthArt from '../components/AuthArt.jsx'
 import SocialLogin, { oauthErrorText } from '../components/SocialLogin.jsx'
@@ -13,8 +13,28 @@ import { IconArrowRight, IconCheck, IconLock, IconMail, IconUser } from '../comp
 
 const POINTS = ['login.point1', 'login.point2', 'login.point3']
 
+/** Sign-up: the currency the console shows amounts in. Stored on the account; changeable in
+ * Profile and with the switch in the bar. Money itself is always kept in so'm. */
+function CurrencyPick() {
+  const { currency } = useLocaleRefresh()
+  const choose = useChooseCurrency()
+  if (!(getUsdRate() > 0)) return null
+  return (
+    <div className="auth-field">
+      <span className="lbl" id="cur-lbl">{tr('Narxlarni qaysi valyutada ko‘rsatamiz?')}</span>
+      <div className="auth-cur" role="radiogroup" aria-labelledby="cur-lbl">
+        {[['uzs', tr("So'm"), 'UZS'], ['usd', tr('Dollar'), 'USD']].map(([c, name, code]) => (
+          <button key={c} type="button" role="radio" aria-checked={currency === c} className={currency === c ? 'is-on' : ''}
+                  onClick={() => choose(c)}><b>{name}</b><small>{code}</small></button>
+        ))}
+      </div>
+      <span className="hint">{tr('Keyin Profil sahifasida yoki yuqoridagi tugma bilan o‘zgartirasiz.')}</span>
+    </div>
+  )
+}
+
 export default function Login() {
-  useLocaleRefresh()
+  const { currency } = useLocaleRefresh()
   const { user, loading, registrationOpen, refresh } = useAuth()
   const site = useSite()
   const t = useT()
@@ -52,7 +72,7 @@ export default function Login() {
       const token = await captcha.getToken(register ? 'register' : 'login')
       const extra = token ? { captcha_token: token } : {}
       const body = register
-        ? { email: form.email, name: form.name, password: form.password, ...extra }
+        ? { email: form.email, name: form.name, password: form.password, currency, ...extra }
         // `remember` is not read by the server yet: session lifetime comes from
         // settings. It is sent ahead of time so the frontend needs no change
         // once the backend supports it.
@@ -146,6 +166,8 @@ export default function Login() {
               </span>
             </label>
           )}
+
+          {register && <CurrencyPick />}
 
           {register ? (
             <label className="check auth-check">

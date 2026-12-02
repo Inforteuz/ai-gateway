@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import time
+from typing import Literal
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Request
@@ -258,6 +259,19 @@ def samples(db: Database = Depends(get_db)):
 
 
 # --- account ---------------------------------------------------------------------------------------------------
+class CurrencyIn(BaseModel):
+    currency: Literal["uzs", "usd"]
+
+
+@router.put("/account/currency")
+def set_currency(body: CurrencyIn, user=Depends(require_user), db: Database = Depends(get_db)):
+    """The display currency the console opens in, on every device. A view only: balances,
+    the ledger and payments stay in so'm."""
+    with db.tx() as c:
+        c.execute("UPDATE users SET currency=? WHERE id=?", (body.currency, user["id"]))
+    return {"currency": body.currency}
+
+
 @router.get("/account/summary")
 def summary(user=Depends(require_user), db: Database = Depends(get_db)):
     w = db.one("SELECT balance, held FROM wallets WHERE user_id=?", (user["id"],))

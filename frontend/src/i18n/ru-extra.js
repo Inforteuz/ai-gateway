@@ -2104,5 +2104,11 @@ export default {
   "Video yaratadi": "Создаёт видео",
   "Tavsif bo'yicha qisqa video klip yaratadi.": "Создаёт короткий видеоклип по описанию.",
   "Rasmdan video": "Видео из изображения",
-  "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.": "Начинает клип с загруженного изображения или берёт его за образец."
+  "Yuborilgan rasmdan klipni boshlaydi yoki uni namuna sifatida oladi.": "Начинает клип с загруженного изображения или берёт его за образец.",
+  "Hisob so'mda: {v0}": "В сумах: {v0}",
+  "Narxlarni qaysi valyutada ko‘rsatamiz?": "В какой валюте показывать цены?",
+  "So'm": "Сум",
+  "Dollar": "Доллар",
+  "Keyin Profil sahifasida yoki yuqoridagi tugma bilan o‘zgartirasiz.": "Потом можно поменять в профиле или переключателем вверху.",
+  "Deyarli tayyor…": "Почти готово…"
 }

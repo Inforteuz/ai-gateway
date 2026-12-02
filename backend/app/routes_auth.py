@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -44,6 +45,8 @@ class RegisterIn(BaseModel):
     captcha_token: str = CaptchaField
     # Code from the referral link. If empty the `sf_ref` cookie is used (the frontend stores both).
     ref: str = Field(default="", max_length=32)
+    # Display currency picked on the sign-up form; changeable later in the profile
+    currency: Literal["uzs", "usd"] = "uzs"
 
 
 def _ref_code(request: Request, explicit: str = "") -> str | None:
@@ -187,7 +190,7 @@ def register(body: RegisterIn, request: Request, response: Response, db: Databas
         bonus, bonus_limited = abuse.signup_bonus(db, ip, int(settings.get("signup_bonus_micro", "0")))
         uid = create_user(db, email=body.email, name=body.name, password=None, password_hash=password_hash,
                           bonus_micro=bonus, signup_ip=ip, referral_code=_ref_code(request, body.ref),
-                          signup_method="password", device=_device(request))
+                          signup_method="password", device=_device(request), currency=body.currency)
         _start_session(request, response, db, uid)
     response.delete_cookie(referral.REF_COOKIE, path="/")  # the code has been used
     row = db.one("SELECT * FROM users WHERE id=?", (uid,))

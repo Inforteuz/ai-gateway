@@ -96,7 +96,7 @@ export const getCurrency = () => (currentCurrency === 'usd' && usdRate > 0 ? 'us
 
 const LangCtx = createContext({ lang: FALLBACK_LANG, setLang: () => {}, currency: 'uzs', setCurrency: () => {} })
 
-export function LangProvider({ defaultLang, children }) {
+export function LangProvider({ defaultLang, accountCurrency, children }) {
   const [chosen, setChosen] = useState(readStored)
   const [, setRevision] = useState(0)
   const [loadError, setLoadError] = useState(false)
@@ -127,6 +127,10 @@ export function LangProvider({ defaultLang, children }) {
     try { window.localStorage.setItem(CURRENCY_KEY, c) } catch { /* private mode */ }
     setCurrencyState(c)
   }, [])
+
+  // The account's currency (picked at sign-up, changed in Profile) wins when the user signs in
+  // or it changes on the server; the switch in the bar still changes it at any time.
+  useEffect(() => { if (accountCurrency) setCurrency(accountCurrency) }, [accountCurrency, setCurrency])
 
   const value = useMemo(() => ({ lang, setLang, currency, setCurrency }), [lang, setLang, currency, setCurrency])
   if (!DICTS[lang]) return <div role="status" className="loading">{loadError

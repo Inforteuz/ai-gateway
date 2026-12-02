@@ -84,7 +84,7 @@ export default function App() {
 
   return (
     <AuthCtx.Provider value={{ ...auth, refresh, logout }}>
-      <LangProvider defaultLang={auth.site.default_lang}>
+      <LangProvider defaultLang={auth.site.default_lang} accountCurrency={auth.user?.currency}>
       <ToastProvider>
         <UpdateBanner />
         <Suspense fallback={<RouteLoading />}>

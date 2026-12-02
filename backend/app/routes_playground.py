@@ -15,16 +15,20 @@ billing, rate limits, routing, fallbacks), authenticated by the portal session:
 from __future__ import annotations
 
 import json
+import logging
 import re
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import catalog, directions, gateway, security, videos
+from . import catalog, directions, gateway, playground_media, security, videos
 from .common import FALLBACK_SUFFIX, ApiError, csrf_guard, require_user
 from .db import Database, now
+
+log = logging.getLogger("gateway.playground")
 
 router = APIRouter(prefix="/portal/playground", dependencies=[Depends(csrf_guard)], tags=["playground"])
 
@@ -161,7 +165,18 @@ async def create_video(request: Request, user=Depends(require_user)):
     """Queues a clip paid from the user's balance (body as for POST /v1/videos: model, prompt, size,
     optional input_reference data URI). The job is the same row the public API uses."""
     await _as_playground(request, user)
-    return await videos.create_video(request)
+    resp = await videos.create_video(request)
+    job_id = resp.headers.get("X-Request-Id")
+    if resp.status_code == 200 and job_id:
+        try:
+            body = await request.json()
+            await run_in_threadpool(
+                playground_media.record_video, request.app.state.db, user["id"], job_id=job_id,
+                model=str(body.get("model") or "")[:80], prompt=str(body.get("prompt") or "")[:4000],
+                size=str(body.get("size") or "")[:20] or None, edited=bool(body.get("input_reference")))
+        except Exception:  # the clip is queued and paid for; a missing history row must not fail it
+            log.exception("playground history: video %s not recorded", job_id)
+    return resp
 
 
 @router.get("/videos/{video_id}")
@@ -203,4 +218,47 @@ async def create_image(body: ImageIn, request: Request, user=Depends(require_use
     if body.image:
         payload["image"] = [body.image]
     request.state.translated_body = json.dumps(payload, ensure_ascii=False).encode()
-    return await gateway.proxy(request, "images/edits" if body.image else "images/generations")
+    resp = await gateway.proxy(request, "images/edits" if body.image else "images/generations")
+    if resp.status_code == 200 and getattr(resp, "body", None):
+        try:
+            cost = int(Decimal(resp.headers.get("X-SF-Cost") or "0") * 1_000_000)
+        except InvalidOperation:
+            cost = 0
+        try:
+            media_id = await run_in_threadpool(
+                playground_media.record_image, db, user["id"], model=body.model, prompt=payload["prompt"],
+                size=body.size, edited=bool(body.image), response_body=resp.body, cost=cost)
+        except Exception:  # the picture is drawn and paid for; the history row is a convenience
+            log.exception("playground history: picture not recorded")
+            media_id = None
+        if media_id:
+            resp.headers["X-SF-Media-Id"] = media_id
+    return resp
+
+
+# --- history (2026-12-03): the account's Playground pictures and clips, on every device ----------------------
+@router.get("/media")
+async def media_list(request: Request, user=Depends(require_user)):
+    items = await run_in_threadpool(playground_media.list_items, request.app.state.db, user["id"])
+    return {"items": items, "keep": playground_media.KEEP}
+
+
+@router.get("/media/{media_id}/content")
+async def media_content(media_id: str, request: Request, user=Depends(require_user)):
+    row = None
+    if playground_media.valid_id(media_id):
+        row = await run_in_threadpool(playground_media.content, request.app.state.db, user["id"], media_id)
+    if row is None:
+        raise ApiError(404, "media_not_found", "Fayl topilmadi.", en="No such file.")
+    # Private to the account; the bytes never change, so the browser may keep them
+    return Response(bytes(row["data"]), media_type=row["mime"],
+                    headers={"Cache-Control": "private, max-age=86400, immutable", "X-Content-Type-Options": "nosniff"})
+
+
+@router.delete("/media/{media_id}")
+async def media_delete(media_id: str, request: Request, user=Depends(require_user)):
+    ok = playground_media.valid_id(media_id) and await run_in_threadpool(
+        playground_media.delete, request.app.state.db, user["id"], media_id)
+    if not ok:
+        raise ApiError(404, "media_not_found", "Fayl topilmadi.", en="No such file.")
+    return {"ok": True}

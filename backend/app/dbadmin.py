@@ -52,14 +52,17 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
                        ("api_keys", "kind"),
                        # v14: `family` only groups the catalog list, and the reference prices
                        # are re-seeded. The UZS columns billing charges from are exported.
-                       ("models", "family"), ("models", "ref_price_in_usd"), ("models", "ref_price_out_usd")}
+                       ("models", "family"), ("models", "ref_price_in_usd"), ("models", "ref_price_out_usd"),
+                       # v20: only the display currency the console opens in (money stays in so'm)
+                       ("users", "currency")}
 # Whole tables dropped in an export when the old schema lacks them.
 # Video jobs and clips (v12): what a finished clip cost is already in usage_logs and the
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:
 # the old code recomputes `held` from reservations only, so the client is not charged.
 # Speed checks (v15): only a catalog fallback, refilled within an hour.
 # Pelican drawings (v17): redrawn within an hour.
-DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs"}
+# Playground history (v20): a convenience copy; what each picture or clip cost stays in usage_logs.
+DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs", "playground_media"}
 
 
 class Abort(Exception):

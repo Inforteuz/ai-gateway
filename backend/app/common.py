@@ -109,7 +109,7 @@ def optional_user(request: Request, db: Database = Depends(get_db)):
     if not token:
         return None
     row = db.one(
-        """SELECT u.id, u.email, u.name, u.role, u.status, s.expires_at
+        """SELECT u.id, u.email, u.name, u.role, u.status, u.currency, s.expires_at
            FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?""",
         (security.sha256_hex(token),),
     )
@@ -134,7 +134,8 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
                 bonus_micro: int = 0, admin_id: int | None = None,
                 signup_ip: str | None = None, google_sub: str | None = None,
                 telegram_id: str | None = None, referral_code: str | None = None,
-                signup_method: str = "password", device: str | None = None, password_hash: str | None = None) -> int:
+                signup_method: str = "password", device: str | None = None, password_hash: str | None = None,
+                currency: str = "uzs") -> int:
     """Creates a user. `password=None` means an account created via Google/Telegram.
 
     `referral_code` is the code from an invite link: the referral link is written here, in the same
@@ -146,9 +147,10 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
         if db.one("SELECT 1 FROM users WHERE email=?", (email,)):
             raise ApiError(409, "email_taken", "Bu email bilan foydalanuvchi allaqachon bor.")
         cur = c.execute(
-            "INSERT INTO users(email, name, password_hash, role, status, created_at, signup_ip, google_sub, telegram_id)"
-            " VALUES (?,?,?,?, 'active', ?, ?, ?, ?)",
-            (email, name.strip(), pw, role, now(), signup_ip, google_sub, telegram_id),
+            "INSERT INTO users(email, name, password_hash, role, status, created_at, signup_ip, google_sub, telegram_id,"
+            " currency) VALUES (?,?,?,?, 'active', ?, ?, ?, ?, ?)",
+            (email, name.strip(), pw, role, now(), signup_ip, google_sub, telegram_id,
+             currency if currency in CURRENCIES else "uzs"),
         )
         uid = cur.lastrowid
         ensure_wallet(c, uid)
@@ -159,5 +161,10 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
     return uid
 
 
+CURRENCIES = ("uzs", "usd")
+
+
 def public_user(row) -> dict:
-    return {"id": row["id"], "email": row["email"], "name": row["name"], "role": row["role"]}
+    # `currency`: the display currency the console opens in (a view; money stays in so'm)
+    return {"id": row["id"], "email": row["email"], "name": row["name"], "role": row["role"],
+            "currency": row["currency"] if row["currency"] in CURRENCIES else "uzs"}

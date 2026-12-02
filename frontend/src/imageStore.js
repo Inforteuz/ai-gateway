@@ -5,13 +5,17 @@ import { api, ApiError } from './api.js'
  * Playground image results that outlive the page.
  *
  * The request runs here, not in the component: leaving the Playground while a picture is being
- * drawn no longer throws the result away (the user was already charged for it). Finished pictures
- * are kept per user in IndexedDB (base64 images do not fit in localStorage), the newest KEEP of them.
- * Without IndexedDB (private mode, blocked storage) the list still survives in-app navigation.
+ * drawn no longer throws the result away (the user was already charged for it).
+ *
+ * Finished pictures live on the server, per account (GET /portal/playground/media, 2026-12-03), so
+ * the history is the same on every device and survives a cleared browser. IndexedDB keeps only
+ * what the server does not have: a picture still drawing when the page was reloaded, failed
+ * attempts (with their request, for "try again"), and pictures saved before the server kept them.
+ * Without IndexedDB (private mode, blocked storage) the server list still loads.
  */
 const DB = 'sf-media'
 const STORE = 'images'
-const KEEP = 20
+const KEEP = 60
 
 let dbPromise = null
 function openDb() {
@@ -34,7 +38,8 @@ function openDb() {
 async function dbPut(item) {
   const db = await openDb()
   if (!db) return
-  try { db.transaction(STORE, 'readwrite').objectStore(STORE).put(item) } catch { /* storage full or blocked */ }
+  const { fresh, ...rest } = item
+  try { db.transaction(STORE, 'readwrite').objectStore(STORE).put(rest) } catch { /* storage full or blocked */ }
 }
 
 async function dbDelete(ids) {
@@ -58,6 +63,12 @@ async function dbLoad(userId) {
   })
 }
 
+/** A history row from the server as a card. */
+const fromServer = (m, uid) => ({
+  id: m.id, serverId: m.id, userId: uid, prompt: m.prompt, model: m.model, status: 'done', src: m.src,
+  mime: m.mime, cost: m.cost, edited: m.edited, started: (m.created_at || 0) * 1000,
+})
+
 // --- in-memory state shared by every mounted ImageStudio ----------------------------------------------------------
 const state = { userId: null, items: [], loading: null }
 const live = new Set()          // ids whose request runs in this page load
@@ -68,15 +79,17 @@ function emit() { listeners.forEach((fn) => fn(state.items)) }
 
 function setItems(items) {
   state.items = items.sort((a, b) => b.started - a.started)
-  const extra = state.items.slice(KEEP).map((i) => i.id)
-  if (extra.length) { state.items = state.items.slice(0, KEEP); dbDelete(extra) }
+  const extra = state.items.slice(KEEP).filter((i) => !i.serverId).map((i) => i.id)
+  if (state.items.length > KEEP) { state.items = state.items.slice(0, KEEP); dbDelete(extra) }
   emit()
 }
 
 function patch(id, p) {
   let changed = null
   setItems(state.items.map((i) => (i.id === id ? (changed = { ...i, ...p }) : i)))
-  if (changed && changed.status !== 'running') dbPut(changed)
+  if (!changed || changed.status === 'running') return
+  if (changed.serverId) dbDelete([id])      // the server keeps it now
+  else dbPut(changed)
 }
 
 async function ensureLoaded(userId) {
@@ -85,15 +98,22 @@ async function ensureLoaded(userId) {
   state.userId = uid
   state.items = []
   emit()
-  state.loading = dbLoad(uid).then((saved) => {
+  const server = userId ? api.get('/portal/playground/media').then((r) => r.items || []).catch(() => null) : Promise.resolve([])
+  state.loading = Promise.all([dbLoad(uid), server]).then(([saved, remote]) => {
     if (state.userId !== uid) return
     // A picture that was still drawing when the page was reloaded cannot be picked up again
     const restored = saved.map((i) => (i.status === 'running' && !live.has(i.id)
       ? { ...i, status: 'failed', interrupted: true, error: null }
       : i))
     restored.filter((i, k) => i.interrupted && saved[k].status === 'running').forEach(dbPut)
-    const mine = state.items.filter((i) => live.has(i.id))
-    setItems([...mine, ...restored.filter((i) => !mine.some((m) => m.id === i.id))])
+    const pictures = (remote || []).filter((m) => m.kind === 'image').map((m) => fromServer(m, uid))
+    const onServer = new Set(pictures.map((p) => p.id))
+    // Saved copies of server pictures are dropped (deleted on another device, or trimmed); when the
+    // server could not be reached, what this browser has is shown instead.
+    const local = restored.filter((i) => !(i.serverId && (remote ? true : onServer.has(i.serverId))))
+    const mine = state.items.filter((i) => live.has(i.id) || (i.serverId && !onServer.has(i.serverId) && i.fresh))
+    const all = [...mine, ...pictures.filter((p) => !mine.some((m) => m.serverId === p.id)), ...local.filter((i) => !mine.some((m) => m.id === i.id))]
+    setItems(all)
   })
   return state.loading
 }
@@ -134,7 +154,11 @@ export async function startImage({ userId, body, modelName, edited }) {
       return
     }
     const img = data?.data?.[0]
-    patch(id, { status: 'done', request: null, src: img ? `data:${img.mime_type || 'image/png'};base64,${img.b64_json}` : null })
+    const mime = img?.mime_type || 'image/png'
+    // fresh: drawn in this page load, so the card plays the reveal (blurred -> sharp)
+    patch(id, { status: 'done', request: null, fresh: true, mime,
+      serverId: res.headers.get('X-SF-Media-Id') || null,
+      src: img?.b64_json ? `data:${mime};base64,${img.b64_json}` : img?.url || null })
     const rid = res.headers.get('X-Request-Id')
     if (rid) {
       for (let k = 0; k < 6; k++) {
@@ -163,7 +187,14 @@ export function retryImage(id, fallback = null) {
   return true
 }
 
+/** Removes a card; a picture the server keeps is deleted there too (on every device). */
 export function removeImage(id) {
+  const item = state.items.find((i) => i.id === id)
   setItems(state.items.filter((i) => i.id !== id))
   dbDelete([id])
+  if (item?.serverId) {
+    api.del(`/portal/playground/media/${item.serverId}`).catch((e) => {
+      if (e?.status !== 404 && state.userId === item.userId) setItems([item, ...state.items])   // still there: show it again
+    })
+  }
 }

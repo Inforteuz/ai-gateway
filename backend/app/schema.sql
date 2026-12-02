@@ -37,7 +37,10 @@ CREATE TABLE IF NOT EXISTS users (
   -- an index cannot be created while an old database still lacks the column).
   ref_code        TEXT,
   referral_paused BIGINT NOT NULL DEFAULT 0,  -- 1 = an admin paused rewards for this user
-  signup_device   TEXT                        -- the browser's `sf_dev` cookie: marks many accounts from one device
+  signup_device   TEXT,                       -- the browser's `sf_dev` cookie: marks many accounts from one device
+  -- Display currency the console opens in ('uzs' | 'usd'; db.MIGRATIONS[20]). A view only:
+  -- balances, the ledger and every payment stay in so'm.
+  currency        TEXT NOT NULL DEFAULT 'uzs'
 );
 -- Partial index — many NULLs (users without external login).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google ON users(google_sub) WHERE google_sub IS NOT NULL;
@@ -407,6 +410,28 @@ CREATE TABLE IF NOT EXISTS video_files (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_video_files_time ON video_files(created_at);
+
+-- Playground history (playground_media.py): pictures and clips a user made in the console
+-- Playground, so the list follows the account across devices. Only console work lands here,
+-- never /v1 API requests. A picture keeps its bytes; a clip row points at video_jobs and
+-- gets a copy of the clip when it finishes (video_files are purged after a day). The newest
+-- KEEP rows per user are kept; the user can delete any of them. Excluded from the daily
+-- backup's table data (media, not records).
+CREATE TABLE IF NOT EXISTS playground_media (
+  id         TEXT PRIMARY KEY,                  -- img_<24 hex>, or the video_jobs id of a clip
+  user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('image','video')),
+  model      TEXT NOT NULL,                     -- public model name the user picked
+  prompt     TEXT NOT NULL DEFAULT '',
+  size       TEXT,
+  edited     BIGINT NOT NULL DEFAULT 0,         -- 1 = a picture made from a source picture
+  mime       TEXT,
+  data       BYTEA,                             -- picture or clip bytes; NULL while a clip renders
+  url        TEXT,                              -- a picture the provider returned only as a link
+  cost       BIGINT NOT NULL DEFAULT 0,         -- micro-UZS charged (pictures; clips read video_jobs)
+  created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_playground_media_user ON playground_media(user_id, created_at DESC);
 
 -- Profile photos (avatar.py). One small square image per user, resized in the browser;
 -- the server only checks the format and the size. Accounts are never deleted, so no TTL.

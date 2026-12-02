@@ -31,6 +31,21 @@ function fmtUsd(micro, { sign = false, unit = true } = {}) {
   return unit ? `${lead}$${s}` : `${lead}${s}`
 }
 
+/** An amount the user types in the currency they view (a key's monthly limit) -> micro-som.
+ * Dollars are converted at the day's rate; the server keeps so'm. */
+export function inputToMicro(value) {
+  const n = Number(String(value).replace(',', '.'))
+  if (!Number.isFinite(n) || n < 0) return 0
+  return getCurrency() === 'usd' ? Math.round(n * getUsdRate() * MICRO) : Math.round(n * MICRO)
+}
+
+/** micro-som -> the number shown in an input in the viewed currency (dollars to the cent). */
+export function microToInput(micro) {
+  if (micro == null) return ''
+  if (getCurrency() === 'usd') return String(Math.round(((micro || 0) / MICRO / getUsdRate()) * 100) / 100)
+  return String(Math.round((micro || 0) / MICRO))
+}
+
 /** The unit printed beside an amount shown with `unit: false`. */
 export const moneyUnit = () => (getCurrency() === 'usd' ? 'USD' : translate('common.som'))
 

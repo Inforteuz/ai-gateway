@@ -1,9 +1,10 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, getUsdRate } from '../i18n/index.jsx'
 import { useRef, useState } from 'react'
 import { api } from '../api.js'
 import { useAuth } from '../auth.js'
 import UserAvatar, { squareJpeg } from '../components/Avatar.jsx'
-import { PageHead, PasswordInput, useToast } from '../components/ui.jsx'
+import { CurrencySwitch, PageHead, PasswordInput, useToast } from '../components/ui.jsx'
+import { fmtNumber } from '../format.js'
 
 const MAX_PHOTO = 15 * 1024 * 1024
 
@@ -91,6 +92,13 @@ export default function Account() {
           <dt>{tr("Email")}</dt><dd>{tr(user.email)}</dd>
           <dt>{tr("Ism")}</dt><dd>{tr(user.name || '-')}</dd>
           <dt>{tr("Rol")}</dt><dd>{tr(user.role === 'admin' ? tr("Administrator") : tr("Foydalanuvchi"))}</dd>
+          {getUsdRate() > 0 && <>
+            <dt>{tr("Valyuta")}</dt>
+            <dd className="account-cur">
+              <CurrencySwitch />
+              <span className="hint">{tr("Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.", { v0: fmtNumber(getUsdRate(), 2) })}</span>
+            </dd>
+          </>}
         </dl>
       </div>
       <div className="panel">
