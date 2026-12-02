@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import { fmtSom } from '../format.js'
-import { IconVideo, IconSliders } from './icons.jsx'
+import { IconRefresh, IconVideo, IconSliders } from './icons.jsx'
 
 /**
  * Playground video tab: the same jobs as POST /v1/videos, through the portal session
@@ -29,7 +29,7 @@ function Elapsed({ since }) {
   return <b>{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</b>
 }
 
-function JobCard({ job }) {
+function JobCard({ job, onRetry, busy }) {
   useLocaleRefresh()
   const src = `/portal/playground/videos/${job.id}/content`
   return (
@@ -52,6 +52,10 @@ function JobCard({ job }) {
         <div className="vs-row">
           <span>{job.model}</span>
           {job.status === 'completed' && <a href={src} download={`${job.id}.mp4`}>{tr('Yuklab olish')}</a>}
+          {job.status === 'failed' && (
+            <button type="button" className="retry-btn" onClick={() => onRetry(job)} disabled={busy}>
+              <IconRefresh aria-hidden="true" /><span>{tr('Qayta urinish')}</span>
+            </button>)}
         </div>
       </div>
     </article>
@@ -69,6 +73,7 @@ export default function VideoStudio({ models, userId, onCharged }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const fileRef = useRef(null)
+  const promptRef = useRef(null)
   const current = models.find((m) => m.id === model) || models[0]
 
   useEffect(() => { saveJobs(storeKey, jobs) }, [jobs, storeKey])
@@ -101,24 +106,47 @@ export default function VideoStudio({ models, userId, onCharged }) {
     reader.readAsDataURL(f)
   }
 
-  async function create(e) {
-    e.preventDefault()
-    if (!prompt.trim() || busy || !current) return
+  // replaces: the failed job a retry stands in for
+  async function submit(body, name, replaces = null) {
     setBusy(true)
     setError('')
     try {
-      const body = { model: current.id, prompt: prompt.trim(), size }
-      if (image && takesImage) body.input_reference = image.dataUrl
       const r = await api.post('/portal/playground/videos', body)
-      setJobs((list) => [{ id: r.id, status: r.status, prompt: prompt.trim(), model: current.display_name || current.id,
-        size, created_at: r.created_at || Math.round(Date.now() / 1000) }, ...list].slice(0, KEEP))
-      setPrompt('')
+      const job = { id: r.id, status: r.status, prompt: body.prompt, model: name, modelId: body.model,
+        size: body.size, withImage: Boolean(body.input_reference),
+        created_at: r.created_at || Math.round(Date.now() / 1000) }
+      setJobs((list) => [job, ...list.filter((j) => j.id !== replaces)].slice(0, KEEP))
       onCharged?.()
+      return true
     } catch (err) {
       setError(err.message)
+      return false
     } finally {
       setBusy(false)
     }
+  }
+
+  async function create(e) {
+    e.preventDefault()
+    if (!prompt.trim() || busy || !current) return
+    const body = { model: current.id, prompt: prompt.trim(), size }
+    if (image && takesImage) body.input_reference = image.dataUrl
+    if (await submit(body, current.display_name || current.id)) setPrompt('')
+  }
+
+  // A failed clip goes again as it was. One that started from a picture (not kept) or predates
+  // stored model ids comes back into the form instead, so nothing has to be typed again.
+  function retry(job) {
+    if (busy) return
+    const m = models.find((x) => x.id === job.modelId) || models.find((x) => (x.display_name || x.id) === job.model)
+    if (m && job.modelId && !job.withImage) {
+      submit({ model: m.id, prompt: job.prompt, size: job.size || size }, job.model, job.id)
+      return
+    }
+    if (m) setModel(m.id)
+    if (job.size) setSize(job.size)
+    setPrompt(job.prompt || '')
+    promptRef.current?.focus()
   }
 
   if (!models.length) {
@@ -144,7 +172,7 @@ export default function VideoStudio({ models, userId, onCharged }) {
         </label>
         <label className="pg-field">
           <span>{tr('Tasvir')}</span>
-          <textarea className="input" rows={5} maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+          <textarea ref={promptRef} className="input" rows={5} maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)}
             placeholder={tr('Masalan: quyosh botayotgan sohilda to‘lqinlar, kamera sekin chapga suriladi.')} />
         </label>
         <div className="pg-field">
@@ -178,7 +206,7 @@ export default function VideoStudio({ models, userId, onCharged }) {
         <div className="vs-head"><span className="vs-head__tile" aria-hidden="true"><IconVideo /></span><b>{tr('Videolar')}</b>{jobs.length > 0 && <small>{jobs.length}</small>}</div>
         {jobs.length === 0
           ? <div className="vs-empty"><span className="pg-hero" aria-hidden="true"><IconVideo /></span>{tr('Tasvir yozing — tayyor klip shu yerda paydo bo‘ladi.')}</div>
-          : jobs.map((j) => <JobCard key={j.id} job={j} />)}
+          : jobs.map((j) => <JobCard key={j.id} job={j} onRetry={retry} busy={busy} />)}
       </section>
     </div>
   )

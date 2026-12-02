@@ -117,7 +117,7 @@ export async function startImage({ userId, body, modelName, edited }) {
   await ensureLoaded(userId)
   const id = crypto.randomUUID?.() || String(Date.now())
   const item = { id, userId: state.userId, prompt: body.prompt, model: modelName, status: 'running',
-    started: Date.now(), edited: Boolean(edited) }
+    started: Date.now(), edited: Boolean(edited), request: body }  // request: what a retry sends again
   live.add(id)
   setItems([item, ...state.items])
   dbPut(item)                      // so a reload shows what happened to it
@@ -134,7 +134,7 @@ export async function startImage({ userId, body, modelName, edited }) {
       return
     }
     const img = data?.data?.[0]
-    patch(id, { status: 'done', src: img ? `data:${img.mime_type || 'image/png'};base64,${img.b64_json}` : null })
+    patch(id, { status: 'done', request: null, src: img ? `data:${img.mime_type || 'image/png'};base64,${img.b64_json}` : null })
     const rid = res.headers.get('X-Request-Id')
     if (rid) {
       for (let k = 0; k < 6; k++) {
@@ -149,6 +149,16 @@ export async function startImage({ userId, body, modelName, edited }) {
   } finally {
     live.delete(id)
   }
+}
+
+/** Send a failed picture's request again (same model, prompt, format and source picture). The failed
+ * card gives way to the new one. False when the card predates stored requests. */
+export function retryImage(id) {
+  const item = state.items.find((i) => i.id === id)
+  if (!item?.request || item.status !== 'failed') return false
+  removeImage(id)
+  startImage({ userId: state.userId, body: item.request, modelName: item.model, edited: item.edited })
+  return true
 }
 
 export function removeImage(id) {

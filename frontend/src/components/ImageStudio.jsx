@@ -1,9 +1,9 @@
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { removeImage, startImage, useImageItems } from '../imageStore.js'
+import { removeImage, retryImage, startImage, useImageItems } from '../imageStore.js'
 import { fmtSom } from '../format.js'
-import { IconImage, IconSliders } from './icons.jsx'
+import { IconImage, IconRefresh, IconSliders } from './icons.jsx'
 
 /**
  * Playground image tab: POST /portal/playground/images (the same pipeline and billing as
@@ -38,6 +38,7 @@ export default function ImageStudio({ models, userId, onCharged }) {
   const [error, setError] = useState('')
   const items = useImageItems(userId, onCharged)   // { id, prompt, model, status, src?, error?, cost?, started, edited }
   const fileRef = useRef(null)
+  const promptRef = useRef(null)
   const busy = items.some((i) => i.status === 'running')
   const current = models.find((m) => m.id === model) || models[0]
   const editing = Boolean(source) && canEdit(current)
@@ -65,6 +66,15 @@ export default function ImageStudio({ models, userId, onCharged }) {
     startImage({ userId, body, modelName: current.display_name || current.id, edited: editing })
   }
 
+  function retry(item) {
+    if (busy || retryImage(item.id)) return
+    // A card saved before requests were kept: put its prompt (and model) back in the form
+    const m = models.find((x) => (x.display_name || x.id) === item.model)
+    if (m) setModel(m.id)
+    setPrompt(item.prompt || '')
+    promptRef.current?.focus()
+  }
+
   if (!models.length) return <div className="vs-empty">{tr('Hozircha rasm modeli yo‘q.')}</div>
   const price = imagePrice(current)
   return (
@@ -82,7 +92,7 @@ export default function ImageStudio({ models, userId, onCharged }) {
         </label>
         <label className="pg-field">
           <span>{source ? tr('Nimani o‘zgartirish kerak') : tr('Tasvir')}</span>
-          <textarea className="input" rows={5} maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)}
+          <textarea ref={promptRef} className="input" rows={5} maxLength={4000} value={prompt} onChange={(e) => setPrompt(e.target.value)}
             placeholder={source ? tr('Masalan: osmonni qizil qil, odamni olib tashla.')
               : tr('Masalan: tog‘ etagidagi yog‘och uy, tong tumanida, realistik surat.')} />
         </label>
@@ -134,6 +144,10 @@ export default function ImageStudio({ models, userId, onCharged }) {
                   <span>{i.model}{i.cost != null && <> · {fmtSom(i.cost)}</>}</span>
                   <span className="vs-actions">
                     {i.src && <a href={i.src} download={`image-${i.id.slice(0, 8)}.${i.src.startsWith('data:image/jpeg') ? 'jpg' : 'png'}`}>{tr('Yuklab olish')}</a>}
+                    {i.status === 'failed' && (
+                      <button type="button" className="retry-btn" onClick={() => retry(i)} disabled={busy}>
+                        <IconRefresh aria-hidden="true" /><span>{tr('Qayta urinish')}</span>
+                      </button>)}
                     {i.status !== 'running' && <button type="button" className="link-btn" onClick={() => removeImage(i.id)}>{tr("O'chirish")}</button>}
                   </span>
                 </div>

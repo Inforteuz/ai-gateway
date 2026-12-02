@@ -3830,6 +3830,11 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 .vs-actions { display: inline-flex; gap: 12px; align-items: center; }
 .link-btn { background: none; border: 0; padding: 0; font: inherit; color: var(--fg-subtle); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .link-btn:hover { color: var(--danger); }
+.retry-btn { display: inline-flex; align-items: center; gap: 5px; background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--primary); cursor: pointer; }
+.retry-btn svg { width: 15px; height: 15px; flex: none; }
+.retry-btn:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.retry-btn:disabled { opacity: .5; cursor: default; }
+.retry-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 .link-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
 .vs-row a { color: var(--primary); font-weight: 600; }
 .vs-empty {
