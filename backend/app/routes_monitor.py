@@ -113,6 +113,8 @@ def status_history(db: Database = Depends(get_db)):
         "daily": monitor.daily_uptime(db, 30, since),
         "incidents": [{"started_at": r["started_at"], "ended_at": r["ended_at"], "ongoing": r["ended_at"] is None,
                        "duration": (r["ended_at"] or t) - r["started_at"],
+                       "reason": monitor.public_reason(r["reason"]),
+                       # Kept for a page loaded before the code existed; the frontend uses `reason`.
                        "reason_text": monitor.PUBLIC_STATE_TEXT.get(r["reason"], "Aloqa uzilgan")} for r in incs],
     }
 

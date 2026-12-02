@@ -37,6 +37,13 @@ STATE_TEXT = {
 }
 # For public pages: the internal setup (host, tunnel, Ollama) is not disclosed.
 PUBLIC_STATE_TEXT = {"up": "Ishlayapti", "tunnel_down": "Aloqa uzilgan", "ollama_down": "Model xizmati javob bermayapti", "unknown": "Noma'lum"}
+# The reason of an outage on public pages: a neutral code the frontend translates (2026-12-03, the
+# Russian page showed the Uzbek text). Incidents store the state name, so old rows map the same way.
+PUBLIC_REASON = {"tunnel_down": "connection", "ollama_down": "service"}
+
+
+def public_reason(state: str | None) -> str:
+    return PUBLIC_REASON.get(state or "", "connection")
 _PRIORITY = {"tunnel_down": 2, "ollama_down": 1, "up": 0}
 
 

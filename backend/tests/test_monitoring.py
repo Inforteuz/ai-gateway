@@ -233,3 +233,19 @@ def test_public_status_counts_from_launch_date(env):
     assert d["since_date"] == launch
     assert d["uptime"]["d30"] == 100.0 and d["incidents"] == []
     assert len(d["daily"]) == 3
+
+
+def test_public_outage_reasons_are_codes(env):
+    # 2026-12-03: the Russian status page showed the Uzbek reason text. The reason goes out as a
+    # neutral code the frontend translates; rows stored before keep their state name and map the same.
+    env.db.set_setting("status_public_since", "")
+    t = monitor.now()
+    with env.db.tx() as c:
+        c.execute("INSERT INTO incidents(started_at, ended_at, reason) VALUES (?, ?, 'tunnel_down')", (t - 7200, t - 7000))
+        c.execute("INSERT INTO incidents(started_at, ended_at, reason) VALUES (?, ?, 'down')", (t - 6000, t - 5900))
+        c.execute("INSERT INTO incidents(started_at, reason) VALUES (?, 'ollama_down')", (t - 600,))
+    incs = env.client.get("/portal/status/history").json()["incidents"]
+    assert [(i["reason"], i["ongoing"]) for i in incs] == [("service", True), ("connection", False), ("connection", False)]
+    text = json.dumps(incs).lower()
+    for hidden in ("ollama", "tunnel", "gpu", "tier"):
+        assert hidden not in text, hidden

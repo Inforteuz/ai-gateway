@@ -12,6 +12,8 @@ import { fmtDateTime, fmtDay, fmtDuration, fmtPct, fmtTime } from '../format.js'
 // minimized window) we send no requests, to spare the server and the client's
 // battery. It refreshes once immediately when it becomes visible again.
 const REFRESH_MS = 30_000
+// Outage reasons come as codes (backend monitor.PUBLIC_REASON), so every language gets its own text.
+const REASON_TEXT = { connection: 'Aloqa uzilgan', service: 'Model xizmati javob bermayapti' }
 
 export default function Status({ inApp = false }) {
   useLocaleRefresh()
@@ -127,7 +129,7 @@ export default function Status({ inApp = false }) {
               <div className="table-wrap"><table className="table">
                 <thead><tr><th>{tr("Boshlandi")}</th><th>{tr("Davomiyligi")}</th><th>{tr("Sabab")}</th></tr></thead>
                 <tbody>{h.incidents.map((i) => (
-                  <tr key={i.started_at}><td className="nowrap">{fmtDateTime(i.started_at)}</td><td className="nowrap"><b>{fmtDuration(i.duration)}</b>{i.ongoing && <> <span className="tag tag--bad">{tr("davom etmoqda")}</span></>}</td><td className="muted">{tr(i.reason_text)}</td></tr>
+                  <tr key={i.started_at}><td className="nowrap">{fmtDateTime(i.started_at)}</td><td className="nowrap"><b>{fmtDuration(i.duration)}</b>{i.ongoing && <> <span className="tag tag--bad">{tr("davom etmoqda")}</span></>}</td><td className="muted">{tr(REASON_TEXT[i.reason] || i.reason_text || REASON_TEXT.connection)}</td></tr>
                 ))}</tbody>
               </table></div>
             )}

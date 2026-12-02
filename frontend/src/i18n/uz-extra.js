@@ -1610,6 +1610,7 @@ export default {
   "Model so'rovni qabul qilmadi": "Model so'rovni qabul qilmadi",
   "Ishlayapti": "Ishlayapti",
   "Aloqa uzilgan": "Aloqa uzilgan",
+  "Model xizmati javob bermayapti": "Model xizmati javob bermayapti",
   "Hozircha bajarilmagan so'rovlar:": "Hozircha bajarilmagan so'rovlar:",
   "Bajarilmagan so'rovlar:": "Bajarilmagan so'rovlar:",
   ": kunlik hisobot (": ": kunlik hisobot (",
