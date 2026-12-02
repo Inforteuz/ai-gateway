@@ -372,6 +372,9 @@ IMAGE_REQUEST_TIMEOUT = int(os.getenv("SF_CLUSTER_IMAGE_TIMEOUT", "180"))
 VIDEO_REQUEST_TIMEOUT = int(os.getenv("SF_CLUSTER_VIDEO_TIMEOUT", "300"))
 # How long a request waits for a free Flow tab before 503 (clips are sequential per tab).
 VIDEO_QUEUE_WAIT = int(os.getenv("SF_CLUSTER_VIDEO_QUEUE_WAIT", "120"))
+# A clip waits at most this long for a chat answer already running in its browser's other tab
+# (server._hold_browser); a chat answer takes well under this.
+VIDEO_SIBLING_WAIT = int(os.getenv("SF_CLUSTER_VIDEO_SIBLING_WAIT", "150"))
 # An account whose daily Flow credits ran out rests this long (they refresh once a day).
 VIDEO_QUOTA_COOLDOWN = int(os.getenv("SF_CLUSTER_VIDEO_QUOTA_COOLDOWN", str(6 * 3600)))
 # "flow-pro": clips are motion-interpolated to this frame rate (cluster/video_post.py)

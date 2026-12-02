@@ -6,6 +6,7 @@ Standalone run: `python -m cluster.server` (or `python -m backend.cluster.server
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hmac
 import json
 import math
@@ -1684,6 +1685,39 @@ _VIDEO_ERRORS = {
 _VIDEO_RETRY_ELSEWHERE = {"account_error", "generation_not_started", "flow_unavailable"}
 
 
+def _browser_siblings(pool, worker) -> list:
+    """The other tabs (the account's chat tab) in the same browser as a Flow tab."""
+    if worker.browser_port <= 0:
+        return []
+    return [w for w in getattr(pool, "workers", []) or []
+            if w is not worker and w.browser_port == worker.browser_port and w.model_name != "flow"]
+
+
+@contextlib.asynccontextmanager
+async def _hold_browser(pool, worker):
+    """Keeps the chat tabs of a Flow tab's browser free of requests while a clip is made.
+
+    Flow takes the front of its browser to send the prompt and to save the clip, and a chat
+    answer running in the other tab then stalls in the back (2026-12-03: a Gemini request on
+    port 9222 waited 87 s while a clip was made there and ended up on another model). Their
+    tab locks are taken for the whole clip, after any answer already running finishes
+    (VIDEO_SIBLING_WAIT at most), so the balancer sends chat requests to other browsers.
+    """
+    held = []
+    try:
+        for sib in _browser_siblings(pool, worker):
+            try:
+                await asyncio.wait_for(sib.lock.acquire(), timeout=cfg.VIDEO_SIBLING_WAIT)
+                held.append(sib)
+            except asyncio.TimeoutError:
+                log.warning("video port=%d: chat tab %s still busy after %ss, making the clip anyway",
+                            worker.browser_port, sib.tab_id[:8], cfg.VIDEO_SIBLING_WAIT)
+        yield
+    finally:
+        for sib in held:
+            sib.lock.release()
+
+
 @app.post("/v1/videos/generations", dependencies=[Depends(_auth)])
 async def videos_generations(req: VideoRequest, request: Request):
     """One video clip from a description (and optionally a first-frame image), via Google Flow.
@@ -1712,7 +1746,8 @@ async def videos_generations(req: VideoRequest, request: Request):
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
             free = [w for w in tabs if w.is_available() and not w.lock.locked()]
             if free:
-                return min(free, key=lambda w: w.last_used)
+                # A tab whose browser's chat tab is idle first: the clip then waits for nobody
+                return min(free, key=lambda w: (any(s.lock.locked() for s in _browser_siblings(pool, w)), w.last_used))
             # Every tab failed its last session check (wrong page, login, onboarding): nothing
             # will free up by waiting. 2026-11-30 two clips waited the whole queue and were told
             # "busy" while no Flow tab was usable at all.
@@ -1747,7 +1782,7 @@ async def videos_generations(req: VideoRequest, request: Request):
         while data is None:
             worker = await pick(tried)
             tried.append(worker)
-            async with worker.lock:
+            async with worker.lock, _hold_browser(pool, worker):
                 worker.last_used = time.time()
                 try:
                     async def give_back(port=worker.browser_port):
