@@ -159,6 +159,19 @@ def test_a_model_without_kiro_still_goes_to_kimi(env):
     assert calls["models"] == ["kimi-coding/k3.1-pro"]
 
 
+def test_a_claude_model_already_on_kiro_stays_there(env):
+    """Sonnet 4.5 is served by Kiro since 2026-12-01: the subscription share must not send it to Kimi."""
+    calls, key = _env(env, share="100", cap="1")
+    add_model(env, "claude-sonnet-4-5", upstream="kiro/claude-sonnet-4.5", provider="omni", display="Claude Sonnet 4.5")
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id='claude-sonnet-4-5'")
+    for _ in range(3):
+        r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                            json={"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "hi"}]})
+        assert r.status_code == 200
+    assert calls["models"] == ["kiro/claude-sonnet-4.5"] * 3
+
+
 def test_other_families_never_go_to_kimi(env):
     calls, key = _env(env, share="100", cap="0")
     add_model(env, "gpt-6", upstream="gpt-6", provider="omni")

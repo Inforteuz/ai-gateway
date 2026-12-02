@@ -142,6 +142,16 @@ def claude_family(model) -> bool:
             and not str(model.get("id") or "").endswith("-zaxira"))
 
 
+def on_subscription(model) -> bool:
+    """Whether the row is served by the Claude subscription: a bare name or a `claude/` pin.
+
+    A row pinned to another provider (Claude Sonnet 4.5 on `kiro/` since 2026-12-01, when the
+    subscription answered 404 for it) never touched the subscription, so neither its hourly
+    cap nor the Kimi share applies to it."""
+    upstream = str((model or {}).get("upstream_name") or "")
+    return "/" not in upstream or upstream.startswith("claude/")
+
+
 def claude_real_last_hour(db) -> int:
     """Claude answers routed to a real Claude row (not a stand-in) within the last hour."""
     row = db.one("""SELECT COUNT(*) AS n FROM usage_logs WHERE created_at >= ?
@@ -182,7 +192,7 @@ async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
     "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
     Kimi. A failure there goes back to the Claude row (gateway sets fallback_to)."""
     name = (settings.get("claude_kimi_model") or "").strip()
-    if not name or not claude_family(model) or not omni_ready(settings):
+    if not name or not claude_family(model) or not on_subscription(model) or not omni_ready(settings):
         return None
     try:
         cap = max(0, int(settings.get("claude_real_hourly_cap") or 0))
