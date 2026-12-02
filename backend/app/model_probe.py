@@ -35,6 +35,11 @@ TIMEOUT = 60.0
 KEEP_SECONDS = 31 * 86400    # the channel status page shows uptime over 30 days
 WINDOW = 24              # the figure is the median of the last day of checks
 PROMPT = "Reply with exactly one word: ok"
+# A round where every check failed says nothing about the models when the server itself had no
+# internet (2026-12-01 00:15-10:10: the office link was down, the status page showed nine red
+# hours on every model). Such rows are kept but marked, and the readers skip them.
+LOCAL_OUTAGE = "local_outage"
+INTERNET_URL = "https://www.google.com/generate_204"
 
 
 def targets(db: Database) -> list[dict]:
@@ -82,6 +87,8 @@ async def probe_once(app) -> int:
     rows = [r for r in await run_in_threadpool(targets, db) if sources.get(r["provider"])]
     if not rows or not await run_in_threadpool(_start_round, db):
         return 0
+    round_start = int(time.time())
+    failed = 0
     for i, row in enumerate(rows):
         if i:
             await asyncio.sleep(GAP)
@@ -101,8 +108,27 @@ async def probe_once(app) -> int:
         except Exception as e:  # a check must never take the loop down
             error = type(e).__name__
         latency = round((time.monotonic() - started) * 1000)
+        failed += not ok
         await run_in_threadpool(record, db, row["id"], ok, latency if ok else None, error)
+    if len(rows) >= 3 and failed == len(rows) and not await _internet_up(app):
+        await run_in_threadpool(_mark_local_outage, db, [r["id"] for r in rows], round_start)
+        log.warning("model speed check: every check failed and the server has no internet — not counted")
     return len(rows)
+
+
+async def _internet_up(app) -> bool:
+    try:
+        r = await app.state.ext_http.get(INTERNET_URL, timeout=10.0)
+        return r.status_code < 500
+    except Exception:
+        return False
+
+
+def _mark_local_outage(db: Database, model_ids: list[str], since: int) -> None:
+    marks = ",".join("?" for _ in model_ids)
+    with db.tx() as c:
+        c.execute(f"UPDATE model_probes SET error=? WHERE ok=0 AND ts >= ? AND model IN ({marks})",
+                  (LOCAL_OUTAGE, since, *model_ids))
 
 
 async def loop(app) -> None:
@@ -121,8 +147,8 @@ async def loop(app) -> None:
 
 def speed(db: Database, model_id: str) -> dict | None:
     """The catalog's speed fields from the last day of checks, or None without a successful one."""
-    rows = db.all("SELECT ok, latency_ms FROM model_probes WHERE model=? ORDER BY ts DESC LIMIT ?",
-                  (model_id, WINDOW))
+    rows = db.all("SELECT ok, latency_ms FROM model_probes WHERE model=? AND COALESCE(error, '') <> ?"
+                  " ORDER BY ts DESC LIMIT ?", (model_id, LOCAL_OUTAGE, WINDOW))
     ok = sorted(r["latency_ms"] for r in rows if r["ok"] and r["latency_ms"] is not None)
     if not ok:
         return None

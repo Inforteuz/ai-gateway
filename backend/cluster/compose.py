@@ -309,6 +309,12 @@ def compile_prompt(messages: Iterable[Mapping[str, Any]],
     if tools_instruction:
         parts.append(tools_instruction)
 
+    # 2026-12-02: a client with a ~125k-character system prompt (desktop agent) had its middle cut
+    # to fit Qwen's input field, and Fable answered "I am Sable". The name is repeated next to the
+    # task, in the part that is never cut, so a long prompt cannot bury it.
+    if catalog_name:
+        parts.append(f"[Identity]:\nYou are {catalog_name}. If asked who you are, say you are {catalog_name}.")
+
     if current:
         parts.append(f"[Current task]:\n{current}")
     return "\n\n".join(parts)
@@ -320,7 +326,7 @@ def compile_prompt(messages: Iterable[Mapping[str, Any]],
 # saw only the system instruction and just introduced itself. For long requests the
 # oldest history is dropped first, then the middle of the system instruction; the tools
 # protocol and the current task are never cut.
-_TAIL_HEADERS = ("\n\n[Biriktirilgan fayllar]:", "\n\n[Vositalar", "\n\n[Current task]:")
+_TAIL_HEADERS = ("\n\n[Biriktirilgan fayllar]:", "\n\n[Vositalar", "\n\n[Identity]:", "\n\n[Current task]:")
 
 
 def _cut_middle(text: str, keep: int, note: str) -> str:

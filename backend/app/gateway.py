@@ -1396,6 +1396,11 @@ async def _read_completion(resp: httpx.Response, ticket: Ticket) -> dict:
                 if any(part.strip() if isinstance(part, str) else part for part in parts):
                     success = True
                     break
+                # The client's own token limit ended the answer before any text (Claude Code
+                # checks a model with max_tokens=1): a valid reply, not an upstream failure.
+                if choice.get("finish_reason") == "length":
+                    success = True
+                    break
         code = error = "upstream_failed"
     if data.get("error") or not success:
         await ticket.finish(status_code=502, error=error)

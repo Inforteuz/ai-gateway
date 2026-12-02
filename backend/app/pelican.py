@@ -202,8 +202,8 @@ def usable_channels(db: Database, row, providers, t: int) -> list[tuple[int, dic
     ids = [c["id"] for c in chain]
     marks = ",".join("?" for _ in ids)
     checks: dict[str, list] = {}
-    for p in db.all(f"SELECT model, ts, ok FROM model_probes WHERE model IN ({marks}) AND ts >= ? ORDER BY ts",
-                    (*ids, t - HEALTH_HOURS * 3600)):
+    for p in db.all(f"SELECT model, ts, ok FROM model_probes WHERE model IN ({marks}) AND ts >= ?"
+                    " AND COALESCE(error, '') <> ? ORDER BY ts", (*ids, t - HEALTH_HOURS * 3600, model_probe.LOCAL_OUTAGE)):
         checks.setdefault(p["model"], []).append((int(p["ts"]), bool(p["ok"])))
     out = []
     for i, c in enumerate(chain):

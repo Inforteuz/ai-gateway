@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import time
 
-from . import catalog
+from . import catalog, model_probe
 from .db import Database
 
 HOUR = 3600
@@ -176,7 +176,8 @@ def build(db: Database, t: int | None = None) -> dict:
     visible = [r for r in rows.values()
                if r["enabled"] and r["listed"] and not catalog.internal_reserve(r)]
     probes: dict[str, list] = {}
-    for p in db.all("SELECT model, ts, ok, latency_ms FROM model_probes WHERE ts >= ? ORDER BY ts", (since,)):
+    for p in db.all("SELECT model, ts, ok, latency_ms FROM model_probes WHERE ts >= ? AND COALESCE(error, '') <> ?"
+                    " ORDER BY ts", (since, model_probe.LOCAL_OUTAGE)):
         probes.setdefault(p["model"], []).append((int(p["ts"]), bool(p["ok"]), p["latency_ms"]))
     traffic_ids = [r["id"] for r in visible if r["provider"] not in PROBED]
     traffic: dict[str, list] = {}

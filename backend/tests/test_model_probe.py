@@ -74,3 +74,32 @@ def test_duplicate_workers_do_not_probe_again_within_the_hour(env, monkeypatch):
     assert _run(env, monkeypatch) == 1
     assert _run(env, monkeypatch) == 0
     assert len(seen) == 1
+
+
+def _all_fail(env, monkeypatch, *, internet):
+    from app import channels
+    monkeypatch.setitem(channels._cache, "data", None)
+    _source(env, status=502)
+    for mid in ("claude-a", "claude-b", "claude-c"):
+        add_model(env, mid, upstream=mid, provider="omni")
+
+    async def up(app):
+        return internet
+    monkeypatch.setattr(model_probe, "_internet_up", up)
+    _run(env, monkeypatch)
+    return env.client.get("/portal/status/channels").json()
+
+
+def test_a_round_without_internet_is_kept_but_not_counted(env, monkeypatch):
+    """2026-12-01: the office link was down for nine hours and every model showed red hours."""
+    body = _all_fail(env, monkeypatch, internet=False)
+    rows = env.db.all("SELECT ok, error FROM model_probes")
+    assert len(rows) == 3 and {r["error"] for r in rows} == {model_probe.LOCAL_OUTAGE}
+    card = next(c for g in body["groups"] for c in g["items"] if c["id"] == "claude-a")
+    assert card["history"][-1] == "none" and card["uptime"]["7"] is None
+
+
+def test_a_round_that_fails_with_internet_up_is_a_real_failure(env, monkeypatch):
+    body = _all_fail(env, monkeypatch, internet=True)
+    card = next(c for g in body["groups"] for c in g["items"] if c["id"] == "claude-a")
+    assert card["history"][-1] == "fail" and card["uptime"]["7"] == 0
