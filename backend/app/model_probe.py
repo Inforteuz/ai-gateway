@@ -40,10 +40,49 @@ PROMPT = "Reply with exactly one word: ok"
 # hours on every model). Such rows are kept but marked, and the readers skip them.
 LOCAL_OUTAGE = "local_outage"
 INTERNET_URL = "https://www.google.com/generate_204"
+# Models served by one small pool of web accounts (owner's call 2026-12-02). The six DeepSeek
+# models all land on the same few DeepSeek Web accounts, whose tokens kept dying, and on
+# 2026-12-02 almost all the traffic those accounts saw was this check (6 models x 24 rounds a
+# day). Such a group gets one check every SPARSE_EVERY seconds, rotating through its models,
+# instead of one per model every round.
+SPARSE_EVERY = 6 * 3600
+
+
+def sparse_group(row) -> str | None:
+    """The shared web-account pool a row's upstream lands on, or None for an ordinary row.
+
+    DeepSeek Web: an explicit `deepseek-web/` upstream, or a bare `deepseek-*` name, which OR
+    binds to the same provider. `kiro/deepseek-3.2` and `maxai/...` are other pools."""
+    up = (row.get("upstream_name") or "").strip().lower()
+    if up.startswith("deepseek-web/") or ("/" not in up and up.startswith("deepseek-")):
+        return "deepseek-web"
+    return None
 
 
 def targets(db: Database) -> list[dict]:
     return channels.probe_targets(db)
+
+
+def _pick(db: Database, rows: list[dict], now: int | None = None) -> list[dict]:
+    """This round's rows: every ordinary row, plus at most one row of each sparse group once
+    SPARSE_EVERY has passed since that group's last check, taking its models in turn."""
+    now = int(time.time()) if now is None else now
+    out, groups = [], {}
+    for r in rows:
+        g = sparse_group(r)
+        if g:
+            groups.setdefault(g, []).append(r)
+        else:
+            out.append(r)
+    for g, members in sorted(groups.items()):
+        key = f"probe_sparse_{g}"
+        last_at, _, last_i = db.scalar("SELECT value FROM settings WHERE key=?", (key,), default="").partition(":")
+        if last_at.isdecimal() and now - int(last_at) < SPARSE_EVERY:
+            continue
+        i = (int(last_i) + 1) % len(members) if last_i.isdecimal() else 0
+        out.append(members[i])
+        db.set_setting(key, f"{now}:{i}")
+    return out
 
 
 def _source(settings: dict, provider: str) -> tuple[str, dict] | None:
@@ -86,6 +125,9 @@ async def probe_once(app) -> int:
     sources = {p: _source(settings, p) for p in ("omni", "pool")}
     rows = [r for r in await run_in_threadpool(targets, db) if sources.get(r["provider"])]
     if not rows or not await run_in_threadpool(_start_round, db):
+        return 0
+    rows = await run_in_threadpool(_pick, db, rows)
+    if not rows:
         return 0
     round_start = int(time.time())
     failed = 0

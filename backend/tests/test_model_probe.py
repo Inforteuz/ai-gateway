@@ -76,6 +76,54 @@ def test_duplicate_workers_do_not_probe_again_within_the_hour(env, monkeypatch):
     assert len(seen) == 1
 
 
+def _next_round(env, *, sparse_hours_ago=0):
+    """Let the next round run, as if the hour (and maybe the sparse interval) had passed."""
+    env.db.set_setting("last_model_probe_at", "0")
+    if sparse_hours_ago:
+        at, _, i = env.db.scalar("SELECT value FROM settings WHERE key='probe_sparse_deepseek-web'").partition(":")
+        env.db.set_setting("probe_sparse_deepseek-web", f"{int(at) - sparse_hours_ago * 3600}:{i}")
+
+
+def test_deepseek_web_models_share_one_check_every_six_hours(env, monkeypatch):
+    """2026-12-02: six DeepSeek models x 24 rounds were nearly all the traffic their few web
+    accounts saw. The group gets one check per six hours, taking its models in turn."""
+    seen = _source(env)
+    add_model(env, "deepseek-r1", upstream="deepseek-web/deepseek-r1", provider="omni")
+    add_model(env, "deepseek-v3.2", upstream="deepseek-web/deepseek-v3.2", provider="omni")
+    add_model(env, "deepseek-v4-pro", upstream="deepseek-v4-pro", provider="omni")
+    add_model(env, "deepseek-eski", upstream="kiro/deepseek-3.2", provider="omni")
+    add_model(env, "grok-4.7", upstream="grok-4.7", provider="omni")
+
+    def checked():
+        out = [b["model"] for _, b in seen]
+        seen.clear()
+        return sorted(out)
+
+    assert _run(env, monkeypatch) == 3
+    assert checked() == ["deepseek-web/deepseek-r1", "grok-4.7", "kiro/deepseek-3.2"]
+    _next_round(env)
+    _run(env, monkeypatch)
+    assert checked() == ["grok-4.7", "kiro/deepseek-3.2"]          # within six hours: group skipped
+    _next_round(env, sparse_hours_ago=6)
+    _run(env, monkeypatch)
+    assert checked() == ["deepseek-web/deepseek-v3.2", "grok-4.7", "kiro/deepseek-3.2"]
+    _next_round(env, sparse_hours_ago=6)
+    _run(env, monkeypatch)
+    assert checked() == ["deepseek-v4-pro", "grok-4.7", "kiro/deepseek-3.2"]
+    _next_round(env, sparse_hours_ago=6)
+    _run(env, monkeypatch)
+    assert "deepseek-web/deepseek-r1" in checked()                  # wraps around
+
+
+def test_sparse_group_covers_only_deepseek_web():
+    g = model_probe.sparse_group
+    assert g({"upstream_name": "deepseek-web/deepseek-r1"}) == "deepseek-web"
+    assert g({"upstream_name": "deepseek-v4-flash"}) == "deepseek-web"
+    assert g({"upstream_name": "kiro/deepseek-3.2"}) is None
+    assert g({"upstream_name": "maxai/deepseek-v3.2"}) is None
+    assert g({"upstream_name": "claude-opus-4-6"}) is None
+
+
 def _all_fail(env, monkeypatch, *, internet):
     from app import channels
     monkeypatch.setitem(channels._cache, "data", None)
