@@ -89,6 +89,10 @@ export default {
   'playground.imagePrompt': 'Опиши изображение.',
   'privacy.outageProcessing': 'Если модель временно недоступна, запрос может обработать партнёрский сервис.',
   'footer.privacyNote': 'Тексты запросов не хранятся — записываются только количество токенов и стоимость.',
+  'footer.version': 'Версия сайта',
+  'update.available': 'Вышла новая версия сайта.',
+  'update.reload': 'Обновить сайт',
+  'update.dismiss': 'Закрыть',
 
   'shell.navLabel': 'Кабинет',
   'shell.overview': 'Обзор',

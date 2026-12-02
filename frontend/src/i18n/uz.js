@@ -89,6 +89,10 @@ export default {
   'playground.imagePrompt': 'Rasmni tasvirlab ber.',
   'privacy.outageProcessing': 'Model vaqtincha ishlamasa, so‘rov hamkor xizmat orqali qayta ishlanishi mumkin.',
   'footer.privacyNote': "So'rov matnlari saqlanmaydi. Faqat token soni va narx yoziladi.",
+  'footer.version': 'Sayt versiyasi',
+  'update.available': 'Saytning yangi versiyasi chiqdi.',
+  'update.reload': 'Saytni yangilash',
+  'update.dismiss': 'Yopish',
 
   'shell.navLabel': 'Panel',
   'shell.overview': "Umumiy ko'rinish",

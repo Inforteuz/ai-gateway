@@ -1,0 +1,55 @@
+/* Site version: the "new version" banner (components/UpdateBanner.jsx) and the version
+   label in the site footer and the cabinet menu. Kept apart from styles.css on purpose. */
+
+.update-banner {
+  position: fixed; z-index: 1000;
+  top: 12px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100vw - 24px);
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 7px 7px 14px;
+  background: var(--fg); color: var(--bg);
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.9rem; font-weight: 500; line-height: 1.3;
+  animation: update-banner-in 0.22s ease-out;
+}
+.update-banner__ico { flex: none; width: var(--ico-sm); height: var(--ico-sm); color: var(--em-400, #34c38f); }
+.update-banner__text { min-width: 0; }
+.update-banner__go {
+  flex: none;
+  padding: 6px 14px; border: 0; border-radius: var(--radius-pill);
+  background: var(--primary); color: var(--on-primary);
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.update-banner__go:hover { background: var(--primary-hover); }
+.update-banner__go:disabled { opacity: 0.7; cursor: progress; }
+.update-banner__x {
+  flex: none; display: grid; place-items: center;
+  width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: transparent; color: inherit; opacity: 0.7; cursor: pointer;
+}
+.update-banner__x:hover { opacity: 1; background: color-mix(in srgb, var(--bg) 14%, transparent); }
+.update-banner button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+@media (max-width: 560px) {
+  .update-banner {
+    top: 8px; width: calc(100vw - 16px); max-width: none;
+    border-radius: var(--radius-lg); padding: 8px 6px 8px 12px; gap: 8px;
+    font-size: 0.86rem;
+  }
+  .update-banner__text { flex: 1; }
+}
+
+@keyframes update-banner-in {
+  from { opacity: 0; transform: translate(-50%, -8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (prefers-reduced-motion: reduce) { .update-banner { animation: none; } }
+
+.site-version {
+  font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.01em;
+  color: var(--fg-subtle); white-space: nowrap;
+}
+.foot-bottom .site-version { margin-left: 10px; }
+.side-foot .site-version { display: block; padding: 6px 10px 0; font-size: 0.72rem; opacity: 0.8; }
+.console.is-mini .side-foot .site-version { display: none; }

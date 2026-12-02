@@ -7,6 +7,7 @@ import { useT } from '../i18n/index.jsx'
 import { useTheme } from '../theme.js'
 import { fmtSom } from '../format.js'
 import RouteOutlet from '../components/RouteOutlet.jsx'
+import { SITE_VERSION } from '../version.js'
 import UserAvatar from '../components/Avatar.jsx'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
@@ -171,6 +172,7 @@ export default function Shell() {
             {c ? <IconChevronsRight /> : <IconChevronsLeft />}
             <span className="side-link__text">{tr('Menyuni yig‘ish')}</span>
           </button>
+          <span className="site-version" title={t('footer.version')}>{SITE_VERSION}</span>
         </div>
       </aside>
       <div className="side-scrim" aria-hidden="true" onClick={() => setDrawer(false)} />

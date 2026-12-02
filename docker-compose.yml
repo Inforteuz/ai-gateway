@@ -29,6 +29,8 @@ services:
     build:
       context: .
       dockerfile: docker/api/Dockerfile
+      args:
+        SF_BUILD_COMMIT: ${SF_BUILD_COMMIT:-}
     command: ["python", "bootstrap.py"]
     read_only: true
     tmpfs:
@@ -51,6 +53,8 @@ services:
     build:
       context: .
       dockerfile: docker/api/Dockerfile
+      args:
+        SF_BUILD_COMMIT: ${SF_BUILD_COMMIT:-}
     restart: unless-stopped
     read_only: true
     tmpfs:

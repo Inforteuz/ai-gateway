@@ -252,5 +252,9 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
             raise StarletteHTTPException(405)
         candidate = (root / path).resolve()
         if path and candidate.is_file() and root.resolve() in candidate.parents:
+            # version.json names the build being served; open pages poll it to offer a reload
+            # (frontend/src/components/UpdateBanner.jsx), so no cache may keep an old answer.
+            if path == "version.json":
+                return FileResponse(candidate, headers={"Cache-Control": "no-store"})
             return FileResponse(candidate)
         return HTMLResponse(page, headers=index_headers)

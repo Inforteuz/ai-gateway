@@ -6,6 +6,7 @@ import { forgetReferral } from './referral.js'
 import { normalizeSite } from './site.js'
 import { LangProvider, setUsdRate } from './i18n/index.jsx'
 import { BrandLoader, ToastProvider } from './components/ui.jsx'
+import UpdateBanner from './components/UpdateBanner.jsx'
 const AdminUsage = lazy(() => import('./pages/admin/Usage.jsx'))
 const Shell = lazy(() => import('./pages/Shell.jsx'))
 const Landing = lazy(() => import('./pages/Landing.jsx'))
@@ -84,6 +85,7 @@ export default function App() {
     <AuthCtx.Provider value={{ ...auth, refresh, logout }}>
       <LangProvider defaultLang={auth.site.default_lang}>
       <ToastProvider>
+        <UpdateBanner />
         <Suspense fallback={<RouteLoading />}>
         <Routes>
           <Route element={<PublicLayout />}>

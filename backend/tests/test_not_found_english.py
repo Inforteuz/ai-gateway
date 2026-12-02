@@ -48,3 +48,23 @@ def test_with_the_site_build_mounted_any_method_gets_the_english_404(tmp_path):
         assert r.json()["error"]["message"].startswith(f"Unknown URL: {method.upper()} /v1/chat/complete.")
     assert client.get("/app/catalog").status_code == 200        # the site still loads
     assert client.post("/app/catalog").status_code == 405
+
+
+def test_the_site_build_index_and_version_file_are_never_served_from_cache(tmp_path):
+    """After a deploy an open page reloads into the new bundle (frontend UpdateBanner): that only
+    works when index.html is revalidated and version.json is never cached."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    (tmp_path / "index.html").write_text("<title>AI Gateway</title>")
+    (tmp_path / "version.json").write_text('{"version": "v2026.12.03-abc1234", "build": "x"}')
+    app = FastAPI()
+    main._mount_spa(app, tmp_path)
+    client = TestClient(app)
+    r = client.get("/version.json")
+    assert r.status_code == 200 and r.json()["version"] == "v2026.12.03-abc1234"
+    assert r.headers["cache-control"] == "no-store"
+    for path in ("/", "/app/keys"):
+        assert client.get(path).headers["cache-control"] == "no-cache"

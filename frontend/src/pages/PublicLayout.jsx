@@ -6,6 +6,7 @@ import { useT } from '../i18n/index.jsx'
 import { Logo } from '../components/ui.jsx'
 import TopBar from '../components/TopBar.jsx'
 import RouteOutlet from '../components/RouteOutlet.jsx'
+import { SITE_VERSION } from '../version.js'
 
 export default function PublicLayout() {
   useLocaleRefresh()
@@ -65,7 +66,7 @@ export default function PublicLayout() {
             </div>
           </div>
           <div className="foot-bottom">
-            <span>© {new Date().getFullYear()} {tr(site.brand_name)}</span>
+            <span>© {new Date().getFullYear()} {tr(site.brand_name)}<span className="site-version" title={t('footer.version')}>{SITE_VERSION}</span></span>
             <span className="foot-legal">
               <NavLink to="/privacy">{t('footer.privacy')}</NavLink>
               <NavLink to="/terms">{t('footer.terms')}</NavLink>

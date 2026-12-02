@@ -5,7 +5,10 @@ WORKDIR /web
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+# Short commit for the site version shown in the footer (the build context has no .git):
+#   SF_BUILD_COMMIT=$(git rev-parse --short HEAD) docker compose build api
+ARG SF_BUILD_COMMIT=
+RUN SF_BUILD_COMMIT="$SF_BUILD_COMMIT" npm run build
 
 
 FROM python:3.12-slim-bookworm

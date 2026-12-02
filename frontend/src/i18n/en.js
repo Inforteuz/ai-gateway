@@ -89,6 +89,10 @@ export default {
   'playground.imagePrompt': 'Describe the image.',
   'privacy.outageProcessing': 'If the model is temporarily unavailable, a partner service may process your request.',
   'footer.privacyNote': 'Prompt text is never stored. Only token counts and cost are recorded.',
+  'footer.version': 'Site version',
+  'update.available': 'A new version of the site is available.',
+  'update.reload': 'Refresh site',
+  'update.dismiss': 'Dismiss',
 
   'shell.navLabel': 'Dashboard',
   'shell.overview': 'Overview',
