@@ -19,25 +19,34 @@ Each model has a fixed slot in the hour (the hour shared out in list order), and
 hour's, so within one hour all models answer the same task. One model at a time, so a round
 never arrives as a burst. Nothing is billed: the request goes to the source directly, not through the gateway.
 
-Getting a drawing out of every model (2026-11-30, many cards stayed empty):
+Getting a drawing out of every model (2026-11-30, many cards stayed empty; 2026-12-03, owner's
+call: "there must always be a result there"):
   * the answer is streamed: a page takes minutes, and a source that waits for the whole answer
     before sending a byte is cut off by its own idle timeout;
   * an answer without a page (one model only announced its plan) is asked once more with a
-    stricter prompt (STRICT);
-  * a channel that cannot draw passes the task to the next checked channel on the model's
-    chain (app/channels.chain), the same reserve clients fall back to; the card names it by
-    letter only. The unchecked last-resort reserve never draws.
+    stricter prompt (STRICT); a quick error (a refusal, a dropped connection) is asked once more
+    as it was;
+  * a channel that cannot draw, or runs out of time (TIMEOUT per try, BUDGET for the whole
+    drawing: on 2-dek one drawing waited 15 minutes), passes the task to the next channel on the
+    model's chain (app/channels.chain): the same `*-zaxira` and other reserves a user's request
+    falls back to. The drawing is shown under the model's name; which channel drew it is kept
+    in `via` and the log for the admin, never on the public page. The unchecked last-resort
+    reserve never draws (its credit is for users);
+  * a drawing cut off by a restart is drawn again in the same hour.
 
-Paying clients come first: a channel whose hourly check failed, or that answered less than
+Paying users come first: a channel whose hourly check failed, or that answered less than
 MIN_UPTIME of its checks over the last HEALTH_HOURS, gets no drawing. With no healthy channel
-the model skips the hour ("paused") and the page keeps showing its last good drawing, which
-retention never deletes.
+the model skips the hour ("paused").
+
+The card of a task that did not come out is never empty: it shows the model's last good drawing
+(the page names that drawing's own task and date). A drawing is never made up: every page shown
+came from the model's chain.
 
 Web-chat accounts never draw (owner's call 2026-11-30): on 30-noy at 00:40 UTC a drawing went
 to the DeepSeek web chat, its stream died after ~40 s, the source retried on every account and
-all three were locked ("invalid token"). A row whose own upstream is a web-chat account
-(deepseek-web/..., any `-web` source) is left out of `claim` altogether, like the economy
-models in the channel status; its card keeps the saved drawing. Its reserves may still draw.
+all three were locked ("invalid token"). A channel whose own upstream is a web-chat account
+(deepseek-web/..., any `-web` source, or a row in the `pelican_webchat` setting) is never asked;
+the model's other channels draw for it. A model with no other channel keeps its saved drawing.
 
 The pages are written by a model, so they are untrusted: the API serves each one with a CSP
 sandbox (scripts run in an opaque origin, no network, no cookies), and the frontend frames it
@@ -120,9 +129,13 @@ TICK = 60                # how often the loop asks whether a drawing is due
 FIRST_DELAY = 120        # after a restart, let the hourly check go first
 KEEP = 10                # drawings kept per model
 MAX_TOKENS = 16000
-TIMEOUT = 420.0          # one request
-READ_GAP = 150.0         # the longest silence inside a streamed answer
-BUDGET = 900.0           # every try of one drawing together
+# Measured on prod (2026-12-02): a good drawing takes 15-160 s, the slowest model ~4 min.
+TIMEOUT = 240.0          # one try
+READ_GAP = 90.0          # the longest silence inside a streamed answer
+BUDGET = 600.0           # every try of one drawing together, on every channel
+MIN_TRY = 45.0           # less time than this left: no new try
+QUICK = 60.0             # an error sooner than this is asked once more on the same channel
+RETRY_PAUSE = 5.0
 STALE = int(BUDGET) + 120    # a drawing still "running" after this was cut off by a restart
 HEALTH_HOURS = 24
 MIN_UPTIME = 0.75
@@ -166,6 +179,14 @@ def web_chat_models(db: Database) -> set:
 def web_chat(row, ids=frozenset()) -> bool:
     """Whether the row is served by a web-chat account (see the module note)."""
     return row["id"] in ids or bool(WEB_CHAT.search(row["upstream_name"] or ""))
+
+
+def drawable(db_or_rows, row, chat_ids) -> bool:
+    """Whether any channel on the row's chain may draw at all (not a web chat)."""
+    rows = db_or_rows if isinstance(db_or_rows, dict) else {r["id"]: r for r in db_or_rows.all("SELECT * FROM models")}
+    if row["id"] not in rows:
+        return False
+    return any(not web_chat(c, chat_ids) for c in channels.chain(rows, row["id"]))
 
 
 def models(db: Database, providers=channels.PROBED) -> list:
@@ -259,8 +280,10 @@ def claim(db: Database, providers, t: int | None = None):
         return None
     with db.tx() as c:
         c.execute("UPDATE pelican_runs SET ok=0, error='interrupted' WHERE ok IS NULL AND ts < ?", (t - STALE,))
+        # A drawing cut off by a restart does not count: the model draws again this hour.
         last = {r["model"]: int(r["ts"]) for r in c.execute(
-            "SELECT model, MAX(ts) AS ts FROM pelican_runs GROUP BY model").fetchall()}
+            "SELECT model, MAX(ts) AS ts FROM pelican_runs WHERE COALESCE(error, '') <> 'interrupted'"
+            " GROUP BY model").fetchall()}
         if c.execute("SELECT 1 FROM pelican_runs WHERE ok IS NULL LIMIT 1").fetchone():
             return None                       # one drawing at a time
         hour = t // INTERVAL * INTERVAL
@@ -275,8 +298,8 @@ def claim(db: Database, providers, t: int | None = None):
             return None
         chat_ids = web_chat_models(db)
         for row in due:
-            if web_chat(row, chat_ids):
-                continue                      # its row never draws; its reserves may (module note)
+            if not drawable(db, row, chat_ids):
+                continue                      # web chat only: it keeps its saved drawing (module note)
             usable = usable_channels(db, row, providers, t)
             usable = [u for u in usable if u[1]["provider"] in providers and not web_chat(u[1], chat_ids)]
             if not usable:
@@ -343,6 +366,29 @@ async def _ask(app, base: str, headers: dict, upstream: str, prompt: str, timeou
         return None, "timeout" if "timeout" in name else "no_answer"
 
 
+async def _channel(app, source: tuple, ch, prompt: str, started: float) -> tuple[str | None, str]:
+    """Up to two tries on one channel (module note). Returns (page, None) or (None, error code)."""
+    base, headers = source
+    ask, error = prompt, "no_answer"
+    for _ in range(2):
+        left = BUDGET - (time.monotonic() - started)
+        if left < MIN_TRY:
+            return None, error if error != "no_answer" else "timeout"
+        t0 = time.monotonic()
+        text, err = await _ask(app, base, headers, ch["upstream_name"], ask, min(TIMEOUT, left))
+        page = extract(text)
+        if page is not None:
+            return page, None
+        error = err or ("no_html" if text else "no_answer")
+        if error == "no_html":
+            ask = prompt + STRICT             # it announced its plan only: once more, stricter
+        elif error == "timeout" or time.monotonic() - t0 > QUICK:
+            break                             # a slow failure: the next channel gets the task
+        else:
+            await asyncio.sleep(RETRY_PAUSE)  # a quick refusal or a dropped connection: once more
+    return None, error
+
+
 async def draw_once(app) -> str | None:
     """Draw one due picture. Returns the model id, or None when nothing was drawn."""
     db = app.state.db
@@ -353,25 +399,20 @@ async def draw_once(app) -> str | None:
         return None
     run_id, row, key, usable = picked
     started = time.monotonic()
-    ok, page, error, via = False, None, "no_answer", 0
+    ok, page, error, via, tried = False, None, "no_answer", 0, []
     for i, ch in usable:
-        base, headers = sources[ch["provider"]]
-        for prompt in (PROMPT_BY_KEY[key][1], PROMPT_BY_KEY[key][1] + STRICT):
-            left = BUDGET - (time.monotonic() - started)
-            if left < 30:
-                break
-            text, err = await _ask(app, base, headers, ch["upstream_name"], prompt, min(TIMEOUT, left))
-            page = extract(text)
-            if page is not None:
-                ok, error, via = True, None, i
-                break
-            error = err or ("no_html" if text else "no_answer")
-            if error != "no_html":
-                break                 # the channel failed: the stricter prompt would not help
-        if ok:
+        if BUDGET - (time.monotonic() - started) < MIN_TRY:
             break
+        page, err = await _channel(app, sources[ch["provider"]], ch, PROMPT_BY_KEY[key][1], started)
+        tried.append(f"{ch['id']}:{err or 'ok'}")
+        if page is not None:
+            ok, error, via = True, None, i
+            break
+        error = err
     ms = round((time.monotonic() - started) * 1000)
     await run_in_threadpool(finish, db, run_id, row["id"], ok, ms, page, error, via)
+    # Which channel drew it is for the admin only (the log and `via`), never the public page.
+    log.info("pelican %s %s: %s (%.0f s)", row["id"], key, " -> ".join(tried) or "no channel", ms / 1000)
     return row["id"]
 
 
@@ -379,9 +420,7 @@ async def loop(app) -> None:
     await asyncio.sleep(FIRST_DELAY)
     while True:
         try:
-            mid = await draw_once(app)
-            if mid:
-                log.info("pelican drawing: %s", mid)
+            await draw_once(app)              # logs what it drew
         except Exception as e:
             log.warning("pelican drawing: %s", type(e).__name__)
         await asyncio.sleep(TICK)
@@ -390,6 +429,7 @@ async def loop(app) -> None:
 def build(db: Database, t: int | None = None) -> dict:
     t = int(t or time.time())
     rows = models(db)
+    all_rows = {r["id"]: r for r in db.all("SELECT * FROM models")}
     chat_ids = web_chat_models(db)
     ids = [r["id"] for r in rows]
     runs: dict[str, list] = {}
@@ -405,7 +445,6 @@ def build(db: Database, t: int | None = None) -> dict:
             lst.append({"id": int(x["id"]), "ts": int(x["ts"]), "ok": ok,
                         "prompt": x["prompt"] if x["prompt"] in PROMPT_BY_KEY else PROMPTS[0][0],
                         "duration_ms": x["duration_ms"],
-                        "channel": chr(ord("A") + int(x["via"])) if ok and x["via"] else None,
                         "error": None if ok is not False else ("http" if err.startswith("http_") else
                                                                  err if err in ERRORS else "no_answer"),
                         "status": err[5:] if ok is False and err.startswith("http_") else None})
@@ -437,7 +476,10 @@ def build(db: Database, t: int | None = None) -> dict:
         drawn = sorted(best.values(), key=lambda x: (x["ts"], x["id"]), reverse=True)
         paused = next((x for x in mine if x["error"] == "paused"), None)
         saved = next((x for x in drawn if x["ok"]), None)
-        state = ("webchat" if web_chat(r, chat_ids) else
+        # A task that did not come out shows the model's last good drawing (module note).
+        drawn = [x if x["ok"] or not saved else
+                 {**x, "shown": {k: saved[k] for k in ("id", "ts", "prompt", "duration_ms")}} for x in drawn]
+        state = ("webchat" if not drawable(all_rows, r, chat_ids) else
                  "drawing" if mine and mine[0]["ok"] is None else
                  "paused" if mine and mine[0] is paused else
                  "none" if not attempts else "ok" if attempts[0]["ok"] else "fail")

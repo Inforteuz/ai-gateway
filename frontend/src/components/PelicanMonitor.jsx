@@ -3,9 +3,11 @@
 // side by side. A model that got worse, or was swapped for a
 // weaker one, shows it at a glance. Data: /portal/status/pelican (backend app/pelican.py).
 //
-// A model whose channels are unwell skips its hour ("paused", so paying clients keep the
-// capacity); its last good drawing stays on the page with its date. Failures in a row share
-// one card, so a bad day does not push the drawings out of sight.
+// A model whose channels are unwell skips its hour ("paused", so paying users keep the
+// capacity). A card is never empty (owner's call 2026-12-03): a task that did not come out
+// shows the model's last good drawing (`run.shown`), named by that drawing's own task and date,
+// never passed off as the missing one. Which channel drew a picture is never shown here.
+// Failures in a row share one card, so a bad day does not push the drawings out of sight.
 //
 // The drawings are pages written by a model: they are framed from the API, which serves them
 // with a CSP sandbox, and the iframe is sandboxed too (scripts only, never same-origin).
@@ -37,7 +39,21 @@ function failText(run) {
   return tr(ERROR_TEXT[run.error] || ERROR_TEXT.no_answer)
 }
 
+function Frame({ id, label }) {
+  return <iframe src={artUrl(id)} title={label} sandbox="allow-scripts" loading="lazy" tabIndex={-1} referrerPolicy="no-referrer" />
+}
+
+const lower = (t) => t.charAt(0).toLocaleLowerCase() + t.slice(1)
+
 function Thumb({ run, label, count }) {
+  if (!run.ok && run.shown) {
+    return (
+      <div className="pel-thumb pel-thumb--stand-in">
+        <Frame id={run.shown.id} label={label} />
+        <span className="pel-thumb__chip">{tr('Oxirgi yaxshi rasmi')}</span>
+      </div>
+    )
+  }
   if (!run.ok) {
     return (
       <div className="pel-thumb pel-thumb--fail">
@@ -49,13 +65,15 @@ function Thumb({ run, label, count }) {
   }
   return (
     <div className="pel-thumb">
-      <iframe src={artUrl(run.id)} title={label} sandbox="allow-scripts" loading="lazy" tabIndex={-1} referrerPolicy="no-referrer" />
+      <Frame id={run.id} label={label} />
     </div>
   )
 }
 
-function ArtCard({ run, model, latest, saved, count, task, onOpen }) {
-  const label = tr('{v0}: {v1}', { v0: model.display_name, v1: tr(task.title) })
+function ArtCard({ run, model, latest, saved, count, task, tasks, onOpen }) {
+  const shown = run.ok ? run : run.shown            // what the card's picture really is
+  const shownTask = run.ok ? task : (shown && tasks[shown.prompt]) || {}
+  const label = tr('{v0}: {v1}', { v0: model.display_name, v1: tr(shownTask.title || task.title) })
   const badge = saved ? tr('Saqlangan') : latest ? tr('Eng so‘nggi') : null
   const body = (
     <>
@@ -69,16 +87,27 @@ function ArtCard({ run, model, latest, saved, count, task, onOpen }) {
           <span className="pel-card__time">{fmtDateTime(run.ts)}</span>
           {badge && <span className="pel-latest">{badge}</span>}
         </div>
-        <div className="pel-card__row pel-card__row--dim">
-          <span>{run.channel ? tr('Kanal {v0}', { v0: run.channel }) : model.display_name}</span>
-          <span className="num">{fmtTook(run.duration_ms)}</span>
-        </div>
+        {run.ok ? (
+          <div className="pel-card__row pel-card__row--dim">
+            <span>{model.display_name}</span>
+            <span className="num">{fmtTook(run.duration_ms)}</span>
+          </div>
+        ) : (
+          <>
+            <div className="pel-card__row pel-card__row--fail"><span>{tr('Chizmadi: {v0}', { v0: lower(failText(run)) })}</span></div>
+            {shown && (
+              <div className="pel-card__row pel-card__row--dim">
+                <span className="pel-card__shown">{tr('Rasmda: {v0}, {v1}', { v0: tr(shownTask.title || ''), v1: fmtDateTime(shown.ts) })}</span>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </>
   )
-  if (!run.ok) return <article className="pel-card is-fail">{body}</article>
+  if (!shown) return <article className="pel-card is-fail">{body}</article>
   return (
-    <button type="button" className="pel-card" onClick={() => onOpen(run, model, task)} aria-label={tr('{v0}, {v1}: kattalashtirish', { v0: model.display_name, v1: fmtDateTime(run.ts) })}>
+    <button type="button" className={`pel-card${run.ok ? '' : ' is-stand-in'}`} onClick={() => onOpen(shown, model, shownTask)} aria-label={tr('{v0}, {v1}: kattalashtirish', { v0: label, v1: fmtDateTime(shown.ts) })}>
       {body}
     </button>
   )
@@ -109,7 +138,7 @@ function Strip({ model, tasks, onOpen }) {
     <div className="pel-strip">
       {items.map((x, i) => (
         <ArtCard key={x.run.id} run={x.run} model={model} latest={i === 0} saved={x.saved} count={x.count}
-          task={tasks[x.run.prompt] || {}} onOpen={onOpen} />
+          task={tasks[x.run.prompt] || {}} tasks={tasks} onOpen={onOpen} />
       ))}
     </div>
   )
@@ -174,7 +203,7 @@ function Group({ group, layout, tasks, onOpen }) {
             )}
             {m.state === 'paused' && (
               <p className="pel-note">
-                {tr('Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati mijozlar so‘rovlariga qoldirildi.', { v0: fmtTime(m.paused_at).slice(0, 5) })}
+                {tr('Soat {v0} dagi chizish o‘tkazib yuborildi: model hozir beqaror, uning quvvati foydalanuvchilar so‘rovlariga qoldirildi.', { v0: fmtTime(m.paused_at).slice(0, 5) })}
               </p>
             )}
             <Strip model={m} tasks={tasks} onOpen={onOpen} />

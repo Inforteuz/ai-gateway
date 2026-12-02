@@ -2769,6 +2769,13 @@ button.pel-card:focus-visible { outline: 2px solid var(--primary); outline-offse
   background: var(--bg-sunken); color: var(--fg-muted); font-size: 0.8rem;
 }
 .pel-thumb--fail b { color: var(--danger); font-size: 0.9rem; }
+/* A task that did not come out: the model's last good drawing, marked as such. */
+.pel-thumb__chip {
+  position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 999px;
+  background: rgb(15 23 42 / 0.78); color: #fff; font-size: 0.72rem; font-weight: 600; line-height: 1.5;
+}
+.pel-card__row--fail { color: var(--danger); font-size: 0.78rem; }
+.pel-card__shown { overflow-wrap: anywhere; }
 .pel-card__meta { display: grid; gap: 4px; padding: 10px 12px 12px; }
 .pel-card__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.82rem; }
 .pel-card__row b { font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
