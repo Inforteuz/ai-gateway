@@ -50,6 +50,10 @@ APPROVE_ALWAYS = ["Всегда одобрять в проекте", "Always app
 NO_CREDITS = ["недостаточно бонус", "not enough credit", "out of credits", "сменить тарифный план", "upgrade your plan"]
 UPLOAD = ["Загрузить", "Upload"]
 ADD_TO_PROMPT = ["Добавить в запрос", "Add to prompt"]
+# Shown when an image is uploaded ("Права на использование этого изображения ... Отмена / Принимаю").
+# The owner chose on 2026-12-03 that the adapter accepts it on the cluster's Flow accounts.
+IMAGE_RIGHTS = ["Права на использование этого изображения", "Rights to use this image", "image usage rights"]
+ACCEPT_RIGHTS = ["Принимаю", "I agree", "Agree", "Accept"]
 NEW_PROJECT = ["Новый проект", "New project"]
 # The agent's own failure reply (measured on one account: "Something went wrong. Please try again.")
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
@@ -230,18 +234,34 @@ class FlowAdapter(BaseAIAdapter):
                 return msg.get("params") or {}
         return None
 
+    # "open" / "closed" for the composer's media picker button, "clicked" after pressing it, null if absent
+    PICKER_BUTTON_JS = """(() => { const press = %s;
+        let box = document.querySelector('[contenteditable="true"]');
+        for (let i = 0; box && i < 8; i++, box = box.parentElement) {
+            const b = Array.from(box.querySelectorAll('button')).find(x =>
+                /ингредиент|ingredient/i.test(x.getAttribute('aria-label') || '') || (x.innerText || '').trim() === 'add');
+            if (!b) continue;
+            const open = (b.innerText || '').trim() === 'close';
+            if (press) { b.click(); return 'clicked'; }
+            return open ? 'open' : 'closed';
+        }
+        return null; })()"""
+
+    async def close_picker(self, ws) -> None:
+        """Closes a media picker left open by an earlier, interrupted request."""
+        if await self._js(ws, self.PICKER_BUTTON_JS % "false") == "open":
+            await self._js(ws, self.PICKER_BUTTON_JS % "true")
+            await asyncio.sleep(0.5)
+
     async def attach_image(self, ws, path: str, timeout: float = 45.0) -> None:
         """Uploads `path` through the composer's media picker and adds it to the prompt."""
-        # The composer's "+" is an icon button whose text is the ligature "add". The page header
-        # has another one, so look for it in the composer's own container, walking up from it.
-        opened = await self._js(ws, """(() => {
-            let box = document.querySelector('[contenteditable="true"]');
-            for (let i = 0; box && i < 8; i++, box = box.parentElement) {
-                const b = Array.from(box.querySelectorAll('button')).find(x => (x.innerText || '').trim() === 'add');
-                if (b) { b.click(); return true; }
-            }
-            return false; })()""")
-        if not opened:
+        # The composer's "+" is an icon button whose text is the ligature "add" ("close" while the
+        # picker is open) and whose label is "Добавить ингредиенты..." / "Add ingredients...". The
+        # page header has another "add", so look in the composer's own container, walking up from it.
+        state = await self._js(ws, self.PICKER_BUTTON_JS % "false")
+        if state == "closed":
+            state = await self._js(ws, self.PICKER_BUTTON_JS % "true")
+        if state not in ("clicked", "open"):
             raise FlowError("image_upload_failed", "Flow attach button not found")
         if not await self.wait_until(ws, "document.body.innerText.includes('Загрузить') || document.body.innerText.includes('Upload')", 8):
             raise FlowError("image_upload_failed", "Flow media picker did not open")
@@ -263,9 +283,23 @@ class FlowAdapter(BaseAIAdapter):
         name = os.path.basename(path)
         await self.wait_until(ws, f"document.body.innerText.includes({json.dumps(name[:20])}) || "
                                   "!!document.querySelector('img[src^=\"blob:\"]')", timeout)
+        await self._accept_image_rights(ws, wait=1.5)
         if not await cdp.click_text(ws, ADD_TO_PROMPT, timeout=10):
             raise FlowError("image_upload_failed", "Flow did not accept the image")
+        await self._accept_image_rights(ws, wait=4.0)
         await asyncio.sleep(1.0)
+
+    async def _accept_image_rights(self, ws, wait: float) -> bool:
+        """Accepts the image-rights dialog when Flow shows it (owner's call 2026-12-03).
+        Left open, it sits over the composer and the prompt is never sent."""
+        shown = f"{json.dumps(IMAGE_RIGHTS)}.some(t => document.body.innerText.toLowerCase().includes(t.toLowerCase()))"
+        if not await self.wait_until(ws, shown, wait, interval=0.25):
+            return False
+        if not await cdp.click_text(ws, ACCEPT_RIGHTS, timeout=5):
+            raise FlowError("image_upload_failed", "Flow image-rights dialog has no accept button")
+        await self.wait_until(ws, f"!({shown})", 5, interval=0.25)
+        log.info("flow: accepted the image-rights dialog")
+        return True
 
     # --- generation ----------------------------------------------------------------------------
     SEND_POS_JS = """(() => {
@@ -284,10 +318,7 @@ class FlowAdapter(BaseAIAdapter):
         """
         # Measured: in a background tab (the Gemini tab of the same browser in front) the prompt is
         # typed but "Start generation" ignores the click. Bring the Flow tab to the front first.
-        try:
-            await cdp.call(ws, "Page.bringToFront", timeout=5)
-        except Exception:
-            pass
+        await self._to_front(ws)
         ok = await self._js(ws, f"""(() => {{ const c = document.querySelector({json.dumps(COMPOSER)});
             if (!c) return false; c.focus(); return true; }})()""")
         if not ok:
@@ -302,13 +333,27 @@ class FlowAdapter(BaseAIAdapter):
                 await asyncio.sleep(0.25)
         if not pos:
             raise FlowError("generation_not_started", "Flow send button stayed disabled")
+        # 2026-12-02: a script click (element.click()) followed by a mouse click left the prompt in
+        # place, while a real mouse click on the visible tab started the clip at once. So: make sure
+        # the tab is in front, click like a user, and keep the script click as the fallback.
+        await self._to_front(ws)
+        await cdp.click_at(ws, pos["x"], pos["y"])
+        if await self.wait_until(ws, f"!({self.COMPOSER_TEXT_JS})", 5):
+            return
+        await self._to_front(ws)
         await self._js(ws, """(() => { const b = Array.from(document.querySelectorAll('button')).reverse()
             .find(x => /arrow_forward/.test(x.innerText || '') && !x.disabled); if (b) b.click(); return !!b; })()""")
-        if await self.wait_until(ws, f"!({self.COMPOSER_TEXT_JS})", 4):
-            return
-        await cdp.click_at(ws, pos["x"], pos["y"])
         if not await self.wait_until(ws, f"!({self.COMPOSER_TEXT_JS})", 6):
-            raise FlowError("generation_not_started", "Flow did not take the prompt")
+            vis = await self._js(ws, "document.visibilityState")
+            raise FlowError("generation_not_started", f"Flow did not take the prompt (tab {vis})")
+
+    async def _to_front(self, ws, timeout: float = 5.0) -> bool:
+        """Brings the Flow tab to the front and waits until the page reports itself visible."""
+        try:
+            await cdp.call(ws, "Page.bringToFront", timeout=5)
+        except Exception:
+            pass
+        return await self.wait_until(ws, "document.visibilityState === 'visible'", timeout, interval=0.25)
 
     async def generate_video(self, ws, prompt: str, *, image_path: Optional[str] = None,
                              model_label: str = "Veo 3.1 Lite", aspect: str = "16:9",
@@ -320,7 +365,11 @@ class FlowAdapter(BaseAIAdapter):
         # Counted BEFORE sending: an approval or error left over from an earlier prompt must never be acted on
         errors_before = await self._agent_errors(ws)
         approvals_before = await self._approvals(ws)
+        if not image_path:
+            await self.close_picker(ws)
         if image_path:
+            # 2026-12-02: "Flow did not open a file chooser" came from a background tab, like the send
+            await self._to_front(ws)
             await self.attach_image(ws, image_path)
         # Explicit and short: the agent otherwise brainstorms variations (slower, more credits)
         await self._send(ws, f"Generate exactly 1 video with {model_label}, aspect ratio {aspect}. "
