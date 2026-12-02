@@ -975,3 +975,13 @@
   .console .metric b { font-size: 1.2rem; }
   .console .metric .label, .console .metric .trend { overflow-wrap: anywhere; hyphens: auto; }
 }
+
+/* ---------- narrow cards put the icon above the figure ----------
+   Five cards in a row at ~1000-1300 px leave ~90 px beside the icon, and "5 904 129"
+   (no wrapping, see above) ran out of the card. Each card measures itself: below 250 px
+   the icon goes on its own row and the figure gets the card's whole width. */
+.console .metric-grid > .metric, .console .stat-grid > .metric { container-type: inline-size; }
+@container (max-width: 250px) {
+  .console .metric > .metric-ico { grid-row: auto; grid-column: 1 / -1; width: 36px; height: 36px; border-radius: 10px; margin-bottom: 4px; }
+  .console .metric > :not(.metric-ico) { grid-column: 1 / -1; }
+}
