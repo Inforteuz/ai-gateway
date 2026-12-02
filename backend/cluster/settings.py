@@ -24,6 +24,10 @@ PORT = int(os.getenv("SF_CLUSTER_PORT", "8800"))
 API_KEY = os.getenv("SF_CLUSTER_API_KEY", "")
 SEARCH_URL = os.getenv("SF_CLUSTER_SEARCH_URL", "").strip()
 SEARCH_TIMEOUT = float(os.getenv("SF_CLUSTER_SEARCH_TIMEOUT", "10"))
+# Keyless public search API that tops up the results when SearXNG gives too few usable links
+# (its engines get blocked or return redirect links). Only the query is sent. "" turns it off.
+SEARCH_FALLBACK_URL = os.getenv("SF_CLUSTER_SEARCH_FALLBACK_URL", "https://api.keenable.ai/v1/search/public").strip()
+SEARCH_FALLBACK_TITLE = os.getenv("SF_CLUSTER_SEARCH_FALLBACK_TITLE", "ai-gateway").strip()
 
 # CDP ports (running Chromium instances)
 CDP_PORTS = [int(p) for p in os.getenv("SF_CLUSTER_CDP_PORTS", "9222,9223,9224,9225").split(",") if p.strip()]
