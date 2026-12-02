@@ -596,7 +596,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     if len(raw) > cfg.max_body_bytes and not count_attachments(body):
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
 
-    model_id = force_model or body.get("model")
+    model_id = directions.current(force_model or body.get("model"))
     ctx["model"] = price_source["id"] if force_model and price_source else (
         model_id if isinstance(model_id, str) and model_id and not catalog.reserved_id(model_id) else "-"
     )

@@ -20,9 +20,18 @@ class Direction:
 
 DIRECTIONS: dict[str, Direction] = {}
 LEGACY: dict[str, str] = {}
+# Renamed catalog ids: the old name keeps working and resolves to the new row.
+# Fable took the Claude naming scheme on 2026-12-02 (owner's call).
+RENAMED: dict[str, str] = {"fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2"}
+
+
+def current(model_id):
+    """The current catalog id for a renamed one; anything else unchanged."""
+    return RENAMED.get(model_id, model_id) if isinstance(model_id, str) else model_id
 
 
 def resolve(model_id: str) -> tuple[str, str]:
+    model_id = current(model_id)
     d = DIRECTIONS.get(model_id)
     return (d.primary, d.id) if d else (model_id, model_id)
 

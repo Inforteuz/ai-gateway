@@ -20,8 +20,8 @@ def forced_variant(model_id: str) -> str | None:
 
 
 _FABLE_VARIANTS = {
-    "fable-5.1": "Qwen3.8-Max",
-    "fable-5.2": "Qwen4-Max",
+    "claude-fable-5-1": "Qwen3.8-Max",
+    "claude-fable-5-2": "Qwen4-Max",
 }
 
 
@@ -34,8 +34,8 @@ def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) 
     12,017.70 UZS/USD on 2026-11-28, rounded down to whole som.
     """
     aliases = (
-        ("fable-5.1", "Fable 5.1", 80_118, 400_590),
-        ("fable-5.2", "Fable 5.2", 64_094, 320_472),
+        ("claude-fable-5-1", "Fable 5.1", 80_118, 400_590),
+        ("claude-fable-5-2", "Fable 5.2", 64_094, 320_472),
     )
     with db.tx() as c:
         for model_id, name, price_in, price_out in aliases:
@@ -56,7 +56,7 @@ def provision_fable_aliases(db, *, reprice: bool = False, enable: bool = False) 
 
 
 # Fable leads its family wherever the catalog is listed (owner's call 2026-12-01).
-LEAD_PREFIXES = ("fable-",)
+LEAD_PREFIXES = ("claude-fable-",)
 
 
 def display_order(model_id: str) -> tuple:

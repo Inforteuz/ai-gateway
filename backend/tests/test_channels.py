@@ -127,12 +127,12 @@ def test_economy_and_media_cards_come_from_real_traffic(env):
 
 def test_hidden_and_switched_off_models_get_no_card(env):
     add_model(env, "claude-haiku-5-5", upstream="claude-haiku-5-5", provider="omni")
-    add_model(env, "fable-5.2", upstream="qwen4-max", provider="external", enabled=0)
+    add_model(env, "claude-fable-5-2", upstream="qwen4-max", provider="external", enabled=0)
     add_model(env, "reserve-accidentally-listed", provider="omni")
     add_model(env, "gemini-zaxira", upstream="gemini-3.5-flash", provider="pool", listed=0)
     _, by = cards(env)
     assert "claude-haiku-5-5" in by
-    assert not {"fable-5.2", "reserve-accidentally-listed", "gemini-zaxira"} & set(by)
+    assert not {"claude-fable-5-2", "reserve-accidentally-listed", "gemini-zaxira"} & set(by)
 
 
 def test_a_month_of_checks_is_kept(env):
@@ -177,12 +177,12 @@ def test_answers_through_the_unchecked_last_reserve_show_degraded(env):
 def test_fable_leads_the_claude_family(env):
     """Owner's call 2026-12-01: Fable comes first in its family on the status page and in the catalog."""
     for mid, provider in (("claude-haiku-5-5", "omni"), ("claude-opus-5-5", "omni"),
-                          ("fable-5.2", "cluster"), ("fable-5.1", "cluster")):
+                          ("claude-fable-5-2", "cluster"), ("claude-fable-5-1", "cluster")):
         add_model(env, mid, upstream="qwen" if provider == "cluster" else mid, provider=provider)
     with env.db.tx() as c:
-        c.execute("UPDATE models SET family='claude' WHERE id LIKE 'fable-%' OR id LIKE 'claude-%'")
+        c.execute("UPDATE models SET family='claude' WHERE id LIKE 'claude-fable-%' OR id LIKE 'claude-%'")
     data = channels.build(env.db)
     claude = next(g for g in data["groups"] if g["family"] == "claude")
-    assert [x["id"] for x in claude["items"]] == ["fable-5.1", "fable-5.2", "claude-haiku-5-5", "claude-opus-5-5"]
+    assert [x["id"] for x in claude["items"]] == ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5"]
     listed = [m["id"] for m in env.client.get("/portal/models").json()["items"]]
-    assert listed[:2] == ["fable-5.1", "fable-5.2"]
+    assert listed[:2] == ["claude-fable-5-1", "claude-fable-5-2"]

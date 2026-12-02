@@ -58,7 +58,7 @@ def own_identity_note(model: dict) -> str | None:
 
     A backup row (`<id>-zaxira`) carries the same family and serves the same model on another
     provider, so it gets the same line; its display name only loses the " (zaxira)" suffix."""
-    if model.get("id") in ("fable-5.1", "fable-5.2"):
+    if model.get("id") in ("claude-fable-5-1", "claude-fable-5-2"):
         return catalog_identity_note(model["display_name"])
     maker = MAKERS.get((model.get("family") or "").lower())
     if not maker:
