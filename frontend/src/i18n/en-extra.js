@@ -2096,4 +2096,9 @@ export default {
   "Yechmadi": "Not solved",
   "Yig'ish": "Collapse",
   "Hammasini ko‘rsatish ({v0})": "Show all ({v0})",
+  "Vaqtincha mavjud emas": "Temporarily unavailable",
+  "Model vaqtincha mavjud emas": "This model is temporarily unavailable",
+  "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Its latest requests failed, so the model is switched off for now. It comes back on its own once it works again; choose another model meanwhile.",
+  "api.err.model_temporarily_unavailable": "This model is temporarily unavailable: its latest requests failed. It comes back on its own once it works again; choose another model for now.",
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model temporarily switched off: its latest requests failed"
 }

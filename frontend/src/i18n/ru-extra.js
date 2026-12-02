@@ -2096,4 +2096,9 @@ export default {
   "Yechmadi": "Не решила",
   "Yig'ish": "Свернуть",
   "Hammasini ko‘rsatish ({v0})": "Показать все ({v0})",
+  "Vaqtincha mavjud emas": "Временно недоступна",
+  "Model vaqtincha mavjud emas": "Модель временно недоступна",
+  "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Последние запросы к модели завершились ошибкой, поэтому она временно отключена. Модель включится сама, когда снова заработает; пока выберите другую.",
+  "api.err.model_temporarily_unavailable": "Модель временно недоступна: последние запросы завершились ошибкой. Она включится сама, когда снова заработает; пока выберите другую модель.",
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Модель временно отключена: последние запросы завершились ошибкой"
 }

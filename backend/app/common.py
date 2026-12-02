@@ -50,6 +50,8 @@ API_ERRORS_EN = {
     "model_not_found": "The requested model does not exist.",
     "model_offline": "The requested model is offline.",
     "model_unavailable": "The requested model is unavailable right now.",
+    "model_temporarily_unavailable": "This model is temporarily unavailable: its latest requests failed. "
+                                     "It comes back on its own once it works again.",
     "model_busy": "The model is busy. Try again shortly.",
     "queue_full": "The queue for this model is full. Try again shortly.",
     # money and limits

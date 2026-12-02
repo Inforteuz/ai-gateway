@@ -159,13 +159,16 @@ IMAGE_PRO_UPSTREAM = "image-pro"
 
 
 def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
-                 health: dict | None = None, *, local_outage_cover: bool = False) -> dict:
+                 health: dict | None = None, *, local_outage_cover: bool = False,
+                 unavailable: dict | None = None) -> dict:
     """Public description. The internal name (upstream_name), provider and parameter count are NOT included.
 
     `maintenance` — maintenance flagged manually by an administrator (planned).
     `health` — current state from monitoring (`up`/`down`/`unknown`). The two are
     INTENTIONALLY separate: a model can be down without announced maintenance,
     and vice versa.
+    `unavailable` — models switched off automatically because their latest requests all
+    failed (app/model_gate.py); requests to them are refused until they work again.
     """
     third_party_provider = r["provider"] in ("external", "cluster", "pool", "omni")
     checked = bool(r["refine"])
@@ -207,7 +210,9 @@ def public_model(r, hard_max: int, maintenance: frozenset = frozenset(),
         # The model works but is temporarily unreliable — let users know in
         # advance instead of waiting for requests to fail.
         "maintenance": r["id"] in maintenance,
-        "health": (health or {}).get(r["id"], "unknown"),
+        "health": "down" if r["id"] in (unavailable or {}) else (health or {}).get(r["id"], "unknown"),
+        # Switched off automatically for now; it comes back on its own once it works again
+        "unavailable": r["id"] in (unavailable or {}),
         "id": r["id"], "display_name": r["display_name"], "description": r["description"],
         # Brand group the catalog lists the model under; "" = ungrouped.
         "family": _get(r, "family"),
@@ -261,15 +266,16 @@ def is_free(r, free_mode: bool) -> bool:
 
 def openai_model(r, hard_max: int, free: bool = False,
                  maintenance: frozenset = frozenset(), health: dict | None = None, *,
-                 local_outage_cover: bool = False) -> dict:
-    m = public_model(r, hard_max, maintenance, health, local_outage_cover=local_outage_cover)
+                 local_outage_cover: bool = False, unavailable: dict | None = None) -> dict:
+    m = public_model(r, hard_max, maintenance, health, local_outage_cover=local_outage_cover,
+                     unavailable=unavailable)
     free = is_free(r, free)
     return {
         "id": m["id"], "object": "model", "created": r["created_at"], "owned_by": "gateway",
         "display_name": m["display_name"], "description": m["description"], "family": m["family"],
         "context_window": m["context_window"], "max_output_tokens": m["max_output_tokens"],
         "capabilities": m["capabilities"], "data_processing": m["data_processing"],
-        "maintenance": m["maintenance"], "health": m["health"],
+        "maintenance": m["maintenance"], "health": m["health"], "unavailable": m["unavailable"],
         **({"verification": m["verification"]} if "verification" in m else {}),
         **({"outage_data_processing": m["outage_data_processing"]} if "outage_data_processing" in m else {}),
         "pricing": {"currency": "UZS", "free": free,

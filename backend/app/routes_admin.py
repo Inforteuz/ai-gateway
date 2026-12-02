@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, captcha, fx, security, topup_telegram, topups
+from . import audit, captcha, fx, model_gate, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -594,6 +594,8 @@ class SettingsIn(BaseModel):
     # Temporarily unreliable models (comma-separated): shown to users as
     # "maintenance in progress"
     maintenance_models: str | None = Field(default=None, max_length=400)
+    # Never switched off automatically (app/model_gate.py); "*" = the automatic switch-off is off
+    auto_disable_exempt: str | None = Field(default=None, max_length=400)
     # Sunset date for legacy model names (model-1.0 … 4.0) (YYYY-MM-DD); empty = not announced (app/directions.py)
     legacy_models_sunset: str | None = Field(default=None, pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     # Date the public status page starts counting from (YYYY-MM-DD); empty = no limit
@@ -681,6 +683,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "omni_cover_local": s.get("omni_cover_local", "1"),
             "omni_image_share": s.get("omni_image_share", "50"),
             "maintenance_models": s.get("maintenance_models", ""),
+            "auto_disable_exempt": s.get("auto_disable_exempt", ""),
             "site_base_url": s.get("site_base_url", ""),
             "google_client_id": s.get("google_client_id", ""),
             "google_client_secret_set": bool(s.get("google_client_secret")),  # the secret itself is never returned
@@ -708,7 +711,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             # converted. A "not in the list means number" rule would make
             # every new text setting crash this page with a 500.
             **{k: _int_or_text(v) for k, v in s.items()
-               if k not in text_keys and k != "maintenance_models"}}
+               if k not in text_keys and k not in ("maintenance_models", "auto_disable_exempt", model_gate.WORKERS_KEY)}}
 
 
 def _int_or_text(value: str):
@@ -757,6 +760,8 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
               "site_base_url", "google_client_id", "google_client_secret"):
         if k in changes:
             changes[k] = changes[k].strip()
+    if "auto_disable_exempt" in changes:
+        changes["auto_disable_exempt"] = ",".join(m.strip() for m in changes["auto_disable_exempt"].split(",") if m.strip())
     if "free_daily_limit_models" in changes:
         changes["free_daily_limit_models"] = ",".join(m.strip() for m in changes["free_daily_limit_models"].split(",") if m.strip())
     if "topup_tg_chat_id" in changes:
@@ -782,6 +787,8 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
         raise ApiError(400, "invalid_limits", "Standart max_tokens yuqori chegaradan oshmasligi kerak.")
     for k, v in changes.items():
         db.set_setting(k, "1" if v is True else "0" if v is False else str(v))
+    if "auto_disable_exempt" in changes:
+        model_gate.forget()          # the exemption counts from the next request, not in 20 s
     return get_settings(request, db)
 
 

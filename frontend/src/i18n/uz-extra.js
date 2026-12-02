@@ -2096,4 +2096,9 @@ export default {
   "Yechmadi": "Yechmadi",
   "Yig'ish": "Yig'ish",
   "Hammasini ko‘rsatish ({v0})": "Hammasini ko‘rsatish ({v0})",
+  "Vaqtincha mavjud emas": "Vaqtincha mavjud emas",
+  "Model vaqtincha mavjud emas": "Model vaqtincha mavjud emas",
+  "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.": "Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.",
+  "api.err.model_temporarily_unavailable": "Bu model vaqtincha ishlamayapti: oxirgi so'rovlar yiqildi. Model qayta ishlaganda o'zi yonadi, hozircha boshqa modelni tanlang.",
+  "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan": "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan"
 }

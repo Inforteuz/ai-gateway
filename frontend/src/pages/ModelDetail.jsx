@@ -103,6 +103,13 @@ export default function ModelDetail() {
         </div>
       )}
 
+      {m.unavailable && (
+        <div className="panel" style={{ borderColor: 'var(--warn)', marginBottom: 14 }}>
+          <b className="small">{tr("Model vaqtincha mavjud emas")}</b>
+          <p className="muted small" style={{ margin: '4px 0 0' }}>{tr("Oxirgi so'rovlar yiqildi, shuning uchun model vaqtincha o'chirildi. U qayta ishlaganda o'zi yonadi; hozircha boshqa modelni tanlang.")}</p>
+        </div>
+      )}
+
       {isVideoModel(m) ? (
       <div className="metric-grid">
         <div className="metric">

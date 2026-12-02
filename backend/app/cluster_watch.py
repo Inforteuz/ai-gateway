@@ -26,7 +26,7 @@ from typing import Any
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import audit, monitor
+from . import audit, model_gate, monitor
 from .db import Database, now
 
 log = logging.getLogger("cluster_watch")
@@ -153,10 +153,20 @@ async def _check(app) -> None:
     try:
         r = await app.state.cluster_http.get(f"{base}/cluster/status", headers=headers, timeout=20.0)
         r.raise_for_status()
-        health = r.json().get("health", {})
+        data = r.json()
+        health = data.get("health", {})
     except Exception as e:
         log.warning("could not read cluster status: %s", type(e).__name__)
         return
+
+    # Usable tabs per upstream: a tab that becomes usable again lets a switched-off model back on
+    # (app/model_gate.py). Only the tab list is read here; nothing is sent to the browsers.
+    try:
+        gained = await run_in_threadpool(model_gate.note_workers, db, model_gate.ready_tabs(data.get("workers")))
+        if gained:
+            log.info("usable tabs came back: %s", ", ".join(gained))
+    except Exception as e:
+        log.warning("could not note usable tabs: %s", type(e).__name__)
 
     by_model: dict[str, dict] = health.get("by_model", {})
     # Upstreams that need operator action (login/quota). They are counted in

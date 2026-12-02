@@ -79,6 +79,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Temporarily unreliable models: they stay listed but are shown to users
     # as "under maintenance". Comma-separated IDs.
     "maintenance_models": "",
+    # Models never switched off automatically when their requests keep failing (app/model_gate.py).
+    # Comma-separated IDs; "*" turns the automatic switch-off off for every model.
+    "auto_disable_exempt": "",
     # Fallback model inside the provider (currently Qwen): when the primary model says "high demand",
     # the request runs on the fallback and the response carries gateway.fallback_model. "1" = enabled.
     "cluster_fallback_enabled": "0",

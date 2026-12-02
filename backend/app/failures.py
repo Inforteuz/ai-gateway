@@ -39,6 +39,7 @@ ERROR_LABELS = {
     "rate_limit_exceeded": "Daqiqalik so'rov chegarasi oshgan",
     "too_many_concurrent": "Bir vaqtdagi so'rovlar chegarasi oshgan",
     "model_not_found": "Model topilmadi",
+    "model_temporarily_unavailable": "Model vaqtincha o'chirilgan: oxirgi so'rovlar yiqilgan",
     "invalid_json": "JSON noto'g'ri",
     "invalid_messages": "messages noto'g'ri",
     "invalid_prompt": "prompt berilmagan",

@@ -277,7 +277,7 @@ export default function Playground() {
   const [balance, setBalance] = useState(null)
   const shownBalance = useTicker(balance)
 
-  const all = (models.data?.items || []).filter((m) => !m.maintenance)
+  const all = (models.data?.items || []).filter((m) => !m.maintenance && !m.unavailable)
   // Video models take a description, not a chat: they live in the Video tab
   const items = all.filter((m) => !m.capabilities?.video_generation && !m.capabilities?.image_only)
   const videoItems = all.filter((m) => m.capabilities?.video_generation)

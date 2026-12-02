@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, directions, fastpath, loops, prompt_boost, protocols, refine, security, untrusted, routing
+from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, directions, fastpath, loops, model_gate, prompt_boost, protocols, refine, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -673,6 +673,13 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
 
     # max_tokens: always capped, so the worst-case cost is known up front.
     settings = await run_in_threadpool(db.get_settings)
+    # A model whose latest requests all failed is switched off for a while (app/model_gate.py):
+    # refused at once instead of failing again after a long wait. A fallback (force_model) is
+    # the gateway's own choice and is not refused here.
+    if not force_model:
+        gate = await run_in_threadpool(model_gate.state, db, model, settings)
+        if gate:
+            raise model_gate.refusal(gate)
     route_meta = {}
     # A forced-variant alias (Fable) pins an exact browser model and must not
     # be moved by size, tool, balance or spill routing.
@@ -1764,19 +1771,20 @@ async def list_models(request: Request):
     health = await run_in_threadpool(
         catalog.health_map, db, (getattr(request.app.state, "health", None) or {}).get("state"))
     sunset = (s.get("legacy_models_sunset") or "").strip()
+    unavailable = await run_in_threadpool(model_gate.states, db, rows, s)
     by_id = {r["id"]: r for r in rows}
     data = []
     # Directions (model-free/core/code/pro): with the primary row's price, capabilities and privacy terms
     for d in directions.DIRECTIONS.values():
         if d.primary in by_id:
             m = catalog.openai_model(by_id[d.primary], hard_max, free=free, maintenance=maintenance, health=health,
-                                     local_outage_cover=local_outage_cover)
+                                     local_outage_cover=local_outage_cover, unavailable=unavailable)
             m.update(id=d.id, display_name=d.title, description=d.summary, replaces=list(d.replaces))
             m["maintenance"] = d.id in maintenance or m["maintenance"]
             data.append(m)
     for r in rows:
         m = catalog.openai_model(r, hard_max, free=free, maintenance=maintenance, health=health,
-                                     local_outage_cover=local_outage_cover)
+                                     local_outage_cover=local_outage_cover, unavailable=unavailable)
         rep = directions.replacement(r["id"])
         if rep:
             m["replacement"] = rep

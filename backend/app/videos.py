@@ -31,7 +31,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, catalog, directions, ext_media, gateway, prompt_boost
+from . import billing, catalog, directions, ext_media, gateway, model_gate, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -461,6 +461,11 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
         seconds = ext_media.VIDEO_SECONDS
     if not (settings.get("external_base_url" if external else "cluster_base_url") or "").strip():
         raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
+    # Clips that keep failing switch the model off for a while (app/model_gate.py): refused here,
+    # before a hold is taken and before the job waits in the queue for the same failure.
+    gate = await run_in_threadpool(model_gate.state, db, model, settings)
+    if gate:
+        raise model_gate.refusal(gate)
     free_mode = settings.get("free_mode") == "1"
     job = {"id": job_id, "user_id": key["user_id"], "key_id": key["id"], "model": model["id"],
            "public_model": public_id, "upstream": model["upstream_name"], "prompt": prompt, "input_image": image,

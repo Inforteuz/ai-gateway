@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from . import attribution, security
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
-from . import capacity, catalog, model_probe, monitor, topup_telegram
+from . import capacity, catalog, model_gate, model_probe, monitor, topup_telegram
 from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
@@ -194,11 +194,13 @@ def public_models(request: Request, db: Database = Depends(get_db)):
     local_outage_cover = capacity.cover_state(s)["local"]
     maintenance = frozenset(x.strip() for x in (s.get("maintenance_models") or "").split(",") if x.strip())
     health = catalog.health_map(db, (getattr(request.app.state, "health", None) or {}).get("state"))
+    unavailable = model_gate.states(db, rows, s)
     items = []
     for r in rows:
         if catalog.internal_reserve(r):
             continue
-        m = catalog.public_model(r, int(s["max_max_tokens"]), maintenance, health, local_outage_cover=local_outage_cover)
+        m = catalog.public_model(r, int(s["max_max_tokens"]), maintenance, health, local_outage_cover=local_outage_cover,
+                                 unavailable=unavailable)
         measured = speeds.get(m["id"])
         if measured:
             m["measured"] = measured

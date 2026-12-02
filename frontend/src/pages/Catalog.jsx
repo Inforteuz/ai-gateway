@@ -184,6 +184,7 @@ export default function Catalog() {
                     <span className="price-model">{tr(m.display_name)}</span>
                     {h.tag && <span className="tag tag--ok">{tr(h.tag)}</span>}
                     {m.maintenance && <span className="tag tag--warn">{tr("Texnik ishlar")}</span>}
+                    {m.unavailable && <span className="tag tag--warn">{tr("Vaqtincha mavjud emas")}</span>}
                   </div>
                   <code>{m.id}</code>
                   <p className="muted small" style={{ marginTop: 7, maxWidth: '30rem' }}>{h.hint === m.description ? modelDescription(m) : tr(h.hint)}</p>
