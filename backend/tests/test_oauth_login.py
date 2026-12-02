@@ -439,3 +439,35 @@ def test_site_url_default_is_not_frozen_from_api_url(monkeypatch):
     assert oauth.site_url({"site_base_url": ""}) == "https://site.example"
     monkeypatch.setattr(branding, "SITE_URL", "")
     assert oauth.site_url({}) == "https://api.example"     # last resort: the API host without /v1
+
+
+# --- display currency (2026-12-03) -----------------------------------------------------------
+# The currency picked before signing in reaches a new Google/Telegram account through the
+# `sf_currency` cookie; an existing account keeps its own.
+
+def test_google_sign_up_keeps_the_currency_picked_before(env):
+    open_signup(env)
+    configure_google(env)
+    env.client.cookies.set("sf_currency", "usd")
+    google_login(env)
+    assert logged_in(env)["currency"] == "usd"
+
+
+def test_telegram_sign_up_keeps_the_currency_picked_before(env):
+    open_signup(env)
+    enable_telegram(env)
+    env.client.cookies.set("sf_currency", "usd")
+    assert tg_login(env, tg_params()).status_code == 303
+    assert logged_in(env)["currency"] == "usd"
+
+
+def test_oauth_currency_cookie_does_not_change_an_existing_account_or_take_junk(env):
+    open_signup(env)
+    enable_telegram(env)
+    env.client.cookies.set("sf_currency", "eur")
+    tg_login(env, tg_params())
+    assert logged_in(env)["currency"] == "uzs"
+    logout(env)
+    env.client.cookies.set("sf_currency", "usd")
+    tg_login(env, tg_params(age=1))
+    assert logged_in(env)["currency"] == "uzs" and count_users(env) == 1

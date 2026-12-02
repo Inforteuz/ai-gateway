@@ -244,10 +244,12 @@ PROVIDER_COLUMN = {"google": "google_sub", "telegram": "telegram_id"}
 
 
 def link_or_create(db, *, provider: str, external_id: str, email: str, name: str, ip: str,
-                   referral_code: str | None = None, device: str | None = None) -> tuple[int, int, bool]:
+                   referral_code: str | None = None, device: str | None = None,
+                   currency: str = "uzs") -> tuple[int, int, bool]:
     """Links an external identity to an account or creates a new account.
 
     `referral_code` is used only when a NEW account is created; an existing account cannot be re-attached later.
+    So is `currency` (the display currency chosen before signing in): an existing account keeps its own.
 
     Returns: (user id, bonus in micro-sum, whether the account is new).
     """
@@ -305,7 +307,7 @@ def link_or_create(db, *, provider: str, external_id: str, email: str, name: str
                           bonus_micro=bonus, signup_ip=ip,
                           google_sub=external_id if provider == "google" else None,
                           telegram_id=external_id if provider == "telegram" else None,
-                          referral_code=referral_code, signup_method=provider, device=device)
+                          referral_code=referral_code, signup_method=provider, device=device, currency=currency)
         return uid, bonus, True
 
 

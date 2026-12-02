@@ -12,7 +12,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from . import branding
 from . import abuse, avatar, captcha, oauth, password_reset, referral, security
-from .common import (SESSION_COOKIE, ApiError, client_ip, create_user, csrf_guard, get_db, optional_user,
+from .common import (CURRENCIES, SESSION_COOKIE, ApiError, client_ip, create_user, csrf_guard, get_db, optional_user,
                      public_user, require_user)
 from .db import Database, now
 
@@ -56,6 +56,17 @@ def _ref_code(request: Request, explicit: str = "") -> str | None:
 
 def _device(request: Request) -> str | None:
     return referral.normalize_device(request.cookies.get(referral.DEVICE_COOKIE))
+
+
+# The display currency the visitor picked before signing in (the frontend writes this cookie
+# whenever it changes). Google and Telegram sign-up cannot carry it in the body: the Google
+# flow is a redirect, and every field of the Telegram widget result is covered by its signature.
+CURRENCY_COOKIE = "sf_currency"
+
+
+def _currency(request: Request) -> str:
+    value = request.cookies.get(CURRENCY_COOKIE)
+    return value if value in CURRENCIES else "uzs"
 
 
 class PasswordIn(BaseModel):
@@ -372,7 +383,7 @@ async def google_callback(request: Request, db: Database = Depends(get_db)):
         uid, _bonus, _new = oauth.link_or_create(
             db, provider="google", external_id=str(claims["sub"]),
             email=claims["email"], name=(claims.get("name") or "")[:80], ip=client_ip(request),
-            referral_code=_ref_code(request), device=_device(request))
+            referral_code=_ref_code(request), device=_device(request), currency=_currency(request))
     except ApiError as exc:
         return _oauth_fail(exc.code)
     return _oauth_done(request, db, uid)
@@ -397,7 +408,7 @@ def telegram_callback(body: dict[str, str | int], request: Request, db: Database
             uid, _bonus, _new = oauth.link_or_create(
                 db, provider="telegram", external_id=str(fields["id"]), email="",
                 name=oauth.telegram_name(fields)[:80], ip=client_ip(request),
-                referral_code=_ref_code(request), device=_device(request))
+                referral_code=_ref_code(request), device=_device(request), currency=_currency(request))
             return _oauth_done(request, db, uid)
     except ApiError as exc:
         return _oauth_fail(exc.code)

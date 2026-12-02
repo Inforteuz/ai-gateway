@@ -86,7 +86,16 @@ function readCurrency() {
     return null
   }
 }
+// The same choice as a cookie, so a Google or Telegram sign-up (a redirect, or a signed widget
+// result the page cannot add to) opens the new account in it (routes_auth.CURRENCY_COOKIE)
+function writeCurrencyCookie(c) {
+  try {
+    const secure = window.location.protocol === 'https:' ? '; secure' : ''
+    document.cookie = `sf_currency=${c}; path=/; max-age=31536000; samesite=lax${secure}`
+  } catch { /* no document (tests) */ }
+}
 let currentCurrency = readCurrency() || 'uzs'
+if (readCurrency()) writeCurrencyCookie(currentCurrency)   // a choice made before the cookie existed
 let usdRate = 0
 /** UZS per 1 USD, or 0 when the server has no rate yet. */
 export const getUsdRate = () => usdRate
@@ -125,6 +134,7 @@ export function LangProvider({ defaultLang, accountCurrency, children }) {
     if (!CURRENCIES.includes(c)) return
     currentCurrency = c
     try { window.localStorage.setItem(CURRENCY_KEY, c) } catch { /* private mode */ }
+    writeCurrencyCookie(c)
     setCurrencyState(c)
   }, [])
 
