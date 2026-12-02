@@ -35,6 +35,8 @@ def source(env, monkeypatch):
         state["pictures"].append({"body": await request.json(), "auth": request.headers.get("authorization")})
         if state["mode"] == "429":
             return JSONResponse({"code": "Throttling", "message": "quota"}, status_code=429)
+        if state["mode"] == "face":
+            return JSONResponse({"code": "FaceDetectionSuspect", "message": "real human faces"}, status_code=400)
         if state["mode"] == "empty":
             return {"output": {"choices": [{"message": {"content": []}}]}}
         n = state["pictures"][-1]["body"]["parameters"]["n"]
@@ -165,7 +167,8 @@ def test_a_picture_that_never_connected_is_tried_once_more(env, source, monkeypa
         assert r.json()["error"]["code"] == "model_offline" and wallet(env, uid) == (5_000 * SOM, 0)
 
 
-@pytest.mark.parametrize("mode, status, code", [("429", 503, "model_busy"), ("empty", 502, "generation_failed")])
+@pytest.mark.parametrize("mode, status, code", [("429", 503, "model_busy"), ("empty", 502, "generation_failed"),
+                                               ("face", 400, "face_rejected")])
 def test_a_failed_picture_charges_nothing(env, source, mode, status, code):
     source["mode"] = mode
     uid = add_user(env, balance_som=5_000)

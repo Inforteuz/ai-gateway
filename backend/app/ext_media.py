@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import re
 import time
 from urllib.parse import urlsplit
@@ -28,6 +29,8 @@ from fastapi.concurrency import run_in_threadpool
 from cluster.attachments import AttachmentError, _fetch_public
 
 from .common import ApiError
+
+log = logging.getLogger("gateway.ext_media")
 
 IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
 VIDEO_UPSTREAMS = frozenset({"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"})
@@ -103,8 +106,25 @@ def image_count(value) -> int:
     return value
 
 
-def _upstream_failure(status: int, label: str) -> ApiError:
+# The source's refusal codes for a picture of a real person (checked live on 2026-12-02 with a
+# public figure's name): the client is told why, since rephrasing the same subject cannot help.
+FACE_CODES = frozenset({"FaceDetectionSuspect"})
+
+
+def _upstream_code(resp: httpx.Response) -> str:
+    try:
+        code = resp.json().get("code")
+    except (ValueError, AttributeError):
+        return ""
+    return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else ""
+
+
+def _upstream_failure(status: int, label: str, code: str = "") -> ApiError:
     """Maps the source's status to the gateway's retryable/final errors, without its own text."""
+    if code in FACE_CODES:
+        return ApiError(400, "face_rejected",
+                        "Model haqiqiy odamlar, jumladan taniqli shaxslar rasmini chizmaydi. Tavsifni o'zgartiring.",
+                        en="The model does not draw real people, including public figures. Change the prompt.")
     if status == 429:
         return ApiError(503, "model_busy", "Model band. Birozdan keyin qayta urinib ko'ring.", "server_error",
                         {"Retry-After": "10"})
@@ -157,7 +177,9 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
         raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
                        en="The requested model is offline.")
     if resp.status_code != 200:
-        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}")
+        code = _upstream_code(resp)
+        log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
+        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
     try:
         choices = resp.json()["output"]["choices"]
         urls = [part["image"] for ch in choices for part in ch["message"]["content"]
@@ -199,7 +221,9 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
         raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
                        en="The video model is offline.")
     if resp.status_code != 200:
-        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}")
+        code = _upstream_code(resp)
+        log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
+        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
     try:
         task_id = resp.json()["output"]["task_id"]
         if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
