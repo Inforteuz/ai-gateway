@@ -28,12 +28,13 @@
 .nbell-pop {
   position: absolute; right: 0; top: calc(100% + 10px); z-index: 45;
   width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--top-h, 64px) - 20px);
   border-radius: 16px; border: 1px solid var(--border);
   background: var(--bg-elev); box-shadow: var(--shadow-lg);
   display: flex; flex-direction: column; overflow: hidden;
 }
 .nbell-head {
-  display: flex; align-items: center; gap: 10px; padding: 14px 16px 12px;
+  display: flex; flex: none; align-items: center; gap: 10px; padding: 14px 16px 12px;
   border-bottom: 1px solid var(--border);
 }
 .nbell-head h2 { margin: 0; font-size: 0.98rem; font-weight: 650; letter-spacing: -0.01em; }
@@ -41,8 +42,13 @@
   margin-left: auto; padding: 2px 9px; border-radius: 999px;
   background: var(--primary-wash); color: var(--primary); font-size: 0.74rem; font-weight: 600;
 }
-.nbell-list { max-height: min(460px, calc(100dvh - 140px)); overflow-y: auto; overscroll-behavior: contain; }
+.nbell-list { min-height: 0; max-height: 460px; overflow-y: auto; overscroll-behavior: contain; }
 .nbell-list > .nitem + .nitem { border-top: 1px solid var(--border-soft); }
+.nbell-actions {
+  display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  padding: 10px 12px; border-top: 1px solid var(--border);
+}
+.nbell-actions .btn { white-space: normal; text-align: center; }
 .nbell-skel { display: grid; gap: 10px; padding: 14px 16px; }
 .nbell-note { margin: 0; padding: 18px 16px; color: var(--fg-subtle); font-size: 0.86rem; }
 .nbell-empty { display: grid; justify-items: center; gap: 4px; padding: 30px 24px 32px; text-align: center; }

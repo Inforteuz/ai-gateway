@@ -1,27 +1,11 @@
-"""Clears simple first-run screens on a tab by itself (owner's call 2026-12-03).
-
-Flow's marketing page ("Create with Google Flow"), its first-run consent ("Next", "Got it"),
-a provider notice with one "OK": the owner was asked to open VNC for each of them. Here the
-cluster clicks through them, one element at a time:
-
-1. read the page: URL, a short text, the clickable elements (buttons, same-site links, checkboxes);
-2. stop at once on what only the owner may do: a sign-in or password page, a bot check, an age or
-   account restriction, a page of another site;
-3. pick an element: a known safe label first ("Next", "Accept", "Принять"...), else one call to
-   a language model given only the page text and the element list;
-4. click it with a real mouse event, wait, read again — at most MAX_STEPS clicks — and stop as
-   soon as the adapter's own session check says the tab is usable.
-
-Never typed: text, passwords, codes. Never clicked: sign-in/out, pay, subscribe, delete, share,
-another site's link. Optional marketing/research boxes are left unticked.
-"""
+"""Clear known onboarding screens and non-sensitive notices on managed tabs."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
@@ -29,88 +13,115 @@ import httpx
 from . import cdp
 
 log = logging.getLogger("cluster.autofix")
-
 MAX_STEPS = 6
 STEP_WAIT = 2.5
 
-# Each visible clickable element gets data-sf-af="<index>" so the click hits exactly what was read.
-READ_JS = r"""(() => {
-  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
-  const vis = (e) => {
-    const r = e.getBoundingClientRect();
-    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > innerHeight * 3) return false;
-    const s = getComputedStyle(e);
-    return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
+# Keep the actual DOM nodes in the snapshot so a replacement with the same label
+# cannot inherit permission to receive the click.
+_INSPECT_JS = r"""
+  const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const visible = (e) => e.checkVisibility({visibilityProperty: true, opacityProperty: true})
+    && e.getBoundingClientRect().width >= 4 && e.getBoundingClientRect().height >= 4;
+  const containers = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], mat-dialog-container')].filter(visible);
+  const dialogs = containers.filter((e) => !containers.some((other) => e !== other && e.contains(other)));
+  const dialog = dialogs.length === 1 ? dialogs[0] : null;
+  const inspect = (e) => {
+    const box = e.type === 'checkbox' || e.getAttribute('role') === 'checkbox';
+    const owner = box && (e.labels?.[0] || e.closest('label') || e.parentElement);
+    const label = clean(owner?.innerText || e.innerText || e.getAttribute('aria-label') || e.value || e.title);
+    return {
+      kind: box ? 'checkbox' : (e.href ? 'link' : 'button'), label, href: e.href || '',
+      checked: box && (e.checked || e.getAttribute('aria-checked') === 'true'),
+      disabled: e.matches(':disabled') || !!e.closest('[inert], [aria-disabled="true"]'),
+      in_dialog: !!dialog?.contains(e),
+    };
   };
-  document.querySelectorAll('[data-sf-af]').forEach((e) => e.removeAttribute('data-sf-af'));
-  const dialogs = [...document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], mat-dialog-container')].filter(vis);
-  const sel = 'button, [role="button"], a[href], input[type="checkbox"], [role="checkbox"], input[type="submit"]';
-  const items = [];
-  for (const e of document.querySelectorAll(sel)) {
-    if (!vis(e) || items.length >= 60) continue;
-    const tag = e.tagName.toLowerCase();
-    const box = tag === 'input' && e.type === 'checkbox' || e.getAttribute('role') === 'checkbox';
-    let label = clean(e.innerText || e.getAttribute('aria-label') || e.value || e.title || '');
-    if (box) {
-      const own = e.closest('label') || (e.id && document.querySelector('label[for="' + e.id + '"]')) || e.parentElement;
-      label = clean((own && own.innerText) || e.getAttribute('aria-label') || '');
-    }
-    if (!label && !box) continue;
-    let href = '';
-    if (tag === 'a') { try { href = new URL(e.getAttribute('href'), location.href).href; } catch (x) { continue; } }
-    const i = items.length;
-    e.setAttribute('data-sf-af', String(i));
-    items.push({
-      i, kind: box ? 'checkbox' : (tag === 'a' ? 'link' : 'button'), label: label.slice(0, 120), href,
-      checked: box ? (e.checked === true || e.getAttribute('aria-checked') === 'true') : null,
-      disabled: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'),
-      in_dialog: dialogs.some((d) => d.contains(e)),
-    });
-  }
-  const text = clean((dialogs[0] && dialogs[0].innerText) || '') + ' ' + clean(document.body ? document.body.innerText : '');
-  return {url: location.href, text: text.slice(0, 1500), dialog: dialogs.length > 0, items};
+  const context = () => ({
+    url: location.href, dialog: dialogs.length > 0,
+    dialog_text: clean(dialog?.innerText).slice(0, 3000),
+    text: clean(document.body?.innerText).slice(0, 3000),
+    blocked: [...document.querySelectorAll('input[type="password"], input[autocomplete="one-time-code"], iframe[src*="bframe"]')].some(visible),
+  });
+"""
+READ_JS = r"""(() => {""" + _INSPECT_JS + r"""
+  const nodes = [...(dialog ?? document).querySelectorAll('button, [role="button"], a[href], input[type="checkbox"], [role="checkbox"], input[type="submit"]')]
+    .filter(visible).slice(0, 60);
+  const items = nodes.map((e, i) => ({...inspect(e), i}));
+  const state = context();
+  window.smartfaceAutofixSnapshot = {nodes, items, state, dialog};
+  return {...state, items};
 })()"""
-
-CLICK_JS = r"""((i, label) => {
-  const e = document.querySelector('[data-sf-af="' + i + '"]');
-  if (!e) return null;
-  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
-  const own = clean(e.innerText || e.getAttribute('aria-label') || e.value || e.title || '');
-  if (label && own && !label.startsWith(own.slice(0, 40)) && !own.startsWith(label.slice(0, 40))
-      && e.getAttribute('role') !== 'checkbox' && e.type !== 'checkbox') return null;
-  e.scrollIntoView({block: 'center', inline: 'center'});
+CLICK_JS = r"""((i, fallback = false) => {""" + _INSPECT_JS + r"""
+  const snapshot = window.smartfaceAutofixSnapshot;
+  const e = snapshot?.nodes[i];
+  if (!e?.isConnected || dialog !== snapshot.dialog) return null;
+  const current = context();
+  if (current.blocked || JSON.stringify(current) !== JSON.stringify(snapshot.state)) return null;
+  const check = () => {
+    const item = inspect(e);
+    return e.isConnected && visible(e) && !item.disabled
+      && Object.keys(item).every((key) => item[key] === snapshot.items[i][key]);
+  };
+  if (!check()) return null;
+  e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+  if (!check()) return null;
   const r = e.getBoundingClientRect();
-  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const hit = document.elementFromPoint(x, y);
+  // Icons and spans inside a button are part of that same control.
+  if (!hit || !e.contains(hit) || (e !== hit && hit.closest('button, a, input, [role="button"], [role="checkbox"]') !== e)) return null;
+  if (fallback) {
+    if (snapshot.retried) return null;
+    snapshot.retried = true;
+    e.click();
+    return true;
+  }
+  return {x, y};
 })"""
 
-# The owner's job, never the cluster's: stop and report.
 _LOGIN_HOSTS = ("accounts.google.com", "auth.openai.com", "login.live.com", "appleid.apple.com")
 _LOGIN_PATH = re.compile(r"/(log-?in|sign-?in|signup|sign-?up|auth|challenge|verify|password)\b", re.I)
-_LOGIN_TEXT = re.compile(r"\b(sign in|log in|enter your password|verify it'?s you|войдите|войти в аккаунт|введите пароль)\b", re.I)
-_CAPTCHA_TEXT = re.compile(r"(captcha|i'?m not a robot|verify you are human|подтвердите, что вы не робот|я не робот)", re.I)
-_RESTRICTED = re.compile(r"(age-restricted|только с 18|only.*18 (years|or older)|account (has been )?(suspended|disabled|restricted)|"
-                         r"аккаунт (заблокирован|отключ)|suspended until)", re.I)
-
-# Never clicked, whatever the page or the model says.
+_LOGIN_TEXT = re.compile(r"\b(sign in|log in|enter your password|verify it'?s you)\b|войдите|войти в аккаунт|введите пароль", re.I)
+_CAPTCHA = re.compile(r"captcha|i'?m not a robot|verify you are human|подтвердите, что вы не робот|я не робот", re.I)
+_RESTRICTED = re.compile(
+    r"age-restricted|только с 18|only.*18 (years|or older)|account (has been )?(suspended|disabled|restricted)|"
+    r"аккаунт (заблокирован|отключ)|suspended until", re.I)
 DENY = re.compile(
-    r"(sign ?out|log ?out|sign ?in|log ?in|delete|remove|erase|buy|purchase|subscribe|subscription|upgrade|"
-    r"\bpay\b|payment|billing|checkout|cancel plan|report|share|invite|download|install|uninstall|"
-    r"switch account|add account|change password|"
-    r"выйти|войти|удалить|купить|оплат|подписк|поделиться|скачать|"
-    r"chiqish|kirish|o'chirish|o‘chirish|sotib|to'lov|obuna)", re.I)
-# Optional opt-ins are left as they are (privacy first).
-OPTIONAL_BOX = re.compile(r"(marketing|research|newsletter|updates|offers|emails?|tips|маркетинг|исследован|рассылк|новост)", re.I)
-REQUIRED_BOX = re.compile(r"(terms|agree|i accept|policy|условия|соглаш|принимаю|shartlar|roziman)", re.I)
+    r"sign ?out|log ?out|sign ?in|log ?in|delete|remove|erase|buy|purchase|subscribe|subscription|upgrade|"
+    r"\bpay\b|payment|billing|checkout|cancel plan|report|share|invite|download|install|"
+    r"switch account|add account|password|captcha|age verification|"
+    r"выйти|войти|удалить|купить|оплат|подписк|поделиться|скачать|пароль|"
+    r"chiqish|kirish|o'chirish|o‘chirish|sotib|to'lov|obuna|parol", re.I)
+_SENSITIVE_DIALOG = re.compile(r"payment|billing|checkout|subscription|verify your age|оплат|подписк|возраст", re.I)
 
-# Known safe first-run labels, most specific first.
-SAFE = [re.compile(p, re.I) for p in (
-    r"^create with google flow$", r"^(get started|start creating|start now|let'?s go|try it now|try now)$",
-    r"^(i agree|agree|agree (and|&) continue|accept|accept all|i accept|accept and continue)$",
-    r"^(принять|принимаю|согласен|согласна|принять и продолжить|qabul qilish|roziman)$",
-    r"^(continue|next|done|finish|got it|ok|okay|close|dismiss|skip|not now|no thanks|maybe later)$",
-    r"^(продолжить|далее|готово|понятно|ок|закрыть|пропустить|не сейчас|нет, спасибо|позже)$",
-    r"^(davom etish|keyingi|tayyor|tushunarli|yopish|o'tkazib yuborish|keyinroq)$",
-)]
+
+@dataclass(frozen=True)
+class Screen:
+    phrase: re.Pattern
+    buttons: frozenset[str]
+    boxes: frozenset[str] = frozenset()
+
+
+FLOW_CONSENT = Screen(
+    re.compile(r"experience and shape ai tools", re.I),
+    frozenset({"next", "continue", "далее", "продолжить", "keyingi"}),
+    frozenset({"i agree to the terms of service", "я принимаю условия использования"}),
+)
+CHAT_MEMORY = Screen(
+    re.compile(r"introducing memory|memory is on|chatgpt can now remember|настройка памяти|память включена", re.I),
+    frozenset({"got it", "close", "dismiss", "понятно", "закрыть", "tushunarli", "yopish"}),
+)
+# Each provider starts with no permissions until a screen and its controls are verified.
+DIALOGS = {
+    "flow": (FLOW_CONSENT,),
+    "chatgpt": (CHAT_MEMORY,),
+    "gemini": (),
+    "qwen": (),
+    "deepseek": (),
+    "grok": (),
+    "venice": (),
+}
+FLOW_ENTRY = "create with google flow"
 
 
 def _host(url: str) -> str:
@@ -120,156 +131,133 @@ def _host(url: str) -> str:
         return ""
 
 
-def owner_only(state: Dict[str, Any], site_ok) -> Optional[str]:
-    """Why this page is the owner's to handle ("login", "captcha", "restricted", "off_site"), or None."""
-    url, text = state.get("url") or "", state.get("text") or ""
-    host = _host(url)
-    if host in _LOGIN_HOSTS or _LOGIN_PATH.search(urlparse(url).path or ""):
+def owner_only(state: dict, site_ok) -> str | None:
+    url = state.get("url") or ""
+    text = state.get("dialog_text") or state.get("text") or ""
+    if _host(url) in _LOGIN_HOSTS or _LOGIN_PATH.search(urlparse(url).path):
         return "login"
-    if _CAPTCHA_TEXT.search(text):
+    if _CAPTCHA.search(text):
         return "captcha"
     if _RESTRICTED.search(url) or _RESTRICTED.search(text):
         return "restricted"
     if not site_ok(url):
         return "off_site"
-    if _LOGIN_TEXT.search(text) and not state.get("dialog") and not any(SAFE[0].search(i["label"]) for i in state.get("items") or []):
+    flow_entry = (not state.get("dialog") and urlparse(url).path.rstrip("/") == "/about"
+                  and FLOW_ENTRY in text.casefold())
+    if state.get("blocked") or (_LOGIN_TEXT.search(text) and not flow_entry):
         return "login"
+    if state.get("dialog") and _SENSITIVE_DIALOG.search(text):
+        return "sensitive_dialog"
     return None
 
 
-def allowed(item: Dict[str, Any], page_url: str) -> bool:
+def allowed(item: dict, page_url: str) -> bool:
     if item.get("disabled") or DENY.search(item.get("label") or ""):
         return False
     if item.get("kind") == "link":
-        if _host(item.get("href") or "") != _host(page_url):
-            return False          # another site: never followed
-    if item.get("kind") == "checkbox":
-        # Only an unticked box that the terms need; opt-ins stay as they are
-        label = item.get("label") or ""
-        return not item.get("checked") and bool(REQUIRED_BOX.search(label)) and not OPTIONAL_BOX.search(label)
-    return True
+        dest, page = urlparse(item["href"]), urlparse(page_url)
+        return (dest.scheme == page.scheme and dest.netloc == page.netloc
+                and not (_LOGIN_PATH.search(dest.path) or _RESTRICTED.search(dest.path) or DENY.search(dest.path)))
+    return item.get("kind") == "button" or (item.get("kind") == "checkbox" and not item.get("checked"))
 
 
-def pick_by_rule(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """A required terms box first, then the most specific safe label (dialog elements before page ones)."""
-    url = state.get("url") or ""
-    items = [i for i in state.get("items") or [] if allowed(i, url)]
-    boxes = [i for i in items if i["kind"] == "checkbox"]
-    if boxes:
-        return boxes[0]
-    for rx in SAFE:
-        hits = [i for i in items if i["kind"] != "checkbox" and rx.search(i["label"].strip())]
-        hits.sort(key=lambda i: (not i.get("in_dialog"), i["i"]))
-        if hits:
-            return hits[0]
-    return None
+def candidates(model: str, state: dict) -> tuple[list[dict], str | None]:
+    url = state["url"]
+    items = [item for item in state.get("items", []) if allowed(item, url)]
+    if not state.get("dialog"):
+        if model == "flow" and urlparse(url).path.rstrip("/") == "/about":
+            return [item for item in items if item["kind"] in ("link", "button")
+                    and item["label"].casefold() == FLOW_ENTRY], ""
+        return [], None
+    for screen in DIALOGS.get(model, ()):
+        match = screen.phrase.search(state.get("dialog_text") or "")
+        if match:
+            inside = [item for item in items if item.get("in_dialog")]
+            boxes = [item for item in inside if item["kind"] == "checkbox" and item["label"].casefold() in screen.boxes]
+            buttons = [item for item in inside if item["kind"] == "button" and item["label"].casefold() in screen.buttons]
+            return boxes or buttons, match.group()
+    return [], None
 
 
-AI_SYSTEM = (
-    "You clear first-run, onboarding, consent and notice screens of an AI web app in a browser, so that "
-    "the app's normal home page becomes usable. You get the page text and a numbered list of clickable "
-    "elements. Answer with JSON only: {\"click\": <number or null>, \"why\": \"<short>\"}. "
-    "Pick the ONE element that moves past the screen (accept the terms, continue, open the app, close a notice). "
-    "Answer null when nothing like that is on the page or the page wants a sign-in, password, code, payment, "
-    "subscription, captcha or age check. Never pick sign in/out, delete, buy, subscribe, share, settings or "
-    "another site's link. Leave optional marketing, research and email opt-ins unticked."
-)
-
-
-async def pick_by_ai(state: Dict[str, Any], model: str, ai: Optional[Dict[str, str]], purpose: str) -> Optional[Dict[str, Any]]:
-    """One language-model call; its answer is checked against the same deny rules."""
-    if not ai or not ai.get("url") or not ai.get("key") or not ai.get("model"):
+async def pick_by_ai(items: list[dict], dialog_text: str, ai: dict | None) -> dict | None:
+    if not ai or not all(ai.get(key) for key in ("url", "key", "model")):
         return None
-    url = state.get("url") or ""
-    items = [i for i in state.get("items") or [] if allowed(i, url)]
-    if not items:
-        return None
-    listing = "\n".join(f"{i['i']}: [{i['kind']}{', in dialog' if i.get('in_dialog') else ''}] {i['label']}" for i in items)
-    user = (f"App: {model}. Goal: {purpose}.\nURL: {url}\nPage text: {state.get('text', '')[:1200]}\n\n"
-            f"Clickable elements:\n{listing}")
-    body = {"model": ai["model"], "max_tokens": 200, "temperature": 0,
-            "messages": [{"role": "system", "content": AI_SYSTEM}, {"role": "user", "content": user}]}
+    # Only the matched public notice phrase and exact allowlisted labels cross the boundary.
+    listing = "\n".join(f"{item['i']}: {item['label']}" for item in items)
+    body = {"model": ai["model"], "max_tokens": 60, "temperature": 0, "messages": [
+        {"role": "system", "content": 'Select a safe dismissal or continuation. Return JSON {"click": number or null}.'},
+        {"role": "user", "content": f"{dialog_text}\n\n{listing}"},
+    ]}
     try:
-        async with httpx.AsyncClient(timeout=40.0) as client:
-            r = await client.post(ai["url"].rstrip("/") + "/chat/completions", json=body,
-                                  headers={"Authorization": "Bearer " + ai["key"]})
-        content = ((r.json().get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-        m = re.search(r"\{.*\}", content, re.S)
-        choice = json.loads(m.group(0)).get("click") if m else None
-    except Exception as e:
-        log.warning("autofix: model call failed: %s", type(e).__name__)
+        async with asyncio.timeout(10), httpx.AsyncClient() as client:
+            response = await client.post(ai["url"].rstrip("/") + "/chat/completions", json=body,
+                                         headers={"Authorization": "Bearer " + ai["key"]})
+            response.raise_for_status()
+            choice = json.loads(response.json()["choices"][0]["message"]["content"]).get("click")
+    except Exception as exc:
+        log.warning("autofix: model call failed: %s", type(exc).__name__)
         return None
-    if not isinstance(choice, int):
-        return None
-    return next((i for i in items if i["i"] == choice), None)
+    return next((item for item in items if type(choice) is int and item["i"] == choice), None)
 
 
-async def _unchanged(ws, before: Dict[str, Any]) -> bool:
-    """Same URL and text as before the click (a read error means the page moved on)."""
-    try:
-        now = await cdp.evaluate(ws, "({url: location.href, text: (document.body ? document.body.innerText : '')"
-                                     ".replace(/\\s+/g, ' ').trim().slice(0, 1500)})", timeout=5)
-    except Exception:
-        return False
-    if not isinstance(now, dict):
-        return False
-    return now.get("url") == before.get("url") and (now.get("text") or "")[:600] in (before.get("text") or "")
-
-
-async def run(ws, model: str, adapter, site_ok, ai: Optional[Dict[str, str]] = None,
-              purpose: str = "reach the app's normal home page") -> Dict[str, Any]:
-    """Click through the screens on an open tab connection. Returns
-    {"ok", "reason", "clicks": [{"label", "by"}]} — ok means the adapter's session check passed."""
-    clicks: List[Dict[str, str]] = []
-    reason = "nothing_to_click"
+async def run(ws, model: str, adapter, site_ok, ai: dict | None = None) -> dict:
+    clicks = []
 
     async def usable():
         healthy, why = await adapter.check_session(ws, recover=False)
-        if healthy:
-            # A notice over a healthy page (ChatGPT's memory notice) still blocks every request
-            notice = await adapter.page_notice(ws) if hasattr(adapter, "page_notice") else None
+        if healthy and hasattr(adapter, "page_notice"):
+            notice = await adapter.page_notice(ws)
             if notice and notice.get("kind") == "dialog":
                 return False, "dialog"
         return healthy, why
 
+    reason = "too_many_steps"
     for _ in range(MAX_STEPS):
         healthy, why = await usable()
         if healthy:
             return {"ok": True, "reason": "ok", "clicks": clicks}
+        if why in {"login", "login_required", "captcha", "flow_restricted"}:
+            reason = {"login_required": "login", "flow_restricted": "restricted"}.get(why, why)
+            break
         state = await cdp.evaluate(ws, READ_JS, timeout=10)
         if not isinstance(state, dict):
-            return {"ok": False, "reason": "page_unreadable", "clicks": clicks}
-        stop = owner_only(state, site_ok)
-        if stop:
-            return {"ok": False, "reason": stop, "clicks": clicks}
-        item, by = pick_by_rule(state), "rule"
-        if item is None:
-            item, by = await pick_by_ai(state, model, ai, purpose), "ai"
-        if item is None:
-            reason = f"nothing_to_click:{why}"
+            reason = "page_unreadable"
             break
-        point = await cdp.evaluate(ws, f"{CLICK_JS}({item['i']}, {json.dumps(item['label'])})", timeout=5)
+        if stop := owner_only(state, site_ok):
+            reason = stop
+            break
+        items, phrase = candidates(model, state)
+        if phrase is None:
+            reason = "unknown_screen"
+            break
+        item = items[0] if len(items) == 1 else None
+        by = "rule"
+        if item is None and phrase and len(items) > 1:
+            item, by = await pick_by_ai(items, phrase, ai), "ai"
+        if item is None:
+            reason = "no_allowed_action"
+            break
+        point = await cdp.evaluate(ws, f"{CLICK_JS}({item['i']})", timeout=5)
         if not isinstance(point, dict):
-            reason = "element_gone"
+            reason = "element_changed_or_covered"
             break
-        await asyncio.sleep(0.3)
-        await cdp.click_at(ws, point["x"], point["y"])
-        clicks.append({"label": item["label"][:60], "by": by})
-        log.warning("autofix %s: clicked %r (%s) on %s", model, item["label"][:60], by, state.get("url", "")[:80])
+        await cdp.click_at(ws, point["x"], point["y"], move=False)
+        clicks.append({"label": item["label"], "by": by})
+        log.info("autofix %s: clicked %r (%s)", model, item["label"], by)
         await asyncio.sleep(STEP_WAIT)
-        if await _unchanged(ws, state):
-            # A background tab may drop CDP mouse input (prod #10, 2026-12-03: six clicks on
-            # "Create with Google Flow" did nothing, element.click() navigated at once).
-            try:
-                await cdp.evaluate(ws, f"(() => {{ const e = document.querySelector('[data-sf-af=\"{item['i']}\"]'); "
-                                       f"if (e) e.click(); return !!e; }})()", timeout=5)
-            except RuntimeError:
-                pass                       # the page navigated during the click: that is the effect
+        # Background tabs sometimes drop mouse input. The DOM retry runs the
+        # same identity, permission and hit checks, with the original snapshot.
+        try:
+            retried = await cdp.evaluate(ws, f"{CLICK_JS}({item['i']}, true)", timeout=5)
+        except RuntimeError:
+            retried = None  # navigation may destroy the evaluation context
+        if retried is True:
             await asyncio.sleep(STEP_WAIT)
-            if await _unchanged(ws, state):
+            if await cdp.evaluate(ws, f"{CLICK_JS}({item['i']})", timeout=5):
                 reason = "no_effect"
                 break
     else:
-        reason = "too_many_steps"
-    healthy, _ = await usable()
-    return {"ok": bool(healthy), "reason": "ok" if healthy else reason, "clicks": clicks}
+        healthy, _ = await usable()
+        if healthy:
+            return {"ok": True, "reason": "ok", "clicks": clicks}
+    return {"ok": False, "reason": reason, "clicks": clicks}

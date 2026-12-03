@@ -359,7 +359,7 @@ def test_alerts_survive_an_app_restart(env):
     base, headers = "http://cluster", {}
     assert asyncio.run(cw._attention_alerts(env.app, env.db, base, headers)) == []
     first = asyncio.run(cw._attention_alerts(env.app, env.db, base, headers))
-    assert len(first) == 1 and "#16 Flow" in first[0] and "tizim o'zi bosadi" in first[0]
+    assert len(first) == 1 and "#16 Flow" in first[0] and "tanilgan ekranlarni" in first[0]
     stored = json.loads(env.db.get_settings()[cw.ATTENTION_KEY])
     assert stored["16:flow:flow_restricted"]["alerted"] is True
     # A restart forgets memory, not the settings table: nothing is sent again

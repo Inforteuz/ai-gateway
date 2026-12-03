@@ -129,3 +129,30 @@ def test_access_rules(env):
     body = {"kind": "news", "title": {"uz": "x"}}
     assert env.client.post("/portal/admin/notifications", json=body).status_code == 403
     assert env.client.post("/portal/account/notifications/read", json={"all": True}).status_code == 403
+
+
+def test_cursor_reaches_old_unread_and_mark_all_clears_off_page_badge(env):
+    admin, reader, _ = setup_users(env)
+    admin_email = env.db.scalar("SELECT email FROM users WHERE id=?", (admin,))
+    reader_email = env.db.scalar("SELECT email FROM users WHERE id=?", (reader,))
+    login(env.client, admin_email)
+    created = [send(env).json()["id"] for _ in range(51)]
+    # These all have the same timestamp, so pagination also needs the unique ID.
+    with env.db.tx() as c:
+        c.execute("UPDATE notifications SET created_at = (SELECT MAX(created_at) FROM notifications)")
+    login(env.client, reader_email)
+    path = "/portal/account/notifications"
+    first = env.client.get(path).json()
+    assert len(first["items"]) == 50 and first["unread"] == 51
+    assert env.client.post(path + "/read", json={"ids": [i["id"] for i in first["items"]]},
+                           headers=CSRF).json() == {"unread": 1}
+    # A newly arriving notification cannot displace a result on page two.
+    login(env.client, admin_email)
+    latest = send(env).json()["id"]
+    login(env.client, reader_email)
+    older = env.client.get(path, params={"before": first["next_cursor"]}).json()
+    assert [(i["id"], i["read"]) for i in older["items"]] == [(created[0], False)]
+    assert "next_cursor" not in older
+    assert env.client.post(path + "/read", json={"all": True}, headers=CSRF).json() == {"unread": 0}
+    assert env.client.get(path).json()["items"][0]["id"] == latest
+    assert env.client.get(path, params={"before": "invalid"}).status_code == 422

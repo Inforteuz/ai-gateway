@@ -10,7 +10,7 @@ Only the site shows them for now. Telegram or email delivery is not part of this
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from . import audit
@@ -79,14 +79,23 @@ def unread_count(db: Database, user: dict) -> int:
 
 # --- the reader ----------------------------------------------------------------------------------------------------
 @router.get("/notifications")
-def list_notifications(user=Depends(require_user), db: Database = Depends(get_db)):
-    args = _reader(db, user)
+def list_notifications(user=Depends(require_user), db: Database = Depends(get_db),
+                       before: str | None = Query(default=None, pattern=r"^[0-9]{1,18}:[0-9]{1,18}$")):
+    args = {**_reader(db, user), "limit": USER_LIST_LIMIT + 1}
+    boundary = ""
+    if before:
+        args["before_at"], args["before_id"] = (int(part) for part in before.split(":"))
+        boundary = " AND (n.created_at, n.id) < (:before_at, :before_id)"
     rows = db.all(
         "SELECT n.*, EXISTS (SELECT 1 FROM notification_reads r WHERE r.notification_id = n.id"
-        " AND r.user_id = :uid) AS is_read FROM notifications n WHERE " + VISIBLE +
-        " ORDER BY n.created_at DESC, n.id DESC LIMIT :limit", {**args, "limit": USER_LIST_LIMIT})
-    items = [{**notification_out(r), "read": bool(r["is_read"])} for r in rows]
-    return {"items": items, "unread": unread_count(db, user)}
+        " AND r.user_id = :uid) AS is_read FROM notifications n WHERE " + VISIBLE + boundary +
+        " ORDER BY n.created_at DESC, n.id DESC LIMIT :limit", args)
+    page = rows[:USER_LIST_LIMIT]
+    items = [{**notification_out(r), "read": bool(r["is_read"])} for r in page]
+    result = {"items": items, "unread": unread_count(db, user)}
+    if len(rows) > USER_LIST_LIMIT:
+        result["next_cursor"] = f"{page[-1]['created_at']}:{page[-1]['id']}"
+    return result
 
 
 @router.get("/notifications/unread")

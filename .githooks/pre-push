@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+cd "$(git rev-parse --show-toplevel)/frontend"
+if [ ! -d node_modules ]; then
+    if [ -L node_modules ]; then unlink node_modules; fi
+    npm ci
+fi
+npm test
+npm run build

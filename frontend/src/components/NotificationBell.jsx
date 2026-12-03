@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { api } from '../api.js'
+import { getNotificationPage, markNotificationsRead } from './notificationFeed.js'
 import { fmtAgo } from '../format.js'
 import { useLang, useT } from '../i18n/index.jsx'
 import { IconBell, IconCoins, IconInfo, IconSparkles } from './icons.jsx'
@@ -52,12 +53,18 @@ export default function NotificationBell() {
   const [open, setOpen] = useState(false)
   const [unread, setUnread] = useState(0)
   const [list, setList] = useState(null) // {items, fresh: Set} while open
-  const [error, setError] = useState(false)
+  const [error, setError] = useState(null)
+  const [busy, setBusy] = useState(false)
   const ref = useRef(null)
+  const session = useRef(null)
   const { pathname } = useLocation()
 
-  const poll = useCallback(() => api.get('/portal/account/notifications/unread')
-    .then((r) => setUnread(r.unread)).catch(() => {}), [])
+  const poll = useCallback(() => {
+    const current = session.current
+    if (current) return
+    return api.get('/portal/account/notifications/unread')
+      .then((r) => { if (!session.current) setUnread(r.unread) }).catch(() => {})
+  }, [])
 
   useEffect(() => {
     poll()
@@ -69,29 +76,76 @@ export default function NotificationBell() {
 
   useEffect(() => { setOpen(false) }, [pathname])
 
+  const perform = useCallback(async (current, operation) => {
+    if (!current || current !== session.current || current.busy) return
+    const alive = () => current === session.current
+    current.busy = true
+    setBusy(true)
+    setError(null)
+    try {
+      await operation(alive)
+    } finally {
+      current.busy = false
+      if (alive()) setBusy(false)
+    }
+  }, [])
+
+  const load = useCallback((current, cursor) => perform(current, async (alive) => {
+    let page
+    try {
+      page = await getNotificationPage(api, cursor)
+    } catch {
+      if (alive()) setError('load')
+      return
+    }
+    if (!alive()) return
+    setList((previous) => ({
+      items: cursor ? [...previous.items, ...page.items] : page.items,
+      fresh: new Set(cursor ? [...previous.fresh, ...page.fresh] : page.fresh),
+      cursor: page.cursor,
+    }))
+    setUnread(page.unread)
+    if (page.fresh.length) {
+      try {
+        const result = await markNotificationsRead(api, page.fresh)
+        if (alive()) setUnread(result.unread)
+      } catch {
+        if (alive()) setError('read')
+      }
+    }
+  }), [perform])
+
+  function markAll() {
+    return perform(session.current, async (alive) => {
+      try {
+        const result = await markNotificationsRead(api)
+        if (alive()) {
+          setUnread(result.unread)
+          setList((previous) => previous && { ...previous, fresh: new Set() })
+        }
+      } catch {
+        if (alive()) setError('read')
+      }
+    })
+  }
+
   useEffect(() => {
-    if (!open) { setList(null); return undefined }
-    let alive = true
-    setError(false)
-    api.get('/portal/account/notifications').then((r) => {
-      if (!alive) return
-      const fresh = new Set(r.items.filter((i) => !i.read).map((i) => i.id))
-      setList({ items: r.items, fresh })
-      if (fresh.size) {
-        api.post('/portal/account/notifications/read', { ids: [...fresh] })
-          .then((x) => alive && setUnread(x.unread)).catch(() => {})
-      } else setUnread(r.unread)
-    }).catch(() => alive && setError(true))
+    if (!open) return undefined
+    const current = { busy: false }
+    session.current = current
+    setList(null)
+    load(current)
     const onKey = (e) => { if (e.key === 'Escape') setOpen(false) }
     const onClick = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
     document.addEventListener('keydown', onKey)
     document.addEventListener('mousedown', onClick)
     return () => {
-      alive = false
+      session.current = null
+      poll()
       document.removeEventListener('keydown', onKey)
       document.removeEventListener('mousedown', onClick)
     }
-  }, [open])
+  }, [open, load, poll])
 
   const label = unread > 0 ? t('notify.openUnread', { n: unread }) : t('notify.title')
   return (
@@ -108,7 +162,7 @@ export default function NotificationBell() {
             {list && list.fresh.size > 0 && <span className="nbell-newcount">{t('notify.newCount', { n: list.fresh.size })}</span>}
           </div>
           <div className="nbell-list">
-            {error && <p className="nbell-note">{t('notify.loadError')}</p>}
+            {error && <p className="nbell-note" role="status">{t(`notify.${error}Error`)}</p>}
             {!list && !error && (
               <div className="nbell-skel" aria-busy="true">
                 {[0, 1].map((i) => <div key={i} className="skeleton" style={{ height: 54 }} />)}
@@ -125,6 +179,18 @@ export default function NotificationBell() {
               <NotifyItem key={item.id} item={item} lang={lang} fresh={list.fresh.has(item.id)} />
             ))}
           </div>
+          {(unread > 0 || list?.cursor || error === 'load') && (
+            <div className="nbell-actions">
+              {(list?.cursor || error === 'load') && (
+                <button className="btn btn--small" type="button" disabled={busy}
+                  onClick={() => load(session.current, list?.cursor)}>{t(error === 'load' ? 'notify.retry' : 'notify.older')}</button>
+              )}
+              {unread > 0 && (
+                <button className="btn btn--small" type="button" disabled={busy}
+                  onClick={markAll}>{t('notify.markAll')}</button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

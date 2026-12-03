@@ -23,6 +23,8 @@ import asyncio
 import json
 import logging
 import time
+
+import httpx
 from typing import Any
 
 from fastapi.concurrency import run_in_threadpool
@@ -174,12 +176,16 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
 AUTOFIX_CODES = ("flow_not_onboarded", "dialog", "flow_missing")
 AUTOFIX_KEY = "instance_autofix_state"
 AUTOFIX_RETRY = 1800
+AUTOFIX_PARALLEL = 4
 AUTOFIX_REASON = {"login": "login kerak", "captcha": "bot tekshiruvi", "restricted": "akkaunt cheklangan",
-                  "off_site": "sahifa boshqa saytda", "too_many_steps": "ekranlar tugamadi"}
+                  "off_site": "sahifa boshqa saytda", "too_many_steps": "ekranlar tugamadi",
+                  "unknown_screen": "ekran tanilmadi", "sensitive_dialog": "egasining tasdig‘i kerak",
+                  "element_changed_or_covered": "tugma o‘zgargan yoki yopilib qolgan",
+                  "timeout": "tiklash vaqti tugadi"}
 
 
 def _autofix_ai(db: Database, s: dict) -> dict:
-    """The model for unknown screens, as the cluster's autofix body; {} = rules only."""
+    """The model for ambiguous controls on recognized screens, as the cluster's autofix body; {} = rules only."""
     name = (s.get("autofix_model") or "").strip()
     url, key = (s.get("omni_base_url") or "").strip(), (s.get("omni_api_key") or "").strip()
     if not (name and url and key):
@@ -188,84 +194,127 @@ def _autofix_ai(db: Database, s: dict) -> dict:
     return {"ai_url": url, "ai_key": key, "ai_model": row["upstream_name"]} if row else {}
 
 
-async def _autofix(app, db: Database, base: str, headers: dict, s: dict, instances: list) -> tuple[list[str], set]:
-    """Try the clearable problems before anyone is told. Returns (messages, fixed "instance:model:code" keys)."""
-    if str(s.get("instance_autofix", "1")).strip() != "1":
-        return [], set()
+async def _attempt_autofix(app, db, base, headers, settings, instance, model, code):
+    ok, clicks, reason = False, "", "cancelled"
     try:
-        tried = json.loads(s.get(AUTOFIX_KEY) or "{}")
-    except ValueError:
-        tried = {}
-    now_ts, messages, fixed = int(time.time()), [], set()
-    ai = None
-    for it in instances or []:
-        n = int(it["instance"])
-        for item in it.get("items") or []:
-            code, model = item.get("code"), item.get("model")
-            key = f"{n}:{model or '-'}:{code}"
-            last = tried.get(key) if isinstance(tried.get(key), dict) else {}
-            if code not in AUTOFIX_CODES:
-                continue
-            if now_ts - int(last.get("ts") or 0) < AUTOFIX_RETRY:
-                if last.get("why"):
-                    item["autofix"] = last["why"]      # the alert says what stopped the last attempt
-                continue
-            tried[key] = last = {"ts": now_ts, "why": ""}
-            if ai is None:
-                ai = await run_in_threadpool(_autofix_ai, db, s)
-            try:
-                if code == "flow_missing":
-                    r = await app.state.cluster_http.post(f"{base}/cluster/instances/{n}/reopen-flow",
-                                                          headers=headers, timeout=60.0)
-                else:
-                    r = await app.state.cluster_http.post(f"{base}/cluster/instances/{n}/autofix", headers=headers,
-                                                          json={"model": model, **ai}, timeout=150.0)
-                res = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
-            except Exception as e:
-                log.warning("autofix #%d %s: %s", n, model, type(e).__name__)
-                continue
-            label = _attention_label(n, item)
-            clicks = " → ".join(c.get("label", "") for t in res.get("tabs") or [] for c in t.get("clicks") or [])
-            reasons = ", ".join(str(t.get("reason")) for t in res.get("tabs") or [])
-            await run_in_threadpool(lambda: audit.record(
-                db, admin=AUTO_ADMIN, action="instance_autofix", target=f"instance:{n}", ok=bool(res.get("ok")),
-                detail=f"{model or '-'} {code}: {clicks or 'bosilmadi'} ({reasons or r.status_code})"[:500]))
-            if r.status_code == 200 and res.get("ok"):
-                fixed.add(key)
-                messages.append(f"O'zi tuzatdi: {label}" + (f" ({clicks})" if clicks else ""))
+        timeout = 60 if code == "flow_missing" else 75
+        async with asyncio.timeout(timeout):
+            if code == "flow_missing":
+                response = await app.state.cluster_http.post(
+                    f"{base}/cluster/instances/{instance}/reopen-flow", headers=headers, timeout=timeout)
             else:
-                why = next((t.get("reason") for t in res.get("tabs") or [] if not t.get("ok")), "") or ""
-                log.info("autofix #%d %s not fixed: %s", n, model, why or r.status_code)
-                item["autofix"] = last["why"] = AUTOFIX_REASON.get(why.split(":")[0], "o'zi tuzata olmadi")
-    tried = {k: v for k, v in tried.items() if isinstance(v, dict) and now_ts - int(v.get("ts") or 0) < ATTENTION_FORGET}
-    await run_in_threadpool(db.set_setting, AUTOFIX_KEY, json.dumps(tried))
-    return messages, fixed
+                ai = await run_in_threadpool(_autofix_ai, db, settings)
+                response = await app.state.cluster_http.post(
+                    f"{base}/cluster/instances/{instance}/autofix", headers=headers,
+                    json={"model": model, **ai}, timeout=timeout)
+            result = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+            tabs = result.get("tabs") or []
+            ok = response.status_code == 200 and bool(result.get("ok"))
+            reason = "ok" if ok else next(
+                (str(tab.get("reason")) for tab in tabs if not tab.get("ok")), f"http_{response.status_code}")
+            clicks = " → ".join(click.get("label", "") for tab in tabs for click in tab.get("clicks") or [])
+    except (TimeoutError, httpx.TimeoutException):
+        ok, reason = False, "timeout"
+    except Exception as exc:
+        ok, reason = False, type(exc).__name__
+    finally:
+        await run_in_threadpool(
+            audit.record, db, admin=AUTO_ADMIN, action="instance_autofix", target=f"instance:{instance}", ok=ok,
+            detail=f"{model or '-'} {code}: {clicks or 'bosilmadi'} ({reason})"[:500])
+    return ok, clicks, reason
 
 
-async def _attention_alerts(app, db: Database, base: str, headers: dict) -> list[str]:
+class Autofix:
+    """Monitoring schedules and collects attempts without waiting for a browser."""
+
+    def __init__(self):
+        self.pending: dict[str, asyncio.Task] = {}
+
+    async def close(self):
+        for task in self.pending.values():
+            task.cancel()
+        await asyncio.gather(*self.pending.values(), return_exceptions=True)
+
+    async def update(self, app, db, base, headers, settings, instances):
+        try:
+            stored = json.loads(settings.get(AUTOFIX_KEY) or "{}")
+        except ValueError:
+            stored = {}
+        now_ts = int(time.time())
+        tried = {k: v for k, v in (stored.items() if isinstance(stored, dict) else ())
+                 if isinstance(v, dict) and now_ts - int(v.get("ts") or 0) < ATTENTION_FORGET}
+        messages, fixed = [], set()
+        for key, task in list(self.pending.items()):
+            if not task.done():
+                continue
+            del self.pending[key]
+            try:
+                ok, clicks, reason = task.result()
+            except Exception:
+                log.exception("autofix result could not be recorded")
+                ok, clicks, reason = False, "", "audit_failed"
+            if ok:
+                fixed.add(key)
+                instance, model, code = key.split(":", 2)
+                label = _attention_label(int(instance), {"model": model, "code": code})
+                messages.append(f"O'zi tuzatdi: {label}" + (f" ({clicks})" if clicks else ""))
+            tried[key] = {"ts": now_ts, "why": "" if ok else AUTOFIX_REASON.get(reason, "o'zi tuzata olmadi")}
+
+        enabled = str(settings.get("instance_autofix", "1")).strip() == "1"
+        busy = {key.split(":", 1)[0] for key in self.pending}
+        start = []
+        for it in instances:
+            instance = int(it["instance"])
+            for item in it.get("items") or []:
+                model, code = item.get("model"), item.get("code")
+                key = f"{instance}:{model or '-'}:{code}"
+                last = tried.get(key) or {}
+                if code not in AUTOFIX_CODES:
+                    continue
+                if now_ts - int(last.get("ts") or 0) < AUTOFIX_RETRY:
+                    if last.get("why"):
+                        item["autofix"] = last["why"]
+                    continue
+                if enabled and str(instance) not in busy and len(busy) < AUTOFIX_PARALLEL:
+                    busy.add(str(instance))
+                    tried[key] = {"ts": now_ts, "why": ""}
+                    start.append((key, instance, model, code))
+
+        if tried != stored:
+            await run_in_threadpool(db.set_setting, AUTOFIX_KEY, json.dumps(tried))
+        for key, instance, model, code in start:
+            self.pending[key] = asyncio.create_task(_attempt_autofix(app, db, base, headers, settings, instance, model, code))
+        return messages, fixed
+
+
+async def _attention_alerts(app, db: Database, base: str, headers: dict, autofix: Autofix | None = None) -> list[str]:
     r = await app.state.cluster_http.get(f"{base}/cluster/attention", headers=headers, timeout=20.0)
     if r.status_code != 200:
         return []
     s = await run_in_threadpool(db.get_settings)
     instances = r.json().get("instances") or []
-    auto_msgs, auto_fixed = await _autofix(app, db, base, headers, s, instances)
-    if auto_fixed:
+    messages, auto_fixed = await autofix.update(app, db, base, headers, s, instances) if autofix else ([], set())
+    pending = set(autofix.pending) if autofix else set()
+    suppressed = auto_fixed | pending
+    if suppressed:
         instances = [{**it, "items": [i for i in it.get("items") or []
-                                      if f"{int(it['instance'])}:{i.get('model') or '-'}:{i.get('code')}" not in auto_fixed]}
-                     for it in instances]
+                                      if f"{int(it['instance'])}:{i.get('model') or '-'}:{i.get('code')}"
+                                      not in suppressed]} for it in instances]
     try:
         prev = json.loads(s.get(ATTENTION_KEY) or "{}")
+        if not isinstance(prev, dict):
+            prev = {}
     except ValueError:
         prev = {}
-    new, fixed, state = attention_diff(prev if isinstance(prev, dict) else {}, instances, int(time.time()))
+    active = {k: v for k, v in prev.items() if k not in pending and k not in auto_fixed}
+    new, fixed, state = attention_diff(active, instances, int(time.time()))
+    state.update({k: prev[k] for k in pending if k in prev})
     if state != prev:
         await run_in_threadpool(db.set_setting, ATTENTION_KEY, json.dumps(state, ensure_ascii=False))
-    messages = list(auto_msgs)
     if new:
         messages.append("Instansiyalar sizni kutyapti:\n" + "\n".join(f"  - {x}" for x in new)
                         + "\n\nAdmin panel, Instansiyalar sahifasi: ekran orqali hal qiling. "
-                          "Oddiy birinchi kirish ekranlari va xabar oynalarini tizim o'zi bosadi; "
-                          "bular login, bot tekshiruvi yoki cheklov.")
+                          "Tizim tanilgan ekranlarni mustaqil tiklashga urinadi.")
     if fixed:
         messages.append("Tuzaldi:\n" + "\n".join(f"  - {x}" for x in fixed))
     return messages
@@ -305,7 +354,7 @@ def _store_state(db: Database, upstream: str, state: str, detail: str | None):
     return previous
 
 
-async def _check(app) -> None:
+async def _check(app, autofix: Autofix | None = None) -> None:
     db: Database = app.state.db
     s = await run_in_threadpool(db.get_settings)
     base = (s.get("cluster_base_url") or "").rstrip("/")
@@ -409,7 +458,7 @@ async def _check(app) -> None:
 
     # Instances waiting for the owner (login, Flow first-run, open dialogs)
     try:
-        messages.extend(await _attention_alerts(app, db, base, headers))
+        messages.extend(await _attention_alerts(app, db, base, headers, autofix))
     except Exception as e:
         log.warning("could not read instance attention: %s", type(e).__name__)
 
@@ -525,12 +574,14 @@ def public_status(db: Database, local_state: str | None = None) -> dict:
 
 
 async def loop(app, interval: float = 60.0) -> None:
-    await asyncio.sleep(15)
-    while True:
-        try:
-            await _check(app)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            log.exception("error in the cluster watch loop")
-        await asyncio.sleep(interval)
+    autofix = Autofix()
+    try:
+        await asyncio.sleep(15)
+        while True:
+            try:
+                await _check(app, autofix)
+            except Exception:
+                log.exception("error in the cluster watch loop")
+            await asyncio.sleep(interval)
+    finally:
+        await autofix.close()

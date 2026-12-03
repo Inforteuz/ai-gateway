@@ -97,7 +97,7 @@ async def insert_text(ws, text: str) -> None:
     """Insert text into the focused field."""
     await call(ws, "Input.insertText", {"text": text})
 
-async def click_at(ws, x: float, y: float) -> None:
+async def click_at(ws, x: float, y: float, *, move: bool = True) -> None:
     """Send a REAL mouse click at the given point.
 
     `element.click()` does not work in some SPAs (Vue/React): if the listener is
@@ -106,7 +106,8 @@ async def click_at(ws, x: float, y: float) -> None:
     the browser level.
     """
     base = {"x": x, "y": y, "button": "left", "clickCount": 1}
-    await call(ws, "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+    if move:
+        await call(ws, "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
     await call(ws, "Input.dispatchMouseEvent", {**base, "type": "mousePressed"})
     await call(ws, "Input.dispatchMouseEvent", {**base, "type": "mouseReleased"})
 

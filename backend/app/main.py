@@ -67,6 +67,7 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
                  asyncio.create_task(videos.worker(app)),
                  # keeps catalog prices at the day's USD rate (app/fx.py)
                  asyncio.create_task(fx.loop(app))]
+        cluster_task = None
         if config.monitor_enabled:
             tasks.append(asyncio.create_task(monitor.loop(app)))
             # hourly speed check of the second source's models (app/model_probe.py)
@@ -75,12 +76,15 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
             tasks.append(asyncio.create_task(pelican.loop(app)))
             # Cluster providers can fail independently — monitor them
             # separately from ollama and announce outages.
-            tasks.append(asyncio.create_task(cluster_watch.loop(app)))
+            cluster_task = asyncio.create_task(cluster_watch.loop(app))
+            tasks.append(cluster_task)
         try:
             yield
         finally:
             for t in tasks:
                 t.cancel()
+            if cluster_task is not None:
+                await asyncio.gather(cluster_task, return_exceptions=True)
             try:
                 billing.unregister_instance(app.state.db, app.state.instance_id)
             except Exception as e:

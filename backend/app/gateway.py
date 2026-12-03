@@ -967,8 +967,11 @@ async def _acquire(state, ticket: Ticket, sem) -> None:
     provider = ticket.attribution.get("provider", "local")
     provider = provider if provider in ("local", "cluster") else "external"
     deadline = time.monotonic() + state.config.queue_wait_seconds
-    await run_in_threadpool(admission.register, state.db, ticket.request_id, "primary", provider)
     try:
+        registered = await run_in_threadpool(
+            admission.register, state.db, ticket.request_id, "primary", provider, deadline)
+        if not registered or time.monotonic() >= deadline:
+            raise asyncio.TimeoutError()
         await asyncio.wait_for(sem.acquire(), timeout=max(.001, deadline - time.monotonic()))
         ticket.sem, ticket.sem_held = sem, True
         if not await admission.wait(state.db, ticket.request_id, "primary", provider, _provider_limit(state, provider), deadline):
@@ -980,8 +983,11 @@ async def _acquire(state, ticket: Ticket, sem) -> None:
 
 async def _acquire_verification(state, ticket):
     deadline = time.monotonic() + state.config.queue_wait_seconds
-    await run_in_threadpool(admission.register, state.db, ticket.request_id, "verification", "external")
     try:
+        registered = await run_in_threadpool(
+            admission.register, state.db, ticket.request_id, "verification", "external", deadline)
+        if not registered or time.monotonic() >= deadline:
+            raise asyncio.TimeoutError()
         await asyncio.wait_for(state.ext_sem.acquire(), timeout=max(.001, deadline - time.monotonic()))
         ticket.ext_held = True
         if await admission.wait(state.db, ticket.request_id, "verification", "external", state.config.ext_concurrent, deadline):

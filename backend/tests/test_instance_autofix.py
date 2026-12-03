@@ -6,6 +6,8 @@ The owner wanted the simple ones cleared without VNC, and never a sign-in or a r
 """
 import asyncio
 import json
+import shutil
+import subprocess
 
 import httpx
 import pytest
@@ -33,12 +35,18 @@ FLOW_CONSENT = {"url": "https://flow.google.com/tools/flow", "dialog": True,
 on_flow = lambda url: af._host(url) == "flow.google.com"     # noqa: E731
 
 
-def test_known_first_run_labels_win_and_opt_ins_stay_unticked():
-    assert af.pick_by_rule(FLOW_ABOUT)["label"] == "Create with Google Flow"
-    assert af.pick_by_rule(FLOW_CONSENT)["label"] == "Next"          # the marketing box is not ticked
-    terms = {**FLOW_CONSENT, "items": [item(0, "I agree to the Terms of Service", "checkbox", checked=False),
-                                       item(1, "Next", disabled=True)]}
-    assert af.pick_by_rule(terms)["kind"] == "checkbox"
+FLOW_CONSENT["dialog_text"] = FLOW_CONSENT["text"]
+
+
+def test_known_flow_screens_allow_only_controls_from_their_own_policy():
+    assert [i["label"] for i in af.candidates("flow", FLOW_ABOUT)[0]] == ["Create with Google Flow"]
+    assert [i["label"] for i in af.candidates("flow", FLOW_CONSENT)[0]] == ["Next"]
+    assert af.candidates("qwen", FLOW_CONSENT) == ([], None)
+    terms = {**FLOW_CONSENT, "items": [
+        item(0, "I agree to the Terms of Service", "checkbox", in_dialog=True),
+        item(1, "Next", in_dialog=True),
+    ]}
+    assert af.candidates("flow", terms)[0][0]["kind"] == "checkbox"
 
 
 @pytest.mark.parametrize("label", ["Sign out", "Delete account", "Upgrade to Pro", "Subscribe", "Купить", "Выйти",
@@ -65,25 +73,28 @@ def test_owner_only_pages_stop_at_once(state, reason):
 class Page:
     """A fake tab: screens change when the expected element is clicked."""
 
-    def __init__(self, screens, mouse=True, dom=True):
-        self.screens, self.clicked, self.dom_clicks = list(screens), [], 0
-        self.mouse, self.dom = mouse, dom
+    def __init__(self, screens, covered=False, mouse=True, dom=True):
+        self.screens, self.clicked = list(screens), []
+        self.covered, self.mouse, self.dom = covered, mouse, dom
+        self.last_screen, self.dom_clicks = None, 0
 
     async def evaluate(self, ws, js, timeout=20.0, await_promise=False):
         if js == af.READ_JS:
-            return self.screens[0]
-        if "location.href" in js:                 # _unchanged: what the tab shows now
-            return {k: self.screens[0].get(k) for k in ("url", "text")} if self.screens else {"url": "next"}
-        if not js.startswith(af.CLICK_JS):        # the DOM click fallback
+            self.last_screen = self.screens[0]
+            return self.last_screen
+        if not self.screens or self.screens[0] is not self.last_screen or self.covered:
+            return None
+        i, _, mode = js.rsplit("(", 1)[1][:-1].partition(",")
+        if mode:
             self.dom_clicks += 1
             if self.dom:
                 self.screens.pop(0)
             return True
-        i = int(js.split("})(", 1)[1].split(",", 1)[0])
-        self.clicked.append(next(x["label"] for x in self.screens[0]["items"] if x["i"] == i))
-        return {"x": 10, "y": 10}
+        return {"x": int(i), "y": 10}
 
-    async def click_at(self, ws, x, y):
+    async def click_at(self, ws, x, y, *, move=True):
+        assert not move
+        self.clicked.append(next(control["label"] for control in self.screens[0]["items"] if control["i"] == x))
         if self.mouse:
             self.screens.pop(0)
 
@@ -113,16 +124,11 @@ def test_flow_marketing_page_and_consent_are_clicked_through(monkeypatch):
     assert [c["by"] for c in res["clicks"]] == ["rule", "rule"]
 
 
-def test_a_mouse_click_the_tab_ignores_is_repeated_as_a_dom_click(monkeypatch):
-    page = Page([FLOW_ABOUT], mouse=False)
+@pytest.mark.parametrize("dom,reason", [(True, "ok"), (False, "no_effect")])
+def test_mouse_click_without_effect_gets_only_one_checked_retry(monkeypatch, dom, reason):
+    page = Page([FLOW_ABOUT], mouse=False, dom=dom)
     res = run(monkeypatch, page)
-    assert res["ok"] and page.clicked == ["Create with Google Flow"] and page.dom_clicks == 1
-
-
-def test_a_click_that_changes_nothing_stops_instead_of_repeating(monkeypatch):
-    page = Page([FLOW_ABOUT], mouse=False, dom=False)
-    res = run(monkeypatch, page)
-    assert not res["ok"] and res["reason"] == "no_effect"
+    assert res["reason"] == reason
     assert page.clicked == ["Create with Google Flow"] and page.dom_clicks == 1
 
 
@@ -133,31 +139,99 @@ def test_a_sign_in_page_is_left_to_the_owner(monkeypatch):
     assert not res["ok"] and res["reason"] == "login" and page.clicked == ["Create with Google Flow"]
 
 
-def test_unknown_screen_asks_the_model_once_and_checks_its_answer(monkeypatch):
-    odd = {"url": "https://flow.google.com/welcome", "dialog": True, "text": "Welcome to Flow",
-           "items": [item(0, "Sign out"), item(1, "Let me in", in_dialog=True)]}
-    asked = []
+def test_unknown_screen_never_asks_model(monkeypatch):
+    async def no_ai(*args):
+        pytest.fail("an unknown dialog must be left to the owner")
 
-    async def post(self, url, json=None, headers=None):
-        asked.append(json)
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"click": 1, "why": "enter"}'}}]})
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    page = Page([odd])
-    res = run(monkeypatch, page, ai={"url": "http://or/v1", "key": "k", "model": "m"})
-    assert res["ok"] and page.clicked == ["Let me in"] and res["clicks"][0]["by"] == "ai"
-    assert "Sign out" not in asked[0]["messages"][1]["content"]       # denied elements are not even offered
+    monkeypatch.setattr(af, "pick_by_ai", no_ai)
+    page = Page([{**FLOW_CONSENT, "dialog_text": "An unknown notice"}])
+    res = run(monkeypatch, page)
+    assert res["reason"] == "unknown_screen" and page.clicked == []
 
 
-def test_a_model_answer_outside_the_allowed_list_is_ignored(monkeypatch):
-    odd = {"url": "https://flow.google.com/welcome", "dialog": True, "text": "Welcome",
-           "items": [item(0, "Sign out"), item(1, "Let me in")]}
+def test_ai_receives_only_public_notice_phrase_and_allowed_labels(monkeypatch):
+    page = Page([{**FLOW_CONSENT, "text": "Private content outside the dialog",
+                  "dialog_text": "Experience and shape AI tools. Account owner display name.",
+                  "items": [item(1, "Next", in_dialog=True), item(2, "Continue", in_dialog=True),
+                            item(3, "Sign out", in_dialog=True), item(4, "Next")]}])
+    sent = []
 
-    async def post(self, url, json=None, headers=None):
-        return httpx.Response(200, json={"choices": [{"message": {"content": '{"click": 0}'}}]})
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    page = Page([odd])
-    res = run(monkeypatch, page, ai={"url": "http://or/v1", "key": "k", "model": "m"})
-    assert not res["ok"] and page.clicked == [] and res["reason"].startswith("nothing_to_click")
+    class OfflineModel:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def post(self, url, json=None, headers=None):
+            sent.append(json["messages"][1]["content"])
+            return httpx.Response(200, request=httpx.Request("POST", url),
+                                  json={"choices": [{"message": {"content": '{"click": 2}'}}]})
+
+    monkeypatch.setattr(httpx, "AsyncClient", OfflineModel)
+    res = run(monkeypatch, page, ai=dict.fromkeys(("url", "model", "key"), FLOW_ABOUT["url"]))
+    assert res["ok"] and page.clicked == ["Continue"]
+    assert sent == ["Experience and shape AI tools\n\n1: Next\n2: Continue"]
+
+
+def test_denials_take_priority_over_known_screens(monkeypatch):
+    for state, reason in [
+        ({**FLOW_CONSENT, "blocked": True}, "login"),
+        ({**FLOW_CONSENT, "dialog_text": FLOW_CONSENT["dialog_text"] + " Update your billing"}, "sensitive_dialog"),
+        ({**FLOW_CONSENT, "dialog_text": FLOW_CONSENT["dialog_text"] + " Verify you are human"}, "captcha"),
+    ]:
+        page = Page([state])
+        assert run(monkeypatch, page)["reason"] == reason
+        assert not page.clicked
+
+
+def test_no_mouse_event_if_hit_target_changes(monkeypatch):
+    page = Page([FLOW_CONSENT], covered=True)
+    assert run(monkeypatch, page)["reason"] == "element_changed_or_covered"
+    assert not page.clicked
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="the browser guard runs JavaScript")
+def test_browser_guard_requires_same_visible_uncovered_node():
+    js = r"""
+        const assert = require('node:assert/strict');
+        const [read, click] = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+        let target, hit, domClicks = 0;
+        function button() {
+          return { isConnected: true, checkVisibility: () => true, innerText: 'Next',
+                   getBoundingClientRect: () => ({left: 0, top: 0, width: 40, height: 20}),
+                   getAttribute: () => null, matches: () => false, closest: () => null,
+                   scrollIntoView() {}, click() { domClicks++; }, contains(e) { return e === this; } };
+        }
+        global.window = {};
+        global.location = { href: '/' };
+        global.document = {
+          body: { innerText: 'Welcome' },
+          querySelectorAll: (selector) => selector.startsWith('button') ? [target] : [],
+          elementFromPoint: () => hit,
+        };
+        target = hit = button();
+        eval(read);
+        assert.deepEqual(eval(click + '(0)'), {x: 20, y: 10});
+        eval(read);
+        hit = button();
+        assert.equal(eval(click + '(0, true)'), null);
+        assert.equal(domClicks, 0);
+        target = hit = button();
+        eval(read);
+        target.matches = () => true;
+        assert.equal(eval(click + '(0)'), null);
+        target = hit = button();
+        eval(read);
+        target.checkVisibility = () => false;
+        assert.equal(eval(click + '(0)'), null);
+        target = hit = button();
+        eval(read);
+        target.isConnected = false;
+        target = hit = button();
+        assert.equal(eval(click + '(0)'), null);
+    """
+    subprocess.run(["node", "-e", js], input=json.dumps([af.READ_JS, af.CLICK_JS]), text=True, check=True)
 
 
 ATT = [{"instance": 10, "items": [{"model": "flow", "code": "flow_not_onboarded"}]},
@@ -177,30 +251,62 @@ def watch(env, autofix_reply):
     return fake_cluster(env, handler)
 
 
-def test_watch_clears_flow_first_run_before_telling_the_owner(env):
-    calls = watch(env, {"ok": True, "tabs": [{"model": "flow", "ok": True, "reason": "ok",
-                                               "clicks": [{"label": "Create with Google Flow", "by": "rule"}]}]})
-    msgs = asyncio.run(cw._attention_alerts(env.app, env.db, "http://cluster", {}))
-    assert msgs == ["O'zi tuzatdi: #10 Flow: Flow birinchi kirish ekranlari o'tilmagan (Create with Google Flow)"]
-    assert [c[1] for c in calls].count("/cluster/instances/10/autofix") == 1
-    assert not any("/16/" in c[1] for c in calls)                     # a restriction is never touched
-    # The second check: #16 is confirmed and told; #10 is not retried within the window
-    msgs = asyncio.run(cw._attention_alerts(env.app, env.db, "http://cluster", {}))
-    assert len(msgs) == 1 and "#16 Flow" in msgs[0] and "#10" not in msgs[0]
-    assert [c[1] for c in calls].count("/cluster/instances/10/autofix") == 1
-    row = env.db.one("SELECT action, ok, detail FROM admin_audit WHERE action='instance_autofix'")
-    assert row and row["ok"] and "Create with Google Flow" in row["detail"]
+def test_watch_can_deliver_other_alerts_while_a_slow_repair_is_pending(env):
+    started, finish = asyncio.Event(), asyncio.Event()
+    base = FLOW_ABOUT["url"]
+
+    async def handler(req):
+        if req.url.path == "/cluster/attention":
+            return httpx.Response(200, json={"instances": json.loads(json.dumps(ATT))})
+        started.set()
+        await finish.wait()
+        return httpx.Response(200, json={"ok": True, "tabs": []})
+
+    async def scenario():
+        env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        worker = cw.Autofix()
+        args = (env.app, env.db, base, {}, worker)
+        try:
+            assert await cw._attention_alerts(*args) == []
+            await asyncio.wait_for(started.wait(), 1)
+            message, = await asyncio.wait_for(cw._attention_alerts(*args), 1)
+            assert "#16 Flow" in message and "#10 Flow" not in message
+            finish.set()
+            await asyncio.wait_for(asyncio.gather(*worker.pending.values()), 1)
+            message, = await cw._attention_alerts(*args)
+            assert message.startswith("O'zi tuzatdi: #10 Flow")
+        finally:
+            await worker.close()
+    asyncio.run(scenario())
+    row = env.db.one("SELECT ok, detail FROM admin_audit WHERE action='instance_autofix'")
+    assert row["ok"] and "(ok)" in row["detail"]
 
 
-def test_watch_says_what_stopped_the_attempt(env):
-    watch(env, {"ok": False, "tabs": [{"model": "flow", "ok": False, "reason": "login", "clicks": []}]})
-    assert asyncio.run(cw._attention_alerts(env.app, env.db, "http://cluster", {})) == []
-    msgs = asyncio.run(cw._attention_alerts(env.app, env.db, "http://cluster", {}))
-    assert "#10 Flow: Flow birinchi kirish ekranlari o'tilmagan (o'zi urindi: login kerak)" in msgs[0]
+def test_repair_timeout_is_audited_and_tells_the_owner(env):
+    base = FLOW_ABOUT["url"]
+
+    def handler(req):
+        if req.url.path == "/cluster/attention":
+            return httpx.Response(200, json={"instances": json.loads(json.dumps(ATT))})
+        raise httpx.ReadTimeout("timed out")
+
+    async def scenario():
+        env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        worker = cw.Autofix()
+        args = (env.app, env.db, base, {}, worker)
+        assert await cw._attention_alerts(*args) == []
+        await asyncio.gather(*worker.pending.values())
+        row = env.db.one("SELECT ok, detail FROM admin_audit WHERE action='instance_autofix'")
+        assert not row["ok"] and "(timeout)" in row["detail"]
+        await cw._attention_alerts(*args)
+        message, = await cw._attention_alerts(*args)
+        assert "#10 Flow" in message and "tiklash vaqti tugadi" in message
+        assert not worker.pending
+    asyncio.run(scenario())
 
 
 def test_autofix_can_be_switched_off(env):
     calls = watch(env, {"ok": True, "tabs": []})
     env.db.set_setting("instance_autofix", "0")
-    asyncio.run(cw._attention_alerts(env.app, env.db, "http://cluster", {}))
+    asyncio.run(cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"], {}, cw.Autofix()))
     assert not any(c[1].endswith("/autofix") for c in calls)
