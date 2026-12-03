@@ -502,3 +502,18 @@ CREATE TABLE IF NOT EXISTS support_messages (
   created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(user_id, id);
+
+-- Optional client operation receipts. Only hashes and outcome metadata are retained.
+CREATE TABLE IF NOT EXISTS api_operations (
+    request_id TEXT PRIMARY KEY,
+    key_id BIGINT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    key_digest TEXT NOT NULL,
+    body_digest TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    status_code BIGINT,
+    finished_at BIGINT,
+    UNIQUE (key_id, key_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_api_operations_expiry ON api_operations(expires_at);

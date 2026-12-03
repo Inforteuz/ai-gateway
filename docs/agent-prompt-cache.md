@@ -23,3 +23,5 @@ Repeat the same task with a short and long history. Compare the first visible/in
 For a repeatable 16-turn transport test, run `python bench/agent-cache/run.py --model MODEL --route cache-off=BASE --route cache-on=BASE` with `SF_BENCH_API_KEY` set in the environment. Each BASE ends at the gateway's v1 base. Configure the two lanes before measuring and use the same concrete model and concurrency. The runner uses the three clients' wire protocols, a synthetic code-review history and a mocked tool result. Use the terminal benchmark runner separately for full CLI execution quality.
 
 Send the same `X-SF-Session` for all turns of an agent conversation. When absent, a supplied `prompt_cache_key` can identify that session. Gateway scopes both to the authenticated key and requested model, and uses them for the existing weighted primary/alternate splits. Existing capability checks, quota limits and busy-browser spill still apply. A selected alternate that fails or is busy is skipped during its short cooldown.
+
+On a gateway with request receipts, add `--receipts` to record the charged cost in micro-so‘m. The receipt lookup runs after the latency measurement.

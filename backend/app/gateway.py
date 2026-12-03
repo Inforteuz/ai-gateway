@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, security, untrusted, routing
+from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -423,12 +423,59 @@ def legacy_headers(requested: str, sunset: str = "") -> dict[str, str]:
 
 
 # --- main proxy ----------------------------------------------------------------------------------------------------
+async def _finish_operation(db, request_id, status):
+    try:
+        with anyio.CancelScope(shield=True):
+            await run_in_threadpool(request_receipts.finish, db, request_id, status)
+    except Exception as exc:
+        log.warning("operation receipt could not be finished id=%s error=%s", request_id, type(exc).__name__)
+
+
+async def _operation_stream(iterator, db, request_id, status):
+    complete = False
+    try:
+        async for item in iterator:
+            yield item
+        complete = True
+    finally:
+        try:
+            if close := getattr(iterator, "aclose", None):
+                await close()
+        finally:
+            await _finish_operation(db, request_id, status if complete else 499)
+
+
 async def proxy(request: Request, endpoint: str):
     t0 = time.monotonic()
     state = request.app.state
-    request_id = "req_" + uuid.uuid4().hex[:24]
-
+    request_id = getattr(request.state, "operation_request_id", None) or "req_" + uuid.uuid4().hex[:24]
     key = await run_in_threadpool(lookup_key, state.db, request)
+    operation = request.headers.get("idempotency-key")
+    if operation is None:
+        return await _proxy_attempts(request, endpoint, key, request_id, t0)
+    raw = await request.body()
+    await run_in_threadpool(request_receipts.claim, state.db, key_id=key["id"], operation_key=operation,
+                            endpoint=request.url.path, raw=raw, request_id=request_id, owner=state.instance_id)
+    location = f"/v1/requests/{request_id}"
+    try:
+        response = await _proxy_attempts(request, endpoint, key, request_id, t0)
+    except ApiError as exc:
+        await _finish_operation(state.db, request_id, exc.status)
+        exc.headers = {**exc.headers, "Location": location}
+        raise
+    except BaseException as exc:
+        await _finish_operation(state.db, request_id, 499 if isinstance(exc, asyncio.CancelledError) else 500)
+        raise
+    response.headers["Location"] = location
+    if isinstance(response, StreamingResponse):
+        response.body_iterator = _operation_stream(response.body_iterator, state.db, request_id, response.status_code)
+    else:
+        await _finish_operation(state.db, request_id, response.status_code)
+    return response
+
+
+async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id: str, t0: float):
+    state = request.app.state
     ctx = {"model": "-", "stream": False, "reasoning": "", "reasoning_auto": False}
     try:
         await check_rate(request, key)
@@ -1695,7 +1742,7 @@ async def chat_completions(request: Request):
 # --- Anthropic Messages and OpenAI Responses (Claude apps, Codex) ------------------------------------------------
 # Translated to chat completions at the edge (app/protocols.py) so keys, billing, routing and fallbacks stay one path.
 PING_EVERY = 5.0          # seconds between keep-alives while the model thinks or waits for a tab
-_PASS_HEADERS = ("x-request-id", "x-sf-cost", "x-sf-balance", "x-sf-cache", "x-sf-fallback-model", "x-fallback-model",
+_PASS_HEADERS = ("location", "x-request-id", "x-sf-cost", "x-sf-balance", "x-sf-cache", "x-sf-fallback-model", "x-fallback-model",
                  "x-sf-routed-model", "x-sf-route-reason", "deprecation", "sunset", "link")
 
 
@@ -1866,6 +1913,16 @@ async def list_models(request: Request):
     return {"object": "list", "data": data}
 
 
+@router.get("/requests/{request_id}")
+async def operation_receipt(request_id: str, request: Request):
+    db = request.app.state.db
+    key = await run_in_threadpool(lookup_key, db, request)
+    row = await run_in_threadpool(request_receipts.receipt, db, key["id"], request_id)
+    if row is None:
+        raise ApiError(404, "request_not_found", "So‘rov qaydi topilmadi.", en="No request receipt found.")
+    return JSONResponse(row, headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("/balance")
 async def balance(request: Request):
     db: Database = request.app.state.db
@@ -1900,6 +1957,7 @@ async def janitor(app) -> None:
             state.auth_limiter.prune()
             state.signup_limiter.prune()
             state.video_poll.prune()
+            await run_in_threadpool(request_receipts.purge, state.db)
         except Exception:
             pass
         try:

@@ -114,12 +114,13 @@ class Reply:
         self.text += text
 
 
-def request(client, base, wire, body, session, client_name):
+def request(client, base, wire, body, session, client_name, receipts=False):
     start = time.perf_counter()
     reply = Reply()
-    with client.stream("POST", f"{base.rstrip('/')}/{wire}", json=body, headers={
-        "User-Agent": f"{client_name}-cache-bench", "X-SF-Session": session,
-    }) as response:
+    headers = {"User-Agent": f"{client_name}-cache-bench", "X-SF-Session": session}
+    if receipts:
+        headers["Idempotency-Key"] = uuid.uuid4().hex
+    with client.stream("POST", f"{base.rstrip('/')}/{wire}", json=body, headers=headers) as response:
         if response.status_code >= 400:
             return reply, {"status": response.status_code, "correct": False}
         for line in response.iter_lines():
@@ -132,6 +133,14 @@ def request(client, base, wire, body, session, client_name):
             reply.feed(json.loads(data))
             if reply.first_ms is None and (reply.text.strip() or reply.calls):
                 reply.first_ms = round((time.perf_counter() - start) * 1000, 1)
+    elapsed = round((time.perf_counter() - start) * 1000, 1)
+    cost = None
+    location = response.headers.get("Location", "")
+    if receipts and re.fullmatch(r"/v1/requests/req_[a-f0-9]{24}", location):
+        origin = httpx.URL(base)
+        result = client.get(origin.copy_with(path=location, query=None))
+        if result.is_success:
+            cost = result.json().get("cost")
     usage = reply.usage
     details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
     cached = details.get("cached_tokens", usage.get("cache_read_input_tokens", usage.get("prompt_cache_hit_tokens")))
@@ -140,14 +149,14 @@ def request(client, base, wire, body, session, client_name):
         input_tokens += (usage.get("cache_read_input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
     return reply, {
         "status": 200, "first_output_ms": reply.first_ms,
-        "total_ms": round((time.perf_counter() - start) * 1000, 1),
+        "total_ms": elapsed,
         "input_tokens": input_tokens,
         "cache_read_tokens": cached,
-        "cost": response.headers.get("X-SF-Cost"),
+        "cost_micro_som": cost,
     }
 
 
-def conversation(client, base, client_name, model, turns=16):
+def conversation(client, base, client_name, model, turns=16, *, receipts=False):
     wire = WIRES[client_name]
     session = uuid.uuid4().hex
     prefix = (f"Review fixture {session}. Reply with just the requested marker. " +
@@ -157,12 +166,12 @@ def conversation(client, base, client_name, model, turns=16):
     for i in range(1, turns):
         expected = f"CASE-{i:02}"
         history.append({"role": "user", "content": f"Return only the review marker {expected}."})
-        reply, result = request(client, base, wire, payload(wire, model, prefix, session, history), session, client_name)
+        reply, result = request(client, base, wire, payload(wire, model, prefix, session, history), session, client_name, receipts)
         results.append({**result, "turn": i, "correct": reply.complete and not reply.error and reply.text.strip() == expected})
         # Fixed prior turns let each route see the same test context even when its answers differ.
         history.append({"role": "assistant", "content": expected})
     history.append({"role": "user", "content": f"Call read_fixture exactly once with index {turns}. Then return its text verbatim."})
-    reply, result = request(client, base, wire, payload(wire, model, prefix, session, history, True), session, client_name)
+    reply, result = request(client, base, wire, payload(wire, model, prefix, session, history, True), session, client_name, receipts)
     correct = False
     if reply.complete and not reply.error and len(reply.calls) == 1:
         call_id, name, arguments = next(iter(reply.calls.values()))
@@ -174,7 +183,7 @@ def conversation(client, base, client_name, model, turns=16):
             marker = f"FIXTURE-{turns}"
             history += [{"role": "tool", "type": "call", "id": call_id, "arguments": arguments},
                         {"role": "tool", "type": "result", "id": call_id, "content": marker}]
-            follow, final = request(client, base, wire, payload(wire, model, prefix, session, history, True), session, client_name)
+            follow, final = request(client, base, wire, payload(wire, model, prefix, session, history, True), session, client_name, receipts)
             final_correct = follow.complete and not follow.error and follow.text.strip() == marker and not follow.calls
             results.append({**final, "turn": turns, "phase": "tool_result", "correct": final_correct})
     return [*results[:turns - 1], {**result, "turn": turns, "phase": "tool_call", "correct": correct},
@@ -187,6 +196,7 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--turns", type=int, choices=range(15, 21), default=16)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--receipts", action="store_true", help="read billed cost from the gateway receipt")
     args = parser.parse_args()
     if not 1 <= args.repeats <= 20:
         parser.error("--repeats must be between 1 and 20")
@@ -202,7 +212,7 @@ def main():
             for name in WIRES:
                 for repeat in range(1, args.repeats + 1):
                     reports.append({"route": label, "client": name, "repeat": repeat,
-                                    "turns": conversation(client, base, name, args.model, args.turns)})
+                                    "turns": conversation(client, base, name, args.model, args.turns, receipts=args.receipts)})
     print(json.dumps(reports, indent=2))
 
 
