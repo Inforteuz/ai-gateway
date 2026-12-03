@@ -162,6 +162,11 @@ async def render(request, payload, user_id, *, media_id=None):
         stored = None
     if stored:
         response.headers["X-SF-Media-Id"] = stored
+    elif cost > 0 and media_id is not None:
+        # A queued job has no open page to hand the bytes to: when the picture was drawn and paid
+        # for but could not be saved, it is lost, so the charge goes back.
+        await run_in_threadpool(billing.credit, request.app.state.db, user_id=user_id, amount=cost, kind="refund",
+                                note="Rasm saqlanmadi: pul qaytarildi")
     return response
 
 

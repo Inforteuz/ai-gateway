@@ -195,3 +195,26 @@ def test_background_image_edit_uses_the_edit_endpoint(env):
         time.sleep(0.05)
     assert job["status"] == "completed" and job["edited"] == 1
     assert env.db.scalar("SELECT endpoint FROM usage_logs WHERE user_id=?", (uid,)) == "images/edits"
+
+
+def test_a_queued_picture_that_cannot_be_saved_is_refunded(env, monkeypatch):
+    # A background job has no open page to hand the bytes to: drawn and paid for but not saved
+    # means the picture is lost, so the charge must come back.
+    import uuid
+    from app import playground_media
+
+    _cluster(env)
+    uid = _login(env)
+    before = env.db.scalar("SELECT balance FROM wallets WHERE user_id=?", (uid,))
+    monkeypatch.setattr(playground_media, "record_image", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("disk full")))
+    path = "/portal/playground/images/jobs"
+    job_id = env.client.post(path, headers=CSRF, json={"model": "img-1", "prompt": "lost picture",
+                                                          "operation_id": str(uuid.uuid4())}).json()["id"]
+    for _ in range(100):
+        result = env.client.get(f"{path}/{job_id}").json()
+        if result["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert result["status"] == "failed", result
+    assert env.db.scalar("SELECT balance FROM wallets WHERE user_id=?", (uid,)) == before
+    assert env.db.scalar("SELECT COUNT(*) FROM ledger WHERE user_id=? AND kind='refund'", (uid,)) == 1
