@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -148,6 +148,8 @@ MIGRATIONS: dict[int, list[str]] = {
     # v21: the support chat (app/support.py) — support_threads and support_messages are new
     # tables, created in schema.sql.
     21: [],
+    # v22: support replies are also sent to users who signed in with Telegram (app/support.py).
+    22: ["ALTER TABLE support_threads ADD COLUMN IF NOT EXISTS tg_user_notified_at BIGINT NOT NULL DEFAULT 0"],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

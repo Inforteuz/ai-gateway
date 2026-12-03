@@ -220,3 +220,80 @@ def test_telegram_quiet_window_reopens(env, monkeypatch):
     # a direct call for an already announced conversation stays quiet
     asyncio.run(support.notify_owner(env.client.app, alice, mid))
     assert len(sent) == 2
+
+
+def _telegram_user(env, uid, tg="777000111"):
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET telegram_id=? WHERE id=?", (tg, uid))
+    env.db.set_setting("telegram_login_token", "test-login-bot")
+
+
+def test_reply_reaches_a_telegram_user_through_the_login_bot(env, monkeypatch):
+    sent = []
+
+    async def fake_send(app, token, chat_id, text):
+        sent.append((token, chat_id, text))
+        return True
+
+    monkeypatch.setattr(support, "bot_send", fake_send)
+    _, alice, bob = setup(env)
+    _telegram_user(env, alice)
+    login(env.client, "boss@test.uz")
+    assert say(env.client, "Kalitni qayta yarating", uid=alice).status_code == 200
+    assert len(sent) == 1
+    token, chat, text = sent[0]
+    assert token == "test-login-bot" and chat == "777000111"
+    assert "Kalitni qayta yarating" in text and text.endswith("/app/support")
+
+    # a burst of replies sends one Telegram message
+    say(env.client, "Yana bir narsa", uid=alice)
+    assert len(sent) == 1
+    with env.db.tx() as c:
+        c.execute("UPDATE support_threads SET tg_user_notified_at = tg_user_notified_at - ?",
+                  (support.USER_TG_QUIET + 1,))
+    say(env.client, "Uchinchi", uid=alice)
+    assert len(sent) == 2
+
+    # an account without Telegram gets nothing
+    assert say(env.client, "Salom", uid=bob).status_code == 200
+    assert len(sent) == 2
+
+
+def test_no_bot_or_a_refusing_telegram_does_not_break_the_reply(env, monkeypatch):
+    calls = []
+
+    async def refused(app, token, chat_id, text):
+        calls.append(chat_id)
+        return False
+
+    monkeypatch.setattr(support, "bot_send", refused)
+    _, alice, _ = setup(env)
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET telegram_id='555' WHERE id=?", (alice,))
+    login(env.client, "boss@test.uz")
+    # no bot token configured: nothing is attempted
+    env.db.set_setting("telegram_login_token", "")
+    env.db.set_setting("alert_telegram_token", "")
+    assert say(env.client, "bir", uid=alice).status_code == 200
+    assert calls == []
+    # the bot refuses (the user never allowed it to write): the reply is still saved
+    env.db.set_setting("telegram_login_token", "test-login-bot")
+    assert say(env.client, "ikki", uid=alice).status_code == 200
+    assert calls == ["555"]
+    assert env.db.scalar("SELECT COUNT(*) FROM support_messages WHERE sender='admin'") == 2
+
+
+def test_bot_send_never_logs_the_token(env, caplog):
+    import httpx
+
+    class Boom:
+        async def post(self, url, json):
+            raise httpx.ConnectError(f"cannot reach {url}")
+
+    class App:
+        class state:
+            notify_http = Boom()
+
+    with caplog.at_level("INFO"):
+        assert asyncio.run(support.bot_send(App, "SECRET-TOKEN", "1", "x")) is False
+    assert "SECRET-TOKEN" not in caplog.text

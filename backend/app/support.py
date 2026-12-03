@@ -11,6 +11,11 @@ A new message from a user also goes to the owner's Telegram through the alert bo
 monitor uses (monitor.send_telegram). At most one Telegram message per conversation per
 TG_QUIET seconds, so a user typing several short lines does not flood the chat.
 
+An administrator's reply also reaches a user who signed in with Telegram, as a message from the
+login bot (the bot the user authorised in the login widget, which asks for permission to write).
+At most one per conversation per USER_TG_QUIET seconds. Telegram refuses when the user never
+allowed the bot to write or blocked it; that is logged and nothing else happens.
+
 Spam limits: the text is at most BODY_MAX characters; a user may send USER_PER_MINUTE messages
 a minute and USER_PER_HOUR an hour (counted in the database, so a restart does not reset
 them), and one IP address IP_PER_MINUTE a minute across accounts.
@@ -36,6 +41,8 @@ USER_PER_HOUR = 60
 IP_PER_MINUTE = 20
 TG_QUIET = 120
 TG_PREVIEW = 600
+USER_TG_QUIET = 60
+TELEGRAM_API = "https://api.telegram.org"
 INBOX_LIMIT = 200
 
 router = APIRouter(prefix="/portal/account", dependencies=[Depends(csrf_guard)], tags=["account"])
@@ -253,7 +260,69 @@ def admin_chat(uid: int, db: Database = Depends(get_db),
 
 
 @admin_router.post("/support/{uid}")
-def admin_send(uid: int, body: MessageIn, admin=Depends(require_admin), db: Database = Depends(get_db)):
+def admin_send(uid: int, body: MessageIn, request: Request, tasks: BackgroundTasks, admin=Depends(require_admin),
+               db: Database = Depends(get_db)):
     text = _clean(body.body)
     _user_card(db, uid)
-    return {"message": _add(db, uid, "admin", text, admin_id=admin["id"])}
+    msg = _add(db, uid, "admin", text, admin_id=admin["id"])
+    tasks.add_task(notify_user, request.app, uid, msg["id"])
+    return {"message": msg}
+
+
+def login_bot_token(settings: dict) -> str:
+    """The bot of the Telegram login widget (oauth.telegram_token without the on/off switch: a user
+    who signed in while the button was on still hears from the same bot)."""
+    return ((settings.get("telegram_login_token") or "").strip()
+            or (settings.get("alert_telegram_token") or "").strip())
+
+
+async def bot_send(app, token: str, chat_id: str, text: str) -> bool:
+    """sendMessage through `token`. False on any failure; the token never reaches the log."""
+    try:
+        r = await app.state.notify_http.post(f"{TELEGRAM_API}/bot{token}/sendMessage",
+                                             json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True})
+    except Exception as e:  # the exception text contains the URL, i.e. the token
+        log.warning("support reply not delivered to Telegram: %s", type(e).__name__)
+        return False
+    if r.status_code != 200:
+        try:
+            why = str(r.json().get("description", ""))[:120]
+        except ValueError:
+            why = ""
+        # 403: the user never allowed the bot to write, or blocked it
+        log.info("support reply not delivered to Telegram: HTTP %s %s", r.status_code, why)
+        return False
+    return True
+
+
+async def notify_user(app, uid: int, mid: int) -> None:
+    """Tells a user who signed in with Telegram that support answered. Never raises."""
+    from . import oauth
+
+    db: Database = app.state.db
+    ts = now()
+    try:
+        row = await run_in_threadpool(db.one, "SELECT u.telegram_id, m.body FROM support_messages m"
+                                              " JOIN users u ON u.id = m.user_id WHERE m.id=?", (mid,))
+        if row is None or not (row["telegram_id"] or "").strip():
+            return
+        settings = await run_in_threadpool(db.get_settings)
+        token = login_bot_token(settings)
+        if not token:
+            return
+
+        def claim():
+            with db.tx() as c:
+                return c.execute("UPDATE support_threads SET tg_user_notified_at=? WHERE user_id=?"
+                                 " AND tg_user_notified_at <= ?", (ts, uid, ts - USER_TG_QUIET)).rowcount
+
+        if not await run_in_threadpool(claim):
+            return
+        preview = row["body"] if len(row["body"]) <= TG_PREVIEW else row["body"][:TG_PREVIEW] + "…"
+        text = f"Yordam xizmatidan javob / Ответ службы поддержки:\n\n{preview}"
+        base = oauth.site_url(settings)
+        if base:
+            text += f"\n\n{base}/app/support"
+        await bot_send(app, token, row["telegram_id"].strip(), text)
+    except Exception as e:  # noqa: BLE001 - the reply is already saved
+        log.warning("support reply announce failed: %s", type(e).__name__)

@@ -479,7 +479,8 @@ CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(use
 
 -- Support chat (support.py): one conversation per account, text messages from the user and
 -- from administrators. *_read_id is the newest message from the other side that side has seen;
--- tg_notified_at limits the owner's Telegram alerts to one per conversation per few minutes.
+-- tg_notified_at limits the owner's Telegram alerts to one per conversation per few minutes;
+-- tg_user_notified_at does the same for the replies sent to a Telegram user (v22).
 CREATE TABLE IF NOT EXISTS support_threads (
   user_id        BIGINT PRIMARY KEY REFERENCES users(id),
   last_at        BIGINT NOT NULL,
@@ -487,6 +488,7 @@ CREATE TABLE IF NOT EXISTS support_threads (
   user_read_id   BIGINT NOT NULL DEFAULT 0,
   admin_read_id  BIGINT NOT NULL DEFAULT 0,
   tg_notified_at BIGINT NOT NULL DEFAULT 0,
+  tg_user_notified_at BIGINT NOT NULL DEFAULT 0,
   created_at     BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_support_threads_last ON support_threads(last_at, user_id);

@@ -52,6 +52,8 @@ function TelegramButton({ bot }) {
     script.setAttribute('data-size', 'large')
     script.setAttribute('data-radius', '10')
     script.setAttribute('data-userpic', 'false')
+    // Asks the user to let the bot write to them: support replies arrive in Telegram too.
+    script.setAttribute('data-request-access', 'write')
     window.sfTelegramAuth = async (data) => {
       try {
         const response = await fetch('/portal/auth/telegram/callback', {
