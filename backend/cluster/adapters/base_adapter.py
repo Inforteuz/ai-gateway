@@ -191,6 +191,65 @@ READ_TEXT_JS = r"""
 """
 
 
+# Read-only look for what a person must see on the page (`BaseAIAdapter.page_notice`).
+#
+# 1) A limit banner with its reset time, e.g. Gemini's composer banner
+#    "Достигнут лимит · Сбросится 08:40" (2026-12-03). Before this the gateway only
+#    learned about the limit after a request came back empty. Text inside chat
+#    messages is skipped, so a question that quotes the banner is not a limit.
+#    The reset time is turned into a timestamp inside the page, in the browser's
+#    own time zone, which is the zone the banner is written in.
+# 2) An open dialog: a provider notice, an agreement waiting for "Принять", a
+#    first-run screen. Measured on prod 2026-12-03: Flow's consent and privacy
+#    screens on two accounts and a ChatGPT memory notice, all on tabs whose session
+#    check said "ok". Nothing is clicked here: the owner answers these dialogs.
+PAGE_NOTICE_JS = r"""
+(() => {
+  const clean = (t) => String(t || '').replace(/\s+/g, ' ').trim();
+  const vis = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 40 || r.height < 16 || r.bottom < 0 || r.top > innerHeight) return false;
+    const s = getComputedStyle(e);
+    return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05;
+  };
+  const CHAT = 'model-response, user-query, message-content, .markdown, [data-message-author-role], .ds-markdown, .chat-message, [class*="message-content" i]';
+  const LIMIT = /(достигнут лимит|limit reached|limitga yetdingiz)\s*[·•.,:-]?\s*(сбросится|resets?|yangilanadi)\s*(?:в|at)?\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?/i;
+  const body = document.body ? (document.body.innerText || '') : '';
+  if (LIMIT.test(body)) {
+    for (const e of document.querySelectorAll('div, span, p, section, footer, aside')) {
+      const t = clean(e.innerText);
+      if (t.length > 200 || !LIMIT.test(t) || e.closest(CHAT) || e.querySelector(CHAT) || !vis(e)) continue;
+      const m = t.match(LIMIT);
+      let h = Number(m[3]) % 24;
+      const min = Number(m[4]);
+      const ap = (m[5] || '').toLowerCase();
+      if (ap === 'pm' && h < 12) h += 12;
+      if (ap === 'am' && h === 12) h = 0;
+      const d = new Date();
+      d.setHours(h, min, 0, 0);
+      if (d.getTime() < Date.now() - 60000) d.setDate(d.getDate() + 1);
+      return {kind: 'limit', text: t.slice(0, 160), reset_at: Math.round(d.getTime() / 1000)};
+    }
+  }
+  const sels = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], mat-dialog-container';
+  for (const d of document.querySelectorAll(sels)) {
+    if (!vis(d) || d.closest(CHAT)) continue;
+    const text = clean(d.innerText);
+    if (text.length < 3) continue;
+    const buttons = [...d.querySelectorAll('button, [role="button"]')]
+      .filter((b) => { const r = b.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+      .map((b) => clean(b.innerText || b.getAttribute('aria-label'))).filter(Boolean).slice(0, 4);
+    let modal = d.getAttribute('aria-modal') === 'true' || d.tagName === 'MAT-DIALOG-CONTAINER'
+      || d.getAttribute('role') === 'alertdialog';
+    try { modal = modal || d.matches(':modal'); } catch (e) {}
+    if (!modal && d.closest('.cdk-overlay-container')) modal = !!document.querySelector('.cdk-overlay-backdrop-showing');
+    return {kind: 'dialog', text: text.slice(0, 200), buttons, modal};
+  }
+  return null;
+})()
+"""
+
+
 class BaseAIAdapter(ABC):
     IMAGE_DONE_RELIABLE = False
     # `input[type=file]` selector for attaching files (set by the adapter).
@@ -747,6 +806,31 @@ class BaseAIAdapter(ABC):
         Providers with measured message selectors override this method.
         """
         return None
+
+    async def page_notice(self, ws, timeout: float = 4.0) -> Optional[dict]:
+        """A limit banner or an open dialog on the page, or None (see PAGE_NOTICE_JS).
+
+        Only reads the DOM: nothing is clicked, typed or reloaded. A failed read is
+        None, so a slow page never looks like a blocked one.
+        Returns {"kind": "limit", "text", "reset_at"} or
+        {"kind": "dialog", "text", "buttons", "modal"}.
+        """
+        try:
+            val = await cdp.evaluate(ws, PAGE_NOTICE_JS, timeout=timeout)
+        except Exception:
+            return None
+        if not isinstance(val, dict) or val.get("kind") not in ("limit", "dialog"):
+            return None
+        out = {"kind": val["kind"], "text": str(val.get("text") or "")[:200]}
+        if val["kind"] == "limit":
+            try:
+                out["reset_at"] = int(val.get("reset_at")) if val.get("reset_at") else None
+            except (TypeError, ValueError):
+                out["reset_at"] = None
+        else:
+            out["buttons"] = [str(b)[:40] for b in (val.get("buttons") or [])][:4]
+            out["modal"] = bool(val.get("modal"))
+        return out
 
     async def check_session(self, ws, timeout: float = 5.0,
                             recover: bool = True) -> tuple[bool, str]:

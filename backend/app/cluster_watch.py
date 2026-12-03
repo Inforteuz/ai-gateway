@@ -20,6 +20,7 @@ names, ports and IPs never leave the server.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -98,6 +99,94 @@ async def _memory_events(app, db: Database, base: str, headers: dict) -> list[st
                 "Shu instansiyada avto-tiklash to'xtatildi. Ekran orqali tekshiring; sessiya joyida bo'lsa, "
                 "admin paneldagi \"Tabni tiklash\" tugmasi blokni olib tashlaydi."
             )
+    return messages
+
+
+# Instances that need the owner (cluster `/cluster/attention`): a login, a bot check, Flow's
+# first-run screens, an open dialog. One message when a problem has been seen on
+# ATTENTION_CONFIRM checks in a row, one when it is gone. The state lives in the settings
+# table, so a restart of the app neither repeats old alerts nor forgets what was sent.
+ATTENTION_KEY = "instance_attention_state"
+ATTENTION_CONFIRM = 2
+ATTENTION_FORGET = 24 * 3600
+ATTENTION_TEXT = {
+    "login": "login kerak",
+    "captcha": "bot tekshiruvi (o'zingiz yeching)",
+    "no_chat_input": "kiritish maydoni yo'q, login chiqib ketgan bo'lishi mumkin",
+    "page_broken": "sahifa ochilmayapti",
+    "flow_not_onboarded": "Flow birinchi kirish ekranlari o'tilmagan",
+    "flow_restricted": "Flow akkauntni cheklagan (yosh cheklovi sahifasi)",
+    "flow_missing": "Flow tabi yo'q",
+    "dialog": "ochiq oyna javob kutyapti",
+    "down": "brauzer javob bermayapti",
+    "no_tab": "sayt tabi topilmadi",
+}
+MODEL_LABEL = {"chatgpt": "ChatGPT", "deepseek": "DeepSeek", "qwen": "Qwen", "gemini": "Gemini",
+               "flow": "Flow", "grok": "Grok", "venice": "Venice"}
+
+
+def _attention_label(instance: int, item: dict) -> str:
+    model = item.get("model")
+    head = f"#{instance}" + (f" {MODEL_LABEL.get(model, model)}" if model else "")
+    text = f"{head}: {ATTENTION_TEXT.get(item.get('code'), item.get('code'))}"
+    dialog = item.get("dialog") or {}
+    if dialog.get("text"):
+        text += f" — «{str(dialog['text'])[:90]}»"
+        if dialog.get("buttons"):
+            text += f" [{', '.join(str(b) for b in dialog['buttons'][:3])}]"
+    return text
+
+
+def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], list[str], dict]:
+    """New and fixed problems since the last check, and the state to store.
+
+    `prev` maps "instance:model:code" to {"n": checks in a row, "alerted", "sent", "label"}.
+    A problem that came back within MESSAGE_COOLDOWN of its last alert is not sent again.
+    """
+    current = {}
+    for it in instances or []:
+        for item in it.get("items") or []:
+            key = f"{int(it['instance'])}:{item.get('model') or '-'}:{item.get('code')}"
+            current[key] = _attention_label(int(it["instance"]), item)
+    state, new, fixed = {}, [], []
+    for key, label in current.items():
+        e = dict(prev.get(key) or {"n": 0, "alerted": False, "sent": 0})
+        e["n"], e["label"] = min(int(e.get("n") or 0) + 1, 99), label
+        sent = int(e.get("sent") or 0)
+        if e["n"] >= ATTENTION_CONFIRM and not e.get("alerted") and (not sent or now - sent >= MESSAGE_COOLDOWN):
+            new.append(label)
+            e["alerted"], e["sent"] = True, now
+        state[key] = e
+    for key, e in prev.items():
+        if key in current:
+            continue
+        if e.get("alerted"):
+            fixed.append(str(e.get("label") or key))
+        if e.get("sent") and now - int(e["sent"]) < ATTENTION_FORGET:
+            state[key] = {**e, "n": 0, "alerted": False}
+    return new, fixed, state
+
+
+async def _attention_alerts(app, db: Database, base: str, headers: dict) -> list[str]:
+    r = await app.state.cluster_http.get(f"{base}/cluster/attention", headers=headers, timeout=20.0)
+    if r.status_code != 200:
+        return []
+    s = await run_in_threadpool(db.get_settings)
+    try:
+        prev = json.loads(s.get(ATTENTION_KEY) or "{}")
+    except ValueError:
+        prev = {}
+    new, fixed, state = attention_diff(prev if isinstance(prev, dict) else {}, r.json().get("instances") or [],
+                                       int(time.time()))
+    if state != prev:
+        await run_in_threadpool(db.set_setting, ATTENTION_KEY, json.dumps(state, ensure_ascii=False))
+    messages = []
+    if new:
+        messages.append("Instansiyalar sizni kutyapti:\n" + "\n".join(f"  - {x}" for x in new)
+                        + "\n\nAdmin panel, Instansiyalar sahifasi: ekran orqali hal qiling. "
+                          "Oynalardagi tugmalarni faqat siz bosasiz.")
+    if fixed:
+        messages.append("Tuzaldi:\n" + "\n".join(f"  - {x}" for x in fixed))
     return messages
 
 
@@ -236,6 +325,12 @@ async def _check(app) -> None:
         messages.extend(await _memory_events(app, db, base, headers))
     except Exception as e:
         log.warning("could not read memory events: %s", type(e).__name__)
+
+    # Instances waiting for the owner (login, Flow first-run, open dialogs)
+    try:
+        messages.extend(await _attention_alerts(app, db, base, headers))
+    except Exception as e:
+        log.warning("could not read instance attention: %s", type(e).__name__)
 
     # Proxy watchdog — report a proxy swap or a complete outage
     try:

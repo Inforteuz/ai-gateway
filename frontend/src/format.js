@@ -103,6 +103,13 @@ export function fmtDateTime(ts) {
   return `${dayMonth(p.day, monthsShort()[Number(p.month) - 1])}, ${p.hour}:${p.minute}`
 }
 
+/** "08:40": the clock time of a timestamp (for "until 08:40"). */
+export function fmtClock(ts) {
+  if (!ts) return '-'
+  const p = parts(ts)
+  return `${p.hour}:${p.minute}`
+}
+
 export function fmtTime(ts) {
   if (!ts) return '-'
   const p = parts(ts)

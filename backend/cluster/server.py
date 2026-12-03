@@ -506,6 +506,11 @@ class CleanupBody(BaseModel):
     dry_run: bool = True
 
 
+class TabBody(BaseModel):
+    # One tab of the instance (e.g. "flow" in a Gemini browser); empty = every tab
+    model: Optional[str] = None
+
+
 @app.get("/cluster/instances", dependencies=[Depends(_auth)])
 async def instances_list(request: Request):
     pool: ClusterPool = request.app.state.pool
@@ -517,16 +522,30 @@ async def instances_list(request: Request):
     return {"ts": int(time.time()), "instances": items, "system": mem["system"], "memory_guard": mem["config"]}
 
 
+@app.get("/cluster/attention", dependencies=[Depends(_auth)])
+async def instances_attention(request: Request):
+    """Instances that need the owner (login, bot check, Flow first-run, open dialog…)."""
+    pool: ClusterPool = request.app.state.pool
+    await pool.scan(force=False)
+    return {"ts": int(time.time()), "instances": inst.attention_list(pool)}
+
+
 @app.post("/cluster/instances/{n}/probe", dependencies=[Depends(_auth)])
-async def instance_probe(n: int, request: Request):
+async def instance_probe(n: int, request: Request, body: Optional[TabBody] = None):
     """Check the session: sends no prompt, does not reload the page."""
-    return await inst.probe(request.app.state.pool, n)
+    return await inst.probe(request.app.state.pool, n, model=body.model if body else None)
 
 
 @app.post("/cluster/instances/{n}/reload", dependencies=[Depends(_auth)])
-async def instance_reload(n: int, request: Request):
+async def instance_reload(n: int, request: Request, body: Optional[TabBody] = None):
     """Navigate the tab to the provider home page (login cookies are kept)."""
-    return await inst.reload(request.app.state.pool, n)
+    return await inst.reload(request.app.state.pool, n, model=body.model if body else None)
+
+
+@app.post("/cluster/instances/{n}/reopen-flow", dependencies=[Depends(_auth)])
+async def instance_reopen_flow(n: int, request: Request):
+    """Open the missing Flow tab in this Gemini browser (a new tab, Chrome keeps running)."""
+    return await inst.reopen_flow(request.app.state.pool, n)
 
 
 @app.post("/cluster/instances/{n}/cleanup", dependencies=[Depends(_auth)])

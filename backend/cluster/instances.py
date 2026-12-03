@@ -14,7 +14,14 @@ logins matter:
               unpinned ones; "all" (Qwen, Gemini) — everything, approved by the
               owner. Refused for adapters without a policy (Grok);
   * focus   — brings this instance's window to the front when VNC is opened
-              (all Chromes share one Xvfb display).
+              (all Chromes share one Xvfb display);
+  * reopen-flow — opens a new Flow tab in a browser that lost it (a new tab in
+              the same profile, Chrome is not restarted).
+
+`reload` and `probe` may name one model: only that tab is touched.
+
+Each card also lists `attention`: what only the owner can fix (a login, a bot
+check, Flow's first-run screens, an open dialog). Dialogs are read, never clicked.
 """
 from __future__ import annotations
 
@@ -28,7 +35,10 @@ from typing import Any, Dict, List, Optional
 import websockets
 
 from . import cdp, logs
+from . import pool as pool_mod
+from . import settings as cfg
 from .adapters.base_adapter import _HOME_URLS
+from .adapters.flow_adapter import FLOW_HOME
 from .pool import ClusterPool, WorkerTab
 
 log = logs.get("instances")
@@ -39,12 +49,13 @@ BASE_PORT = 9222
 # Order = severity: if a port has several tabs, the worst one is shown.
 STATE_OK = "ok"                # working
 STATE_RESTING = "resting"      # resting (cooldown / quota)
+STATE_DIALOG = "dialog"        # a modal dialog covers the page — the owner answers it
 STATE_LOGIN = "login"          # login required
 STATE_CAPTCHA = "captcha"      # provider bot check — the operator solves it via VNC
 STATE_CRASHED = "crashed"      # page crashed / no input field
 STATE_NO_TAB = "no_tab"        # browser is up, but no provider tab was found
 STATE_DOWN = "down"            # browser does not respond to CDP
-_SEVERITY = [STATE_OK, STATE_RESTING, STATE_LOGIN, STATE_CAPTCHA, STATE_CRASHED, STATE_NO_TAB, STATE_DOWN]
+_SEVERITY = [STATE_OK, STATE_RESTING, STATE_DIALOG, STATE_LOGIN, STATE_CAPTCHA, STATE_CRASHED, STATE_NO_TAB, STATE_DOWN]
 
 # Policies allowed for manual cleanup (see the module docstring)
 CLEANUP_POLICIES = ("registry", "pin", "all")
@@ -93,9 +104,54 @@ def worker_state(w: WorkerTab, now: Optional[float] = None) -> str:
         return STATE_LOGIN
     if probe and not probe.get("ok") and reason in _ACCOUNT_REASONS:
         return STATE_LOGIN
+    if w.dialog_blocked:
+        return STATE_DIALOG
     if w.needs_attention == "quota" or now < w.cooldown_until:
         return STATE_RESTING
     return STATE_OK
+
+
+def attention_code(w: WorkerTab) -> Optional[str]:
+    """What the owner must do on this tab, as a code for the panel and alerts; None = nothing.
+
+    A limit is not here: it ends by itself at the reset time.
+    """
+    probe = w.last_probe or {}
+    reason = str(probe.get("reason") or "")
+    failed = bool(probe) and not probe.get("ok")
+    if w.needs_attention == "captcha" or reason == "captcha":
+        return "captcha"
+    if failed and reason in ("flow_not_onboarded", "flow_restricted"):
+        return reason
+    if w.needs_attention == "login" and reason == "no_chat_input":
+        return "no_chat_input"
+    if w.needs_attention == "login" or (failed and reason in ("login", "login_required")):
+        return "login"
+    if failed and reason.startswith(_CRASH_REASONS):
+        return "no_chat_input" if reason == "no_chat_input" else "page_broken"
+    if w.dialog_blocked:
+        return "dialog"
+    return None
+
+
+def _tab_attention(w: WorkerTab) -> Optional[Dict[str, Any]]:
+    code = attention_code(w)
+    if not code:
+        return None
+    item: Dict[str, Any] = {"model": w.model_name, "code": code}
+    n = w.notice
+    if n and n.get("kind") == "dialog":
+        item["dialog"] = {"text": n.get("text") or "", "buttons": n.get("buttons") or []}
+    return item
+
+
+def _flow_missing(pool: ClusterPool, port: int, tabs: List[Dict[str, Any]]) -> bool:
+    """A Gemini browser without its Flow tab (the scan reopens it every few minutes)."""
+    if not getattr(cfg, "FLOW_TABS_ENABLED", False):
+        return False
+    models = {t["model"] for t in tabs}
+    gemini = "gemini" in models or cfg.PORT_MODEL_OVERRIDE.get(port) == "gemini"
+    return gemini and "flow" not in models
 
 
 def cleanup_info(w: WorkerTab) -> Dict[str, Any]:
@@ -118,23 +174,34 @@ def snapshot(pool: ClusterPool, now: Optional[float] = None) -> List[Dict[str, A
     for port in pool.ports:
         workers = [w for w in pool.workers if w.browser_port == port]
         tabs = []
+        attention: List[Dict[str, Any]] = []
         for w in workers:
+            resting = now < w.cooldown_until
             tabs.append({
                 "model": w.model_name,
                 "tab_id": w.short_tab,
                 "state": worker_state(w, now),
                 "busy": w.lock.locked(),
                 "cooldown_left": max(0, int(w.cooldown_until - now)),
+                "cooldown_until": int(w.cooldown_until) if resting else None,
+                "cooldown_reason": _cooldown_reason(w) if resting else None,
                 "needs_attention": w.needs_attention,
+                "attention": attention_code(w),
+                "notice": w.notice,
                 "last_error": w.last_error,
                 "last_probe": w.last_probe,
                 "last_used": int(w.last_used) if w.last_used else None,
                 "cleanup": cleanup_info(w),
             })
+            item = _tab_attention(w)
+            if item:
+                attention.append(item)
         if port in pool.scan_errors:
             state = STATE_DOWN
+            attention = [{"model": None, "code": "down"}]
         elif not tabs:
             state = STATE_NO_TAB
+            attention = [{"model": None, "code": "no_tab"}]
         else:
             state = max((t["state"] for t in tabs), key=_SEVERITY.index)
         last_error = next((t["last_error"] for t in tabs if t["last_error"]), None)
@@ -147,9 +214,35 @@ def snapshot(pool: ClusterPool, now: Optional[float] = None) -> List[Dict[str, A
             "models": sorted({t["model"] for t in tabs}),
             "last_error": last_error,
             "tabs": tabs,
+            "attention": attention,
+            "flow_missing": port not in pool.scan_errors and bool(tabs) and _flow_missing(pool, port, tabs),
             "busy": port in _BUSY,
             "last_action": LAST_ACTION.get(port),
         })
+    return out
+
+
+def _cooldown_reason(w: WorkerTab) -> str:
+    """Why the tab rests, as a short code: quota, rate_limit, login, captcha, timeout, …"""
+    blocked = pool_mod._ACCOUNT_BLOCKED.get(w.account_key)
+    raw = str(w.cooldown_reason or "")
+    if blocked and blocked[0] >= getattr(w, "_cooldown_until", 0.0):
+        raw = str(blocked[1] or raw)   # the account-wide block (another tab may have set it)
+    if raw.startswith("probe:"):
+        raw = raw[6:]
+    code = raw.split(":", 1)[0].split("=", 1)[0]
+    return code or "manual"
+
+
+def attention_list(pool: ClusterPool) -> List[Dict[str, Any]]:
+    """Every instance that needs the owner: [{"instance", "items": [...]}] (for alerts)."""
+    out = []
+    for it in snapshot(pool):
+        items = list(it["attention"])
+        if it.get("flow_missing"):
+            items.append({"model": "flow", "code": "flow_missing"})
+        if items:
+            out.append({"instance": it["instance"], "items": items})
     return out
 
 
@@ -162,7 +255,7 @@ def _resolve(pool: ClusterPool, instance: int) -> int:
     return port
 
 
-async def _workers(pool: ClusterPool, port: int) -> List[WorkerTab]:
+async def _workers(pool: ClusterPool, port: int, model: Optional[str] = None) -> List[WorkerTab]:
     await pool.scan(force=True)
     if port in pool.scan_errors:
         raise ActionError(409, "browser_down",
@@ -171,6 +264,10 @@ async def _workers(pool: ClusterPool, port: int) -> List[WorkerTab]:
     if not ws:
         raise ActionError(409, "no_tab",
                           "Provayder tabi topilmadi (sahifa boshqa saytda bo'lishi mumkin) — VNC orqali tekshiring.")
+    if model:
+        ws = [w for w in ws if w.model_name == model]
+        if not ws:
+            raise ActionError(404, "no_such_tab", "Bu instansiyada bunday tab yo'q.")
     return ws
 
 
@@ -218,27 +315,34 @@ async def _run(port: int, action: str, coro):
 
 
 async def _probe_one(w: WorkerTab, *, reloaded: bool = False) -> Dict[str, Any]:
+    notice = w.notice
     try:
         async with await w.connect(open_timeout=8) as ws:
             # recover=False: the probe must not reload the page itself —
             # there is a separate "reload page" action for that.
             healthy, reason = await w.adapter.check_session(ws, recover=False)
+            notice = await pool_mod.read_notice(w.adapter, ws, w.notice)
     except Exception as e:
         healthy, reason = False, f"ws:{type(e).__name__}"
+    # Before apply_probe: a healthy page that still shows a limit banner stays resting
+    w.apply_notice(notice)
     # The admin explicitly asked to check this instance. Once the session is
     # healthy, let a recovered account leave a soft provider rate-limit block;
     # the background watchdog and per-request preflight still keep the stricter
     # automatic rules.
     w.apply_probe(healthy, reason, reloaded=reloaded, clear_rate_limit=True)
+    if healthy and w.dialog_blocked:
+        healthy, reason = False, "dialog"
     return {"model": w.model_name, "ok": healthy, "reason": reason}
 
 
-async def probe(pool: ClusterPool, instance: int, lock_wait: float = 20.0) -> Dict[str, Any]:
+async def probe(pool: ClusterPool, instance: int, lock_wait: float = 20.0,
+                model: Optional[str] = None) -> Dict[str, Any]:
     port = _resolve(pool, instance)
 
     async def work():
         tabs = []
-        for w in await _workers(pool, port):
+        for w in await _workers(pool, port, model):
             async with _Locked(w, lock_wait):
                 tabs.append(await _probe_one(w))
         ok = all(t["ok"] for t in tabs)
@@ -248,13 +352,14 @@ async def probe(pool: ClusterPool, instance: int, lock_wait: float = 20.0) -> Di
     return await _run(port, "probe", work())
 
 
-async def reload(pool: ClusterPool, instance: int, lock_wait: float = 20.0) -> Dict[str, Any]:
+async def reload(pool: ClusterPool, instance: int, lock_wait: float = 20.0,
+                 model: Optional[str] = None) -> Dict[str, Any]:
     port = _resolve(pool, instance)
 
     async def work():
         tabs = []
-        for w in await _workers(pool, port):
-            url = _HOME_URLS.get(w.model_name)
+        for w in await _workers(pool, port, model):
+            url = _HOME_URLS.get(w.model_name) or (FLOW_HOME if w.model_name == "flow" else None)
             if not url:
                 tabs.append({"model": w.model_name, "ok": False, "reason": "no_home_url"})
                 continue
@@ -328,6 +433,31 @@ async def cleanup(pool: ClusterPool, instance: int, *, dry_run: bool, keep: int,
         return {"ok": True, "dry_run": dry_run, "tabs": tabs, "summary": summary}
 
     return await _run(port, "cleanup_dry" if dry_run else "cleanup", work())
+
+
+async def reopen_flow(pool: ClusterPool, instance: int) -> Dict[str, Any]:
+    """Open a Flow tab in a Gemini browser that has none (a new tab; Chrome keeps running)."""
+    port = _resolve(pool, instance)
+
+    async def work():
+        await pool.scan(force=True)
+        if port in pool.scan_errors:
+            raise ActionError(409, "browser_down", "Brauzer javob bermayapti — VNC orqali tekshiring.")
+        models = {w.model_name for w in pool.workers if w.browser_port == port}
+        if "flow" in models:
+            raise ActionError(409, "flow_present", "Flow tabi allaqachon ochiq.")
+        if "gemini" not in models and cfg.PORT_MODEL_OVERRIDE.get(port) != "gemini":
+            raise ActionError(409, "no_gemini", "Bu instansiyada Gemini akkaunti yo'q — Flow ochilmaydi.")
+        loop = asyncio.get_running_loop()
+        if not await loop.run_in_executor(None, pool.open_flow_tab, port):
+            raise ActionError(502, "flow_open_failed", "Flow tabi ochilmadi.")
+        await asyncio.sleep(3.0)
+        await pool.scan(force=True)
+        opened = any(w.model_name == "flow" for w in pool.workers if w.browser_port == port)
+        return {"ok": opened, "summary": "Flow tabi ochildi" if opened else
+                "Flow tabi ochildi, lekin hali aniqlanmadi — bir daqiqadan keyin yangilang"}
+
+    return await _run(port, "reopen_flow", work())
 
 
 def _cdp_json(port: int, path: str) -> Any:

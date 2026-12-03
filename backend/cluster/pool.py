@@ -174,8 +174,22 @@ def effective_effort(adapter, confirmed: Optional[str], wanted: Optional[str]) -
     return confirmed or wanted or getattr(adapter, "DEFAULT_EFFORT", None) or None
 
 
+async def read_notice(adapter, ws, previous: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """`adapter.page_notice` that never fails a probe: on an error the last notice is kept."""
+    fn = getattr(adapter, "page_notice", None)
+    if fn is None:
+        return None
+    try:
+        return await fn(ws)
+    except Exception:
+        return previous
+
+
 class WorkerTab:
     """Controller for a single Chromium tab. Lock + cooldown + statistics."""
+
+    # Set per tab in __init__; the class default covers workers built without it (tests, subclasses)
+    notice: Optional[Dict[str, Any]] = None
 
     def __init__(self, browser_port: int, tab_id: str, model_name: str, ws_url: str, adapter: BaseAIAdapter):
         self.browser_port = browser_port
@@ -209,6 +223,11 @@ class WorkerTab:
         # {"ts", "ok", "reason"}. The admin panel status is derived from it,
         # to tell "login required" apart from "page crashed".
         self.last_probe: Optional[Dict[str, Any]] = None
+        # What a person must see on the page, read with the session check
+        # (adapter.page_notice): {"kind": "limit"|"dialog", "text", ...,"ts"} or None.
+        # A modal dialog keeps the tab out of service until the owner answers it;
+        # a limit banner rests the account until the time the banner names.
+        self.notice: Optional[Dict[str, Any]] = None
         # Provider controls (for example Gemini's reasoning menu) persist on a
         # browser account.  Keep this per worker, never on the shared adapter:
         # adapters are reused by all accounts and a shared cache can leak one
@@ -282,7 +301,38 @@ class WorkerTab:
         probe_failed = isinstance(probe, dict) and probe.get("ok") is False
         return (time.time() >= self.cooldown_until and not self.lock.locked()
                 and not self.dispatch_lock.locked() and not self.sibling_blocked()
-                and not probe_failed)
+                and not probe_failed and not self.dialog_blocked)
+
+    @property
+    def dialog_blocked(self) -> bool:
+        """A modal dialog covers the page: a request would type into nothing."""
+        n = self.notice
+        return bool(n and n.get("kind") == "dialog" and n.get("modal"))
+
+    def apply_notice(self, notice: Optional[Dict[str, Any]], now: Optional[float] = None) -> None:
+        """Apply what the page shows besides the session (adapter.page_notice).
+
+        Called before `apply_probe`, so a healthy probe does not lift a limit the
+        page still shows. A limit rests the account until the banner's reset time
+        (plus a minute), not the flat QUOTA_COOLDOWN; a dialog is only recorded
+        here and `is_available` keeps a modal one out of service. None clears it.
+        """
+        now = time.time() if now is None else now
+        if not notice:
+            self.notice = None
+            return
+        self.notice = {**notice, "ts": int(now)}
+        if notice.get("kind") != "limit":
+            return
+        reset = notice.get("reset_at")
+        left = (reset - now) if isinstance(reset, (int, float)) else None
+        seconds = int(left) + 60 if left is not None and 0 < left <= 36 * 3600 else cfg.QUOTA_COOLDOWN
+        target = now + seconds
+        if self.needs_attention == "quota" and abs(self.cooldown_until - target) < 120:
+            return  # already resting until then: no new cooldown and no log line per sweep
+        self.last_error = CLASS_QUOTA
+        self.set_cooldown(seconds, reason="quota:limit_banner")
+        self.needs_attention = "quota"
 
     def state(self, now: Optional[float] = None) -> str:
         """One-word state for monitoring: ACTIVE (free and healthy), BUSY (serving a request),
@@ -294,6 +344,8 @@ class WorkerTab:
         if now < self.cooldown_until:
             return "EXHAUSTED" if self.needs_attention == "quota" else "COOLDOWN"
         if isinstance(self.last_probe, dict) and self.last_probe.get("ok") is False:
+            return "COOLDOWN"
+        if self.dialog_blocked:
             return "COOLDOWN"
         return "ACTIVE"
 
@@ -349,7 +401,8 @@ class WorkerTab:
                          self.model_name, self.browser_port)
             if blocked and blocked[1].startswith(("captcha", "probe:captcha", "login", "probe:login")):
                 _ACCOUNT_BLOCKED.pop(self.account_key, None)
-            if self.needs_attention:
+            limit_shown = bool(self.notice and self.notice.get("kind") == "limit")
+            if self.needs_attention and not (self.needs_attention == "quota" and limit_shown):
                 # Session restored: clear both the flag and the cooldown the probe
                 # set. Otherwise a healthy worker would keep showing "login
                 # required" in the admin panel until the next check (minutes).
@@ -1441,6 +1494,14 @@ class ClusterPool:
             return
         if "flow" in hosts or time.time() - _FLOW_OPENED_AT.get(port, 0.0) < cfg.FLOW_TAB_OPEN_INTERVAL:
             return
+        self.open_flow_tab(port)
+
+    def open_flow_tab(self, port: int) -> bool:
+        """Open the Flow home page in a new tab of this browser (same profile and login).
+
+        Chrome is not restarted. Used by the scan above and by the admin panel's
+        "reopen Flow tab" action. The new tab becomes a worker on the next scan.
+        """
         _FLOW_OPENED_AT[port] = time.time()
         try:
             req = urllib.request.Request(
@@ -1449,8 +1510,10 @@ class ClusterPool:
             log.info("flow tab opened port=%d", port)
             # /json/new activates the new tab: give the front back to the chat tab
             self.activate_chat_tab(port)
+            return True
         except Exception as e:
             log.warning("flow tab open failed port=%d: %s", port, e)
+            return False
 
     def _ensure_parallel_tabs(self, port: int, tabs: List[dict]) -> None:
         """Open the missing tab of a parallel-tab account (cfg.PARALLEL_TAB_MODELS).
@@ -1571,21 +1634,24 @@ class ClusterPool:
                 async with w.lock:
                     try:
                         async with await w.connect(open_timeout=5) as ws:
-                            return await w.adapter.check_session(ws)
+                            healthy, reason = await w.adapter.check_session(ws)
+                            # Same connection, read only: a limit banner or an open dialog
+                            return healthy, reason, await read_notice(w.adapter, ws, w.notice)
                     except Exception as e:
-                        return False, f"ws:{type(e).__name__}"
+                        return False, f"ws:{type(e).__name__}", w.notice
 
             try:
                 # Bounded, lock wait included: one stuck tab must not stall the sweep.
-                healthy, reason = await asyncio.wait_for(probe_tab(), cfg.SESSION_PROBE_TIMEOUT)
+                healthy, reason, notice = await asyncio.wait_for(probe_tab(), cfg.SESSION_PROBE_TIMEOUT)
             except asyncio.TimeoutError:
                 if w.lock.locked():
                     # A real request took the tab meanwhile; it is not a probe failure.
                     continue
-                healthy, reason = False, "probe_failed:timeout"
+                healthy, reason, notice = False, "probe_failed:timeout", w.notice
             # Short pause so Chrome can finish closing the CDP connection
             await asyncio.sleep(0.3)
 
+            w.apply_notice(notice)
             w.apply_probe(healthy, reason)
             if not healthy:
                 problems[key] = reason

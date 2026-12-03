@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, Path, Request, WebSocket
 from starlette.websockets import WebSocketState
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import audit, vnc
 from .branding import panel_text
@@ -67,17 +67,17 @@ async def _cluster(request: Request, db: Database, method: str, path: str, *, js
     return panel_text(r.json())
 
 
-async def _audited(request: Request, db: Database, admin: dict, action: str, n: int, call):
+async def _audited(request: Request, db: Database, admin: dict, action: str, n: int, call, prefix: str = ""):
     """Runs the action and records its result (success or failure) in the audit log."""
     ip = client_ip(request)
     try:
         res = await call
     except ApiError as e:
         await run_in_threadpool(audit.record, db, admin=admin, action=action, target=_target(n), ok=False,
-                                detail=f"{e.code}: {e.message}", ip=ip)
+                                detail=f"{prefix}{e.code}: {e.message}", ip=ip)
         raise
     await run_in_threadpool(audit.record, db, admin=admin, action=action, target=_target(n),
-                            ok=bool(res.get("ok", True)), detail=str(res.get("summary") or ""), ip=ip)
+                            ok=bool(res.get("ok", True)), detail=prefix + str(res.get("summary") or ""), ip=ip)
     return res
 
 
@@ -89,16 +89,38 @@ async def list_instances(request: Request, db: Database = Depends(get_db)):
     return data
 
 
+class TabIn(BaseModel):
+    # One tab of the instance (e.g. "flow" in a Gemini browser); empty = every tab
+    model: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,24}$")
+
+
+def _tab_call(request: Request, db: Database, n: int, action: str, body: TabIn | None):
+    model = body.model if body else None
+    call = _cluster(request, db, "POST", f"/cluster/instances/{n}/{action}",
+                    json={"model": model} if model else None)
+    return (f"{action}_tab" if model else action), call, (f"{model}: " if model else "")
+
+
 @router.post("/{n}/probe")
-async def probe(request: Request, n: int = Instance, admin=Depends(require_admin), db: Database = Depends(get_db)):
-    return await _audited(request, db, admin, "probe", n,
-                          _cluster(request, db, "POST", f"/cluster/instances/{n}/probe"))
+async def probe(request: Request, n: int = Instance, body: TabIn | None = None, admin=Depends(require_admin),
+                db: Database = Depends(get_db)):
+    action, call, prefix = _tab_call(request, db, n, "probe", body)
+    return await _audited(request, db, admin, action, n, call, prefix)
 
 
 @router.post("/{n}/reload")
-async def reload(request: Request, n: int = Instance, admin=Depends(require_admin), db: Database = Depends(get_db)):
-    return await _audited(request, db, admin, "reload", n,
-                          _cluster(request, db, "POST", f"/cluster/instances/{n}/reload"))
+async def reload(request: Request, n: int = Instance, body: TabIn | None = None, admin=Depends(require_admin),
+                 db: Database = Depends(get_db)):
+    action, call, prefix = _tab_call(request, db, n, "reload", body)
+    return await _audited(request, db, admin, action, n, call, prefix)
+
+
+@router.post("/{n}/reopen-flow")
+async def reopen_flow(request: Request, n: int = Instance, admin=Depends(require_admin),
+                      db: Database = Depends(get_db)):
+    """Opens the missing Flow tab in this Gemini browser (a new tab; the browser keeps running)."""
+    return await _audited(request, db, admin, "reopen_flow", n,
+                          _cluster(request, db, "POST", f"/cluster/instances/{n}/reopen-flow", timeout=30.0))
 
 
 class CleanupIn(BaseModel):

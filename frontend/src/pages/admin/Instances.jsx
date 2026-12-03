@@ -1,8 +1,8 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../../i18n/index.jsx'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { api } from '../../api.js'
 import { Empty, ErrorNote, Loading, Modal, useLoad, useToast } from '../../components/ui.jsx'
-import { fmtAgo, fmtDateTime } from '../../format.js'
+import { fmtAgo, fmtClock, fmtDateTime, fmtDuration } from '../../format.js'
 
 // Cluster browser instances: status and control without opening VNC.
 // No action restarts instansiya — login cookies are preserved.
@@ -12,6 +12,7 @@ const STATE = {
   resting: { label: 'Dam olyapti', tone: 'is-cool', dot: 'dot--off' },
   login: { label: 'Login kerak', tone: 'is-cool', dot: 'dot--off' },
   captcha: { label: 'Bot tekshiruvi — ekran orqali yeching', tone: 'is-cool', dot: 'dot--off' },
+  dialog: { label: 'Ochiq oyna javob kutyapti', tone: 'is-cool', dot: 'dot--off' },
   crashed: { label: 'Sahifa qulagan', tone: 'is-cool', dot: 'dot--off' },
   no_tab: { label: 'Provayder tabi topilmadi', tone: 'is-cool', dot: 'dot--off' },
   down: { label: 'BK javob bermayapti', tone: 'is-cool', dot: 'dot--off' },
@@ -22,6 +23,9 @@ const ACTIONS = {
   reload: 'Sahifani qayta yuklash',
   cleanup: 'Chatlarni tozalash',
   cleanup_dry: 'Tozalash (quruq sinov)',
+  probe_tab: 'Tabni tekshirish',
+  reload_tab: 'Tabni qayta yuklash',
+  reopen_flow: 'Flow tabini ochish',
   vnc_open: 'Ekran ochildi',
   vnc_session: 'Ekran sessiyasi',
   recover_memory: 'Tabni tiklash (xotira)',
@@ -37,6 +41,94 @@ const BLOCK_REASON = {
   login_required: 'login kerak',
   captcha: 'bot tekshiruvi',
   reopen_failed: 'sayt tabi qayta ochilmagan',
+}
+
+// Brand names of the sites behind the tabs (shown as they are in every language)
+const MODEL = { chatgpt: 'ChatGPT', deepseek: 'DeepSeek', qwen: 'Qwen', gemini: 'Gemini', flow: 'Flow',
+  grok: 'Grok', venice: 'Venice', kimi: 'Kimi' }
+const modelName = (m) => MODEL[m] || m || '—'
+
+// What only the owner can fix (cluster `instances.attention_code`)
+const ATTENTION = {
+  login: 'Login kerak',
+  captcha: 'Bot tekshiruvi — ekran orqali yeching',
+  no_chat_input: "Kiritish maydoni yo'q — login chiqib ketgan bo'lishi mumkin",
+  page_broken: 'Sahifa ochilmayapti',
+  flow_not_onboarded: "Flow birinchi kirish ekranlari o'tilmagan",
+  flow_restricted: 'Flow akkauntni cheklagan (yosh cheklovi)',
+  flow_missing: "Flow tabi yo'q",
+  dialog: 'Ochiq oyna javob kutyapti',
+  down: 'BK javob bermayapti',
+  no_tab: 'Provayder tabi topilmadi',
+}
+
+// Why a tab rests (cluster `_cooldown_reason`)
+const COOL = {
+  quota: 'limit',
+  rate_limit: 'tezlik cheklovi',
+  login: 'login kerak',
+  captcha: 'bot tekshiruvi',
+  timeout: 'javob kechikdi',
+  transport: 'aloqa uzildi',
+  provider: 'provayder xatosi',
+  hourly_cap: 'soatlik chegara',
+  streak: 'ketma-ket xatolar',
+  no_chat_input: "kiritish maydoni yo'q",
+  login_required: 'login kerak',
+  manual: "qo'lda",
+}
+
+// One line under a tab: why it rests (an owner task is its state line instead)
+function tabNote(t) {
+  if (t.attention) return null
+  if (t.notice?.kind === 'limit' || (t.cooldown_reason === 'quota' && t.cooldown_until)) {
+    return t.cooldown_until ? tr("Limit · {v0} da tiklanadi", { v0: fmtClock(t.cooldown_until) }) : tr('Limit')
+  }
+  if (t.cooldown_left > 0) {
+    return tr("Dam: {v0} · {v1}", { v0: fmtDuration(t.cooldown_left), v1: tr(COOL[t.cooldown_reason] || t.cooldown_reason || '') })
+  }
+  if (t.last_probe && !t.last_probe.ok) return tr("Tekshiruv: {v0}", { v0: t.last_probe.reason })
+  return null
+}
+
+function DialogQuote({ dialog }) {
+  useLocaleRefresh()
+  if (!dialog?.text) return null
+  return (
+    <div className="inst-dialog">
+      <q>{dialog.text}</q>
+      {dialog.buttons?.length > 0 && <small>{tr("Tugmalar: {v0} — faqat o'zingiz bosasiz", { v0: dialog.buttons.join(' · ') })}</small>}
+    </div>
+  )
+}
+
+// One row per tab: a Gemini browser also carries Flow, and each has its own state
+function TabRow({ t, many, busy, onReload }) {
+  useLocaleRefresh()
+  const st = STATE[t.state] || { label: t.state, dot: 'dot--off' }
+  const note = tabNote(t)
+  const dialog = t.notice?.kind === 'dialog' ? t.notice : null
+  const tone = t.state === 'ok' ? '' : t.state === 'resting' && !t.attention ? 'is-rest' : 'is-off'
+  // The resting line already names a limit or a rate limit: the raw code would repeat it
+  const showErr = t.last_error && !(t.cooldown_left > 0 && ['quota', 'rate_limit'].includes(t.last_error))
+  return (
+    <li className={`inst-tab ${tone}`}>
+      <div className="inst-tab__top">
+        <span className={`dot ${st.dot}`} />
+        <b>{modelName(t.model)}</b>
+        <span className="inst-tab__state">{tr(t.busy ? "So'rov bajaryapti" : (ATTENTION[t.attention] || st.label))}</span>
+        {many && (
+          <button type="button" className="inst-tab__btn" disabled={busy} onClick={onReload}
+                  title={tr("Faqat shu tabni qayta yuklash — login saqlanadi")} aria-label={tr("Faqat shu tabni qayta yuklash — login saqlanadi")}>
+            ↻
+          </button>
+        )}
+      </div>
+      {note && <div className="inst-tab__note">{note}</div>}
+      {dialog && <DialogQuote dialog={dialog} />}
+      {showErr && <div className="inst-tab__err inst-clip" title={tr(t.last_error)}>{tr("Oxirgi xato: {v0}", { v0: t.last_error })}</div>}
+    </li>
+  )
 }
 
 // Renderer memory: RAM + swap of the site's process (the cluster reads it from /proc)
@@ -101,11 +193,12 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
   const restartsinstansiya = mem?.method === 'restart'
   const st = STATE[it.state] || { label: it.state, tone: '', dot: 'dot--off' }
   const tab = it.tabs?.[0]
+  const many = (it.tabs?.length || 0) > 1
   const cleanup = it.tabs?.find((t) => t.cleanup?.supported)?.cleanup
   const busy = !!pending || it.busy
 
-  const run = async (action, body) => {
-    setPending(action)
+  const run = async (action, body, key = action) => {
+    setPending(key)
     try {
       const r = await api.post(`/portal/admin/instances/${it.instance}/${action}`, body)
       toast(tr(r.summary || 'Bajarildi'), r.ok === false ? 'error' : 'ok')
@@ -129,22 +222,35 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
   return (
     <div className={`inst-card ${st.tone}`}>
       <div className="inst-card__head">
-        <b>#{tr(it.instance)} {tr(it.models?.join(', ') || '—')}</b>
+        <b>#{it.instance} {it.models?.length ? it.models.map(modelName).join(', ') : '—'}</b>
         <small>:{tr(it.port)}</small>
       </div>
       <div className="inst-card__state">
         <span className={`dot ${st.dot}`} />
         {tr(st.label)}
-        {tab?.cooldown_left > 0 && <span className="muted"> · {tr(tab.cooldown_left)}{tr("s")}</span>}
         {it.busy && <span className="muted"> {tr("· amal bajarilyapti…")}</span>}
       </div>
+
+      {it.tabs?.length > 0 && (
+        <ul className="inst-tabs">
+          {it.tabs.map((t) => (
+            <TabRow key={t.tab_id} t={t} many={many} busy={busy}
+                    onReload={() => run('reload', { model: t.model }, `reload:${t.model}`)} />
+          ))}
+          {it.flow_missing && (
+            <li className="inst-tab is-off">
+              <div className="inst-tab__top"><span className="dot dot--off" /><b>Flow</b><span className="inst-tab__state">{tr(ATTENTION.flow_missing)}</span></div>
+            </li>
+          )}
+        </ul>
+      )}
 
       <MemoryBar mem={mem} threshold={threshold} />
 
       <dl className="inst-card__facts">
         {tab?.last_probe && <>
-          <dt>{tr("Sessiya")}</dt>
-          <dd>{tr(tab.last_probe.ok ? 'joyida' : tab.last_probe.reason)} · {fmtAgo(tab.last_probe.ts)}</dd>
+          <dt>{tr("Tekshirildi")}</dt>
+          <dd>{fmtAgo(Math.max(...it.tabs.map((t) => t.last_probe?.ts || 0)))}</dd>
         </>}
         {cleanup && <>
           <dt>{tr("Tozalash")}</dt>
@@ -160,13 +266,13 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
         </>}
       </dl>
 
-      {(it.last_error || mem?.blocked) && (
+      {(mem?.blocked || (it.state === 'down' && it.last_error)) && (
         <div className="inst-card__alert">
           {mem?.blocked && (
             <div title={tr("ekran orqali tekshiring; sessiya joyida bo'lsa, \"RAM bo'shatish\" blokni olib tashlaydi.")}> {tr("Avto-tiklash to'xtatilgan:")} {tr(BLOCK_REASON[mem.blocked.reason] || mem.blocked.reason)} ({fmtAgo(mem.blocked.ts)})
             </div>
           )}
-          {it.last_error && <div className="inst-clip" title={tr(it.last_error)}>{tr("· Oxirgi xato: {v0}", { v0: it.last_error })}</div>}
+          {it.state === 'down' && it.last_error && <div className="inst-clip" title={tr(it.last_error)}>{tr("Oxirgi xato: {v0}", { v0: it.last_error })}</div>}
         </div>
       )}
 
@@ -174,9 +280,16 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
         <button type="button" className="btn btn--small" disabled={busy} onClick={() => run('probe')}>
           {tr(pending === 'probe' ? tr("Tekshirilmoqda…") : 'Tekshirish')}
         </button>
-        <button type="button" className="btn btn--small" disabled={busy} onClick={() => run('reload')}>
-          {tr(pending === 'reload' ? tr("Yuklanmoqda…") : tr("Qayta yuklash"))}
+        <button type="button" className="btn btn--small" disabled={busy} onClick={() => run('reload')}
+                title={many ? tr("Barcha tablarni qayta yuklash — login saqlanadi") : undefined}>
+          {tr(pending.startsWith('reload') ? tr("Yuklanmoqda…") : tr(many ? "Hammasini yuklash" : "Qayta yuklash"))}
         </button>
+        {it.flow_missing && (
+          <button type="button" className="btn btn--small" disabled={busy} onClick={() => run('reopen-flow')}
+                  title={tr("Shu brauzerda yangi Flow tabi ochiladi — brauzer qayta ishga tushmaydi")}>
+            {tr(pending === 'reopen-flow' ? tr("Ochilmoqda…") : tr("Flow tabini ochish"))}
+          </button>
+        )}
         {cleanup && (
           <button type="button" className="btn btn--small" disabled={busy} onClick={dryRun}>
             {tr(pending === 'cleanup' ? tr("Hisoblanmoqda…") : tr("Chat tozalash"))}
@@ -233,12 +346,72 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
   )
 }
 
+const needsOwner = (it) => (it.attention?.length || 0) > 0 || !!it.flow_missing
+const limitTabs = (it) => (it.tabs || []).filter((t) => t.cooldown_reason === 'quota' || t.notice?.kind === 'limit')
+
+// Everything that waits for the owner, at the top of the page
+function AttentionPanel({ items, vncEnabled }) {
+  useLocaleRefresh()
+  const rows = []
+  for (const it of items) {
+    for (const a of it.attention || []) rows.push({ it, a })
+    if (it.flow_missing) rows.push({ it, a: { model: 'flow', code: 'flow_missing' } })
+  }
+  const limits = items.flatMap((it) => limitTabs(it).map((t) => ({ it, t })))
+  const openVnc = (n) => window.open(`/app/admin/vnc/${n}`, `sf-vnc-${n}`, 'noopener')
+  return (
+    <div className={`inst-attn panel ${rows.length ? 'is-on' : ''}`}>
+      <div className="inst-attn__head">
+        <h2>{tr(rows.length ? "Sizni kutyapti" : "Sizning aralashuvingiz kerak emas")}</h2>
+        {rows.length > 0 && <span className="tag tag--bad">{rows.length}</span>}
+      </div>
+      {rows.length > 0 && (
+        <ul className="inst-attn__list">
+          {rows.map(({ it, a }, i) => (
+            <li key={`${it.instance}-${a.model}-${a.code}-${i}`}>
+              <div className="inst-attn__what">
+                <b>#{it.instance}{a.model ? ` ${modelName(a.model)}` : ''}</b>
+                <span>{tr(ATTENTION[a.code] || a.code)}</span>
+                {a.dialog && <DialogQuote dialog={a.dialog} />}
+              </div>
+              <button type="button" className="btn btn--small" disabled={!vncEnabled} onClick={() => openVnc(it.instance)}>{tr("Ekranni ochish")}</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {limits.length > 0 && (
+        <p className="inst-attn__limits">
+          <span>{tr("Limitda:")}</span>{' '}
+          {limits.map(({ it, t }, i) => (
+            <span key={`${it.instance}-${t.tab_id}`} className="nowrap">
+              #{it.instance} {modelName(t.model)}{t.cooldown_until ? ` · ${fmtClock(t.cooldown_until)}` : ''}{i < limits.length - 1 ? ', ' : ''}
+            </span>
+          ))}
+          <span className="dim"> {tr("— vaqti kelganda o'zi tiklanadi.")}</span>
+        </p>
+      )}
+    </div>
+  )
+}
+
 export default function Instances() {
   useLocaleRefresh()
   const { data, error, reload } = useLoad(() => api.get('/portal/admin/instances'), [], { refreshMs: 10_000 })
   const items = data?.instances || []
   const sys = data?.system
   const guard = data?.memory_guard
+  const [filter, setFilter] = useState('all')
+  const models = useMemo(() => [...new Set(items.flatMap((it) => it.models || []))].sort(), [items])
+  const shown = items.filter((it) => filter === 'all' ? true
+    : filter === 'attention' ? needsOwner(it)
+    : filter === 'limit' ? limitTabs(it).length > 0
+    : (it.models || []).includes(filter))
+  const chips = [
+    ['all', tr('Hammasi'), items.length],
+    ['attention', tr("E'tibor kerak"), items.filter(needsOwner).length],
+    ['limit', tr('Limitda'), items.filter((it) => limitTabs(it).length > 0).length],
+    ...models.map((m) => [m, modelName(m), items.filter((it) => (it.models || []).includes(m)).length]),
+  ]
 
   return (
     <>
@@ -252,7 +425,7 @@ export default function Instances() {
       <ErrorNote error={error} retry={reload} />
       {!data && !error && <Loading rows={3} />}
       {data && !data.vnc_enabled && (
-        <div className="alert alert--warn" style={{ marginBottom: 16 }}>{tr("Ekran sozlanmagan: serverda")} {tr("ekran paroli")} {tr("berilmagan.")}</div>
+        <div className="alert alert--warn" style={{ marginBottom: 16 }}>{tr("Ekran sozlanmagan: serverda ekran paroli berilmagan.")}</div>
       )}
       {sys?.swap_total_mb > 0 && (
         <div className={`alert ${sys.swap_percent >= 80 ? 'alert--warn' : ''}`} style={{ marginBottom: 16 }}>
@@ -260,14 +433,24 @@ export default function Instances() {
               though 5% of the SERVER were busy, which is a different thing entirely. */} {tr("Server:")} <b style={{ whiteSpace: 'nowrap' }}>{tr("swap")} {tr(sys.swap_percent)}{tr("% band")}</b>{' '}
           ({tr(sys.swap_used_mb)} / {tr(sys.swap_total_mb)} {tr("MB),")} <span style={{ whiteSpace: 'nowrap' }}>{tr("bo'sh RAM")} {tr(sys.mem_available_mb)} / {tr(sys.mem_total_mb)} MB</span>.
           {guard && (guard.enabled
-            ? <span className="dim"> {tr("Avto-tiklash: renderer")} {tr(guard.threshold_mb)} {tr("MB dan oshsa, eng kami")} {Math.round(guard.min_gap / 60)} {tr("daqiqa oraliq bilan, kuniga")} {tr(guard.max_per_day)} {tr("martagacha.")}</span>
+            ? <span className="dim"> {tr("Avto-tiklash: sahifa xotirasi {v0} MB dan oshsa, kamida {v1} daqiqa oraliq bilan, kuniga {v2} martagacha.", { v0: guard.threshold_mb, v1: Math.round(guard.min_gap / 60), v2: guard.max_per_day })}</span>
             : <span className="dim"> {tr("Avto-tiklash o'chiq.")}</span>)}
         </div>
       )}
       {data && items.length === 0 && <Empty title={tr("Instansiya yo'q")}>{tr("BK'da CDP porti sozlanmagan.")}</Empty>}
+      {items.length > 0 && <AttentionPanel items={items} vncEnabled={!!data.vnc_enabled} />}
       {items.length > 0 && (
+        <div className="chips inst-chips" role="group" aria-label={tr("Filtr")}>
+          {chips.map(([key, label, n]) => (
+            <button key={key} type="button" className={`chip ${filter === key ? 'is-on' : ''}`} aria-pressed={filter === key}
+                    onClick={() => setFilter(key)}>{label}<b>{n}</b></button>
+          ))}
+        </div>
+      )}
+      {items.length > 0 && shown.length === 0 && <Empty title={tr("Bu filtrga mos instansiya yo'q")} />}
+      {shown.length > 0 && (
         <div className="inst-grid">
-          {items.map((it) => <InstanceCard key={it.port} it={it} vncEnabled={!!data.vnc_enabled} threshold={guard?.threshold_mb} onDone={reload} />)}
+          {shown.map((it) => <InstanceCard key={it.port} it={it} vncEnabled={!!data.vnc_enabled} threshold={guard?.threshold_mb} onDone={reload} />)}
         </div>
       )}
       {data?.audit && (
