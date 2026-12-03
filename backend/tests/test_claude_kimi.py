@@ -233,3 +233,22 @@ def test_requests_with_tools_stay_on_kimi_code(env):
             "model": "claude-sonnet-5-5", "tools": tools, "messages": [{"role": "user", "content": "read main.py"}]})
         assert r.status_code == 200, r.text
     assert not any(m.startswith("kimi-web/") for m in calls["models"])
+
+
+def test_thinking_switched_off_still_reaches_kimi_code_at_low(env):
+    # 2026-12-03: Claude Desktop sends thinking disabled; Kimi Code answers that with
+    # "K3.1 Pro does not support disabled thinking mode" (47 x 400 in three hours).
+    seen = []
+    calls, key = _env(env, share="100", cap="0")
+    original = env.app.state.ext_http
+
+    async def capture(request):
+        seen.append(json.loads(request.content))
+        return await original._transport.handle_async_request(request)
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(capture), base_url="http://ext")
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={
+        "model": "claude-sonnet-5-5", "reasoning_effort": "none", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    sent = seen[-1]
+    assert sent["model"] == "kimi-coding/k3.1-pro" and sent["reasoning_effort"] == "low"

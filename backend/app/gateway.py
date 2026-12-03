@@ -836,6 +836,13 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                 ctx["reasoning_auto"] = level != "none"
             elif level == "model":
                 reasoning = "model"
+        # Kimi Code (the Claude stand-in) refuses thinking switched off: "K3.1 Pro does not support
+        # disabled thinking mode" (2026-12-03, 47 Claude Desktop requests with thinking disabled got a
+        # 400). The lowest level it takes is "low".
+        if (reasoning in ("none", "minimal") and model["provider"] == "omni"
+                and str(model.get("upstream_name") or "").startswith("kimi-coding/")):
+            body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "low"}
+            reasoning = "low"
     ctx["reasoning"] = reasoning
 
     stream = bool(body.get("stream"))
