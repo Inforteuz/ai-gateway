@@ -19,3 +19,5 @@ The gateway accepts the client's text summaries and recent turns. Keep the curre
 ## Verify before rollout
 
 Repeat the same task with a short and long history. Compare the first visible/interpretable output for streaming, total time, provider cache reads and writes, billed cost, and task completion. Record each attempt against the actual upstream route and check for repeated tool executions. Test cold and warm runs at the same effort and concurrency.
+
+For a repeatable 16-turn transport test, run `python bench/agent-cache/run.py --model MODEL --route cache-off=BASE --route cache-on=BASE` with `SF_BENCH_API_KEY` set in the environment. Each BASE ends at the gateway's v1 base. Configure the two lanes before measuring and use the same concrete model and concurrency. The runner uses the three clients' wire protocols, a synthetic code-review history and a mocked tool result. Use the terminal benchmark runner separately for full CLI execution quality.
