@@ -462,6 +462,41 @@ async def reopen_flow(pool: ClusterPool, instance: int) -> Dict[str, Any]:
     return await _run(port, "reopen_flow", work())
 
 
+async def autofix(pool: ClusterPool, instance: int, model: Optional[str] = None,
+                  ai: Optional[Dict[str, str]] = None, lock_wait: float = 20.0) -> Dict[str, Any]:
+    """Click through simple first-run screens and notices by itself (cluster/autofix.py).
+
+    Only tabs that need the owner are touched; a sign-in, bot check or restriction is
+    left alone and reported. The session is probed afterwards, so the panel and the
+    alerts see the result at once.
+    """
+    from . import autofix as af
+    port = _resolve(pool, instance)
+
+    async def work():
+        tabs = []
+        for w in await _workers(pool, port, model):
+            if not attention_code(w) and not model:
+                continue
+            async with _Locked(w, lock_wait):
+                try:
+                    async with await w.connect(open_timeout=8) as ws:
+                        res = await af.run(ws, w.model_name, w.adapter,
+                                           lambda url, m=w.model_name: pool_mod.detect_model_from_url(url) == m, ai=ai)
+                except Exception as e:
+                    res = {"ok": False, "reason": f"ws:{type(e).__name__}", "clicks": []}
+            await asyncio.sleep(1.0)
+            probe = await _probe_one(w)
+            tabs.append({"model": w.model_name, "ok": probe["ok"], "reason": res["reason"] if not probe["ok"] else "ok",
+                         "clicks": res["clicks"]})
+        ok = bool(tabs) and all(t["ok"] for t in tabs)
+        done = [f"{t['model']}: " + " → ".join(c["label"] for c in t["clicks"]) for t in tabs if t["clicks"]]
+        return {"ok": ok, "tabs": tabs,
+                "summary": ("o'zi tuzatdi" if ok else "o'zi tuzata olmadi") + (" (" + "; ".join(done) + ")" if done else "")}
+
+    return await _run(port, "autofix", work())
+
+
 def _cdp_json(port: int, path: str) -> Any:
     with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3.0) as resp:
         return json.loads(resp.read().decode())

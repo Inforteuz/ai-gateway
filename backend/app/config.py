@@ -126,6 +126,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Claude family (owner's call 2026-12-01): the Claude subscription behind OR must not carry
     # much traffic. A hidden Kimi row answers `claude_kimi_share` % of Claude requests, and every
     # request once the subscription has answered `claude_real_hourly_cap` within the last hour.
+    # Instances (owner's call 2026-12-03): Flow's first-run screens and plain notices are clicked
+    # through by the cluster itself before the owner is told (cluster/autofix.py). A sign-in, bot
+    # check or restriction is never touched. The model answers only screens the rules do not know.
+    "instance_autofix": "1",
+    "autofix_model": "claude-haiku-4-5-zaxira",
     "claude_kimi_model": "claude-kimi-zaxira",  # hidden OR row (upstream Kimi Code); "" = off
     "claude_kimi_share": "70",                 # % of Claude requests Kimi answers (round-robin)
     # Of the Kimi turns, this % goes to a second hidden row on Kimi Web (owner's call 2026-12-03:

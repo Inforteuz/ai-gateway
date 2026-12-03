@@ -129,6 +129,8 @@ def _attention_label(instance: int, item: dict) -> str:
     model = item.get("model")
     head = f"#{instance}" + (f" {MODEL_LABEL.get(model, model)}" if model else "")
     text = f"{head}: {ATTENTION_TEXT.get(item.get('code'), item.get('code'))}"
+    if item.get("autofix"):
+        text += f" (o'zi urindi: {item['autofix']})"
     dialog = item.get("dialog") or {}
     if dialog.get("text"):
         text += f" — «{str(dialog['text'])[:90]}»"
@@ -167,24 +169,103 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
     return new, fixed, state
 
 
+# What the cluster may clear by itself (owner's call 2026-12-03); a login, bot check or
+# restriction always goes to the owner. One attempt per tab and problem every AUTOFIX_RETRY.
+AUTOFIX_CODES = ("flow_not_onboarded", "dialog", "flow_missing")
+AUTOFIX_KEY = "instance_autofix_state"
+AUTOFIX_RETRY = 1800
+AUTOFIX_REASON = {"login": "login kerak", "captcha": "bot tekshiruvi", "restricted": "akkaunt cheklangan",
+                  "off_site": "sahifa boshqa saytda", "too_many_steps": "ekranlar tugamadi"}
+
+
+def _autofix_ai(db: Database, s: dict) -> dict:
+    """The model for unknown screens, as the cluster's autofix body; {} = rules only."""
+    name = (s.get("autofix_model") or "").strip()
+    url, key = (s.get("omni_base_url") or "").strip(), (s.get("omni_api_key") or "").strip()
+    if not (name and url and key):
+        return {}
+    row = db.one("SELECT upstream_name FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
+    return {"ai_url": url, "ai_key": key, "ai_model": row["upstream_name"]} if row else {}
+
+
+async def _autofix(app, db: Database, base: str, headers: dict, s: dict, instances: list) -> tuple[list[str], set]:
+    """Try the clearable problems before anyone is told. Returns (messages, fixed "instance:model:code" keys)."""
+    if str(s.get("instance_autofix", "1")).strip() != "1":
+        return [], set()
+    try:
+        tried = json.loads(s.get(AUTOFIX_KEY) or "{}")
+    except ValueError:
+        tried = {}
+    now_ts, messages, fixed = int(time.time()), [], set()
+    ai = None
+    for it in instances or []:
+        n = int(it["instance"])
+        for item in it.get("items") or []:
+            code, model = item.get("code"), item.get("model")
+            key = f"{n}:{model or '-'}:{code}"
+            last = tried.get(key) if isinstance(tried.get(key), dict) else {}
+            if code not in AUTOFIX_CODES:
+                continue
+            if now_ts - int(last.get("ts") or 0) < AUTOFIX_RETRY:
+                if last.get("why"):
+                    item["autofix"] = last["why"]      # the alert says what stopped the last attempt
+                continue
+            tried[key] = last = {"ts": now_ts, "why": ""}
+            if ai is None:
+                ai = await run_in_threadpool(_autofix_ai, db, s)
+            try:
+                if code == "flow_missing":
+                    r = await app.state.cluster_http.post(f"{base}/cluster/instances/{n}/reopen-flow",
+                                                          headers=headers, timeout=60.0)
+                else:
+                    r = await app.state.cluster_http.post(f"{base}/cluster/instances/{n}/autofix", headers=headers,
+                                                          json={"model": model, **ai}, timeout=150.0)
+                res = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+            except Exception as e:
+                log.warning("autofix #%d %s: %s", n, model, type(e).__name__)
+                continue
+            label = _attention_label(n, item)
+            clicks = " → ".join(c.get("label", "") for t in res.get("tabs") or [] for c in t.get("clicks") or [])
+            reasons = ", ".join(str(t.get("reason")) for t in res.get("tabs") or [])
+            await run_in_threadpool(lambda: audit.record(
+                db, admin=AUTO_ADMIN, action="instance_autofix", target=f"instance:{n}", ok=bool(res.get("ok")),
+                detail=f"{model or '-'} {code}: {clicks or 'bosilmadi'} ({reasons or r.status_code})"[:500]))
+            if r.status_code == 200 and res.get("ok"):
+                fixed.add(key)
+                messages.append(f"O'zi tuzatdi: {label}" + (f" ({clicks})" if clicks else ""))
+            else:
+                why = next((t.get("reason") for t in res.get("tabs") or [] if not t.get("ok")), "") or ""
+                log.info("autofix #%d %s not fixed: %s", n, model, why or r.status_code)
+                item["autofix"] = last["why"] = AUTOFIX_REASON.get(why.split(":")[0], "o'zi tuzata olmadi")
+    tried = {k: v for k, v in tried.items() if isinstance(v, dict) and now_ts - int(v.get("ts") or 0) < ATTENTION_FORGET}
+    await run_in_threadpool(db.set_setting, AUTOFIX_KEY, json.dumps(tried))
+    return messages, fixed
+
+
 async def _attention_alerts(app, db: Database, base: str, headers: dict) -> list[str]:
     r = await app.state.cluster_http.get(f"{base}/cluster/attention", headers=headers, timeout=20.0)
     if r.status_code != 200:
         return []
     s = await run_in_threadpool(db.get_settings)
+    instances = r.json().get("instances") or []
+    auto_msgs, auto_fixed = await _autofix(app, db, base, headers, s, instances)
+    if auto_fixed:
+        instances = [{**it, "items": [i for i in it.get("items") or []
+                                      if f"{int(it['instance'])}:{i.get('model') or '-'}:{i.get('code')}" not in auto_fixed]}
+                     for it in instances]
     try:
         prev = json.loads(s.get(ATTENTION_KEY) or "{}")
     except ValueError:
         prev = {}
-    new, fixed, state = attention_diff(prev if isinstance(prev, dict) else {}, r.json().get("instances") or [],
-                                       int(time.time()))
+    new, fixed, state = attention_diff(prev if isinstance(prev, dict) else {}, instances, int(time.time()))
     if state != prev:
         await run_in_threadpool(db.set_setting, ATTENTION_KEY, json.dumps(state, ensure_ascii=False))
-    messages = []
+    messages = list(auto_msgs)
     if new:
         messages.append("Instansiyalar sizni kutyapti:\n" + "\n".join(f"  - {x}" for x in new)
                         + "\n\nAdmin panel, Instansiyalar sahifasi: ekran orqali hal qiling. "
-                          "Oynalardagi tugmalarni faqat siz bosasiz.")
+                          "Oddiy birinchi kirish ekranlari va xabar oynalarini tizim o'zi bosadi; "
+                          "bular login, bot tekshiruvi yoki cheklov.")
     if fixed:
         messages.append("Tuzaldi:\n" + "\n".join(f"  - {x}" for x in fixed))
     return messages

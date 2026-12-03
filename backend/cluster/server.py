@@ -548,6 +548,23 @@ async def instance_reopen_flow(n: int, request: Request):
     return await inst.reopen_flow(request.app.state.pool, n)
 
 
+class AutofixBody(BaseModel):
+    model: Optional[str] = None
+    # The language model for screens the rules do not know: an OpenAI-compatible endpoint
+    # and model, passed by the gateway (the cluster keeps no key of its own).
+    ai_url: Optional[str] = None
+    ai_key: Optional[str] = None
+    ai_model: Optional[str] = None
+
+
+@app.post("/cluster/instances/{n}/autofix", dependencies=[Depends(_auth)])
+async def instance_autofix(n: int, request: Request, body: Optional[AutofixBody] = None):
+    """Click through first-run screens and notices by itself; never signs in or types."""
+    b = body or AutofixBody()
+    ai = {"url": b.ai_url, "key": b.ai_key, "model": b.ai_model} if b.ai_url and b.ai_key and b.ai_model else None
+    return await inst.autofix(request.app.state.pool, n, model=b.model, ai=ai)
+
+
 @app.post("/cluster/instances/{n}/cleanup", dependencies=[Depends(_auth)])
 async def instance_cleanup(n: int, request: Request, body: Optional[CleanupBody] = None):
     """Chat cleanup per adapter policy (see `instances.cleanup`). Dry run by default."""
