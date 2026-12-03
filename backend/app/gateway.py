@@ -348,6 +348,12 @@ def usage_of(obj: dict | None) -> tuple[int, int] | None:
     return None
 
 
+# Provider 400s that describe the provider's own setup or account, never the client's request.
+_PROVIDER_SIDE_400 = re.compile(
+    r"authentication style is incompatible|long context beta|does not support disabled thinking"
+    r"|usage credits are required|credits? (are )?exhausted|subscription does not have access", re.I)
+
+
 def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, str, str, dict[str, str], str]:
     """Map upstream failures to stable public errors without forwarding diagnostic text."""
     error, message = {}, ""
@@ -364,6 +370,12 @@ def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, 
     st = resp.status_code
     retry_after = resp.headers.get("retry-after", "")
     headers = {"Retry-After": retry_after} if retry_after.isascii() and retry_after.isdigit() and len(retry_after) <= 5 else {}
+    if st == 400 and not localized and _PROVIDER_SIDE_400.search(message):
+        # The provider refused its own setup, not the client's request (2026-12-03: a Claude
+        # Desktop request on Opus 4.5 got "This authentication style is incompatible with the long
+        # context beta header"). Retryable: the model's stand-in answers instead of a 400.
+        uz, en = upstream_errors.MESSAGES["upstream_error"]
+        return 502, "upstream_error", uz, headers, en
     if st in (400, 404, 413, 422):
         if not localized:
             code = "context_length_exceeded" if "context length" in message.lower() else "upstream_rejected"

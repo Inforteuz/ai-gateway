@@ -252,3 +252,32 @@ def test_thinking_switched_off_still_reaches_kimi_code_at_low(env):
     assert r.status_code == 200, r.text
     sent = seen[-1]
     assert sent["model"] == "kimi-coding/k3.1-pro" and sent["reasoning_effort"] == "low"
+
+
+def test_a_provider_setup_400_goes_to_the_stand_in(env):
+    # 2026-12-03: Opus 4.5 on the Claude subscription answered a large Claude Desktop request with
+    # "This authentication style is incompatible with the long context beta header" and the user got
+    # a 400. That is the provider's setup, not the request: the stand-in answers now.
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        if body["model"].startswith("claude/"):
+            return JSONResponse({"error": {"message": "[400]: This authentication style is incompatible "
+                                                      "with the long context beta header."}}, status_code=400)
+        return {"model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-reserve"},
+                                                     "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_share": "0", "claude_real_hourly_cap": "0"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "claude-opus-x", upstream="claude/claude-opus-x", provider="omni", fallback="claude-opus-x")
+    add_model(env, "opus-reserve-zaxira", upstream="maxai/claude-opus-x", provider="omni", listed=0)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='opus-reserve-zaxira' WHERE id='claude-opus-x'")
+    key, _ = add_key(env, add_user(env, balance_som=1000))
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={"model": "claude-opus-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-reserve"
