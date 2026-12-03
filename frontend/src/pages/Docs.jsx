@@ -1,4 +1,5 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { translate, translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
+import { SUPPORT_TELEGRAM } from '../components/supportChat.js'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
@@ -7,7 +8,7 @@ import { META_FIELD, apiOrigin, isImageOnlyModel, isVideoModel, pickModel, reaso
 import { CodeBlock, CodeTabs, CopyIcon, useLoad } from '../components/ui.jsx'
 import {
   IconArrowRight, IconBook, IconBulb, IconCode, IconDoc, IconHeadset,
-  IconLayers, IconLink, IconShield, IconZap,
+  IconLayers, IconLink, IconShield, IconTelegram, IconZap,
 } from '../components/icons.jsx'
 import { fmtNumber, fmtSom } from '../format.js'
 import { snippets } from './snippets.js'
@@ -435,6 +436,10 @@ for call in resp.choices[0].message.tool_calls or []:
           <p>{tr("Model javob bermasa, avval kanallar holatini tekshiring. So'rovni kod yozmasdan API qum qutisida sinab ko'rish mumkin.")}</p>
           <Link className="btn btn--small" to={statusTo}>{tr("Kanal holati")} <IconArrowRight /></Link>
           {inApp && <Link className="btn btn--small btn--ghost" to="/app/playground">{tr("API qum qutisi")} <IconArrowRight /></Link>}
+          {inApp && <Link className="btn btn--small btn--ghost" to="/app/support"><IconHeadset /> {translate('support.chat')}</Link>}
+          <a className="btn btn--small btn--ghost btn-tg" href={SUPPORT_TELEGRAM} target="_blank" rel="noopener noreferrer">
+            <IconTelegram /> {translate('support.telegram')}
+          </a>
         </div>
       </aside>
 

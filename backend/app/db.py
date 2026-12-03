@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -145,6 +145,9 @@ MIGRATIONS: dict[int, list[str]] = {
     # v20: the account's display currency (so'm / $), picked at sign-up and in the profile;
     # playground_media (the Playground history) is a new table, created in schema.sql.
     20: ["ALTER TABLE users ADD COLUMN IF NOT EXISTS currency TEXT NOT NULL DEFAULT 'uzs'"],
+    # v21: the support chat (app/support.py) — support_threads and support_messages are new
+    # tables, created in schema.sql.
+    21: [],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

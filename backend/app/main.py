@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
-from . import avatar, notifications, videos
+from . import avatar, notifications, support, videos
 from . import topup_telegram
 from .vnc import TicketStore
 from . import cluster_watch
@@ -124,6 +124,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     s.ip_rpm = SlidingWindow(60)
     # /v1/videos status and download reads, apart from the request limit (videos._reader)
     s.video_poll = SlidingWindow(60)
+    # support chat messages per IP, across accounts (support._check_limits)
+    s.support_ip = SlidingWindow(60)
     # Which IPs use each key — to detect shared keys
     s.sharing = abuse.SharingTracker(window=3600)
     s.status_cache = (0.0, False)
@@ -197,6 +199,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     app.include_router(avatar.router)
     app.include_router(notifications.router)
     app.include_router(notifications.admin_router)
+    app.include_router(support.router)
+    app.include_router(support.admin_router)
     app.include_router(routes_admin.router)
     app.include_router(routes_referral.router)
     app.include_router(routes_referral.admin_router)

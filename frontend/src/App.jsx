@@ -30,6 +30,8 @@ const AdminReferrals = lazy(() => import('./pages/admin/Referrals.jsx'))
 const AdminInstances = lazy(() => import('./pages/admin/Instances.jsx'))
 const AdminVnc = lazy(() => import('./pages/admin/Vnc.jsx'))
 const AdminNotifications = lazy(() => import('./pages/admin/Notifications.jsx'))
+const AdminSupport = lazy(() => import('./pages/admin/Support.jsx'))
+const Support = lazy(() => import('./pages/Support.jsx'))
 const Referral = lazy(() => import('./pages/Referral.jsx'))
 const Playground = lazy(() => import('./pages/Playground.jsx'))
 const Status = lazy(() => import('./pages/Status.jsx'))
@@ -120,6 +122,7 @@ export default function App() {
               <Route path="docs" element={<Docs inApp />} />
               <Route path="status" element={<Status inApp />} />
               <Route path="account" element={<Account />} />
+              <Route path="support" element={<Support />} />
               <Route path="admin" element={<RequireAdmin />}>
                 <Route index element={<AdminOverview />} />
                 <Route path="monitoring" element={<AdminMonitoring />} />
@@ -130,6 +133,7 @@ export default function App() {
                 <Route path="topups" element={<AdminTopups />} />
                 <Route path="referrals" element={<AdminReferrals />} />
                 <Route path="notifications" element={<AdminNotifications />} />
+                <Route path="support" element={<AdminSupport />} />
                 <Route path="models" element={<AdminModels />} />
                 <Route path="settings" element={<AdminSettings />} />
               </Route>

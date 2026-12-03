@@ -10,10 +10,11 @@ import RouteOutlet from '../components/RouteOutlet.jsx'
 import { SITE_VERSION } from '../version.js'
 import UserAvatar from '../components/Avatar.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
+import SupportAlerts from '../components/SupportAlerts.jsx'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
   IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
-  IconGift, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
+  IconChat, IconGift, IconHeadset, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
   IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconUsers, IconWallet, IconX, IconZap,
 } from '../components/icons.jsx'
 
@@ -87,6 +88,7 @@ export default function Shell() {
   const t = useT()
   const { mode, cycle } = useTheme()
   const [pending, setPending] = useState(0)
+  const [support, setSupport] = useState(0)
   const [drawer, setDrawer] = useState(false)
   const [collapsed, setCollapsed] = useState(() => {
     try { return localStorage.getItem(RAIL_KEY) === 'mini' } catch { return false }
@@ -146,6 +148,7 @@ export default function Shell() {
             {!freeMode && <SideLink collapsed={c} to="/app/billing" icon={<IconWallet />}>{t('shell.billing')}</SideLink>}
             {!freeMode && <SideLink collapsed={c} to="/app/referral" icon={<IconGift />}>{t('shell.referral')}</SideLink>}
             <SideLink collapsed={c} to="/app/docs" icon={<IconBook />}>{t('shell.docs')}</SideLink>
+            {!isAdmin && <SideLink collapsed={c} to="/app/support" badge={support} icon={<IconHeadset />}>{t('support.nav')}</SideLink>}
           </div>
           {isAdmin && (
             <div className="side-group">
@@ -156,6 +159,7 @@ export default function Shell() {
               <SideLink collapsed={c} to="/app/admin/instances" icon={<IconServer />}>{t('shell.adminInstances')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/users" icon={<IconUsers />}>{t('shell.adminUsers')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconInbox />}>{t('shell.adminTopups')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/support" badge={support} icon={<IconChat />}>{t('support.adminNav')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconGift />}>{t('shell.adminReferrals')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/notifications" icon={<IconBell />}>{t('shell.adminNotifications')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/models" icon={<IconGauge />}>{t('shell.adminModels')}</SideLink>
@@ -199,6 +203,7 @@ export default function Shell() {
           </div>
         </header>
         <main className="console-main"><RouteOutlet /></main>
+        <SupportAlerts isAdmin={isAdmin} onCount={setSupport} />
       </div>
     </div>
   )
