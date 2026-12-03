@@ -176,6 +176,10 @@ def test_a_failed_picture_charges_nothing(env, source, mode, status, code):
     r = env.client.post("/v1/images/generations", headers=bearer(key), json={"model": "image-x", "prompt": "x"})
     assert r.status_code == status and r.json()["error"]["code"] == code
     assert wallet(env, uid) == (5_000 * SOM, 0)
+    # 2026-12-03: a refused prompt (a real person's face) was logged as 500 internal_error,
+    # so monitoring counted the client's prompt as a platform fault.
+    row = env.db.one("SELECT status_code, error FROM usage_logs WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,))
+    assert (row["status_code"], row["error"]) == (status, "no_image" if mode == "empty" else code)
 
 
 def test_a_clip_is_rendered_through_a_task_and_charged_once(env, source):

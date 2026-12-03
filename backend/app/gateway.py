@@ -1195,9 +1195,16 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         if isinstance(exc, ApiError):
             exc.headers = {**exc.headers, "X-Request-Id": request_id}
         # Error or client disconnect: release the hold and the semaphore.
+        # A refusal the client got as an ApiError (face_rejected, upstream_rejected, model_busy...)
+        # is logged with that status and code. It was logged as 500 internal_error, so a prompt the
+        # picture model refused (a real person) showed as a platform fault in monitoring.
         if not ticket.done:
-            await ticket.finish(status_code=499 if isinstance(exc, asyncio.CancelledError) else 500,
-                                error="cancelled" if isinstance(exc, asyncio.CancelledError) else "internal_error")
+            if isinstance(exc, asyncio.CancelledError):
+                await ticket.finish(status_code=499, error="cancelled")
+            elif isinstance(exc, ApiError):
+                await ticket.finish(status_code=exc.status, error=exc.code)
+            else:
+                await ticket.finish(status_code=500, error="internal_error")
         raise
 
 
