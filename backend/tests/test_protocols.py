@@ -414,8 +414,9 @@ def test_anthropic_breakpoints_follow_only_enabled_route(env):
 def test_opaque_compaction_needs_client_summary():
     with pytest.raises(protocols.BadRequest, match="compact locally"):
         protocols.responses_to_chat({**CODEX_BODY, "input": [{"type": "compaction", "encrypted_content": "opaque"}]})
-    with pytest.raises(protocols.BadRequest, match="compact locally"):
-        protocols.anthropic_to_chat({**CLAUDE_BODY, "context_management": {"edits": [{"type": "compact"}]}})
+    # A server-side compaction request is ignored, not refused: the session keeps running.
+    chat = protocols.anthropic_to_chat({**CLAUDE_BODY, "context_management": {"edits": [{"type": "compact_20260112"}]}})
+    assert chat["messages"] and "context_management" not in chat
     summary = {"role": "user", "content": "Summary: unit tests passed; keep the last failing case."}
     translated, _ = protocols.responses_to_chat({**CODEX_BODY, "input": [summary]})
     assert translated["messages"][-1] == summary

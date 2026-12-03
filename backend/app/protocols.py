@@ -109,9 +109,9 @@ def anthropic_to_chat(body: dict, *, cache_hints: bool = False) -> dict:
     if not isinstance(msgs, list) or not msgs:
         raise BadRequest("`messages` must be a non-empty list.")
     out: list[dict] = []
-    context = body.get("context_management")
-    if isinstance(context, dict) and _native_compaction(context.get("edits")):
-        raise BadRequest(_CLIENT_COMPACTION)
+    # `context_management` asks the server to compact or clear old turns. The gateway does not do
+    # that, and the field is not forwarded: a request carrying it still runs, as it did before.
+    # Refusing it would break long Claude Code / Claude Desktop sessions that turn it on.
     # Claude Code 2.1+ also puts {"role": "system"} entries (environment notes, reminders) inside
     # `messages`. They join the top-level system prompt: several upstream chat templates accept a
     # system message only at the start, and the text is still an instruction, not a user turn.
