@@ -204,6 +204,18 @@ async def pick_by_ai(state: Dict[str, Any], model: str, ai: Optional[Dict[str, s
     return next((i for i in items if i["i"] == choice), None)
 
 
+async def _unchanged(ws, before: Dict[str, Any]) -> bool:
+    """Same URL and text as before the click (a read error means the page moved on)."""
+    try:
+        now = await cdp.evaluate(ws, "({url: location.href, text: (document.body ? document.body.innerText : '')"
+                                     ".replace(/\\s+/g, ' ').trim().slice(0, 1500)})", timeout=5)
+    except Exception:
+        return False
+    if not isinstance(now, dict):
+        return False
+    return now.get("url") == before.get("url") and (now.get("text") or "")[:600] in (before.get("text") or "")
+
+
 async def run(ws, model: str, adapter, site_ok, ai: Optional[Dict[str, str]] = None,
               purpose: str = "reach the app's normal home page") -> Dict[str, Any]:
     """Click through the screens on an open tab connection. Returns
@@ -245,6 +257,18 @@ async def run(ws, model: str, adapter, site_ok, ai: Optional[Dict[str, str]] = N
         clicks.append({"label": item["label"][:60], "by": by})
         log.warning("autofix %s: clicked %r (%s) on %s", model, item["label"][:60], by, state.get("url", "")[:80])
         await asyncio.sleep(STEP_WAIT)
+        if await _unchanged(ws, state):
+            # A background tab may drop CDP mouse input (prod #10, 2026-12-03: six clicks on
+            # "Create with Google Flow" did nothing, element.click() navigated at once).
+            try:
+                await cdp.evaluate(ws, f"(() => {{ const e = document.querySelector('[data-sf-af=\"{item['i']}\"]'); "
+                                       f"if (e) e.click(); return !!e; }})()", timeout=5)
+            except RuntimeError:
+                pass                       # the page navigated during the click: that is the effect
+            await asyncio.sleep(STEP_WAIT)
+            if await _unchanged(ws, state):
+                reason = "no_effect"
+                break
     else:
         reason = "too_many_steps"
     healthy, _ = await usable()

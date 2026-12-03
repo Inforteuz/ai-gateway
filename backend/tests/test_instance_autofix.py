@@ -65,18 +65,27 @@ def test_owner_only_pages_stop_at_once(state, reason):
 class Page:
     """A fake tab: screens change when the expected element is clicked."""
 
-    def __init__(self, screens):
-        self.screens, self.clicked = list(screens), []
+    def __init__(self, screens, mouse=True, dom=True):
+        self.screens, self.clicked, self.dom_clicks = list(screens), [], 0
+        self.mouse, self.dom = mouse, dom
 
     async def evaluate(self, ws, js, timeout=20.0, await_promise=False):
         if js == af.READ_JS:
             return self.screens[0]
+        if "location.href" in js:                 # _unchanged: what the tab shows now
+            return {k: self.screens[0].get(k) for k in ("url", "text")} if self.screens else {"url": "next"}
+        if not js.startswith(af.CLICK_JS):        # the DOM click fallback
+            self.dom_clicks += 1
+            if self.dom:
+                self.screens.pop(0)
+            return True
         i = int(js.split("})(", 1)[1].split(",", 1)[0])
         self.clicked.append(next(x["label"] for x in self.screens[0]["items"] if x["i"] == i))
         return {"x": 10, "y": 10}
 
     async def click_at(self, ws, x, y):
-        self.screens.pop(0)
+        if self.mouse:
+            self.screens.pop(0)
 
 
 class Adapter:
@@ -102,6 +111,19 @@ def test_flow_marketing_page_and_consent_are_clicked_through(monkeypatch):
     res = run(monkeypatch, page)
     assert res["ok"] and page.clicked == ["Create with Google Flow", "Next"]
     assert [c["by"] for c in res["clicks"]] == ["rule", "rule"]
+
+
+def test_a_mouse_click_the_tab_ignores_is_repeated_as_a_dom_click(monkeypatch):
+    page = Page([FLOW_ABOUT], mouse=False)
+    res = run(monkeypatch, page)
+    assert res["ok"] and page.clicked == ["Create with Google Flow"] and page.dom_clicks == 1
+
+
+def test_a_click_that_changes_nothing_stops_instead_of_repeating(monkeypatch):
+    page = Page([FLOW_ABOUT], mouse=False, dom=False)
+    res = run(monkeypatch, page)
+    assert not res["ok"] and res["reason"] == "no_effect"
+    assert page.clicked == ["Create with Google Flow"] and page.dom_clicks == 1
 
 
 def test_a_sign_in_page_is_left_to_the_owner(monkeypatch):
