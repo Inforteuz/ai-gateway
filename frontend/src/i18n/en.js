@@ -599,5 +599,8 @@ export default {
   'usage.estimated': '(estimated)',
   'usage.reasoning': 'Reasoning: {level}',
   'usage.chat': 'Chat',
+  'usage.image': 'Image',
+  'usage.imageEdit': 'Image edit',
+  'usage.video': 'Video',
   'usage.failed': 'failed',
 }

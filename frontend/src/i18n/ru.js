@@ -599,5 +599,8 @@ export default {
   'usage.estimated': '(оценка)',
   'usage.reasoning': 'Рассуждения: {level}',
   'usage.chat': 'Чат',
+  'usage.image': 'Изображение',
+  'usage.imageEdit': 'Правка изображения',
+  'usage.video': 'Видео',
   'usage.failed': 'не выполнен',
 }

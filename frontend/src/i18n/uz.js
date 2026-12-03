@@ -599,5 +599,8 @@ export default {
   'usage.estimated': '(taxminiy)',
   'usage.reasoning': 'Fikrlash: {level}',
   'usage.chat': 'Chat',
+  'usage.image': 'Rasm',
+  'usage.imageEdit': 'Rasm tahrirlash',
+  'usage.video': 'Video',
   'usage.failed': 'bajarilmadi',
 }

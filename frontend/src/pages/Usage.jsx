@@ -29,6 +29,11 @@ function byWeek(days) {
   return out
 }
 
+// The type column named every request "Chat", an image edit too (2026-12-03): it follows the endpoint now
+const endpointType = (ep) => (ep === 'images/edits' ? 'usage.imageEdit'
+  : String(ep || '').startsWith('images') ? 'usage.image'
+  : String(ep || '').startsWith('videos') ? 'usage.video' : 'usage.chat')
+
 export default function Usage() {
   useLocaleRefresh()
   const t = useT()
@@ -157,7 +162,7 @@ export default function Usage() {
                       </td>
                       <td>{r.reasoning
                         ? <span className="tag tag--violet">{t('usage.reasoning', { level: levelShort(t, r.reasoning) })}</span>
-                        : <span className="muted">{t('usage.chat')}</span>}</td>
+                        : <span className="muted">{t(endpointType(r.endpoint))}</span>}</td>
                       <td className="muted nowrap">{tr(r.latency_ms ? t('common.seconds', { n: (r.latency_ms / 1000).toFixed(1) }) : '—')}</td>
                       <td className="nowrap">{r.cost === 0
                         ? <span className="dim">{t('common.free')}</span>
