@@ -696,6 +696,8 @@ export default {
   "Rasm yaratish": "Rasm yaratish",
   "Natija har doim": "Natija har doim",
   "ko'rinishida qaytadi (havola emas), shuning uchun uni to'g'ridan-to'g'ri saqlash yoki ko'rsatish mumkin.": "ko'rinishida qaytadi (havola emas), shuning uchun uni to'g'ridan-to'g'ri saqlash yoki ko'rsatish mumkin.",
+  "Rasm so'rovi matnga qaraganda sekinroq (odatda 20 soniyadan 2 daqiqagacha): kodingizda kutish vaqtini kamida 180 soniya qiling.": "Rasm so'rovi matnga qaraganda sekinroq (odatda 20 soniyadan 2 daqiqagacha): kodingizda kutish vaqtini kamida 180 soniya qiling.",
+  "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi.": "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi.",
   "Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).": "Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).",
   "Rasm yaratish va tahrirlash hozircha": "Rasm yaratish va tahrirlash hozircha",
   "Rasm yaratish va tahrirlash jadvalda": "Rasm yaratish va tahrirlash jadvalda",

@@ -696,6 +696,8 @@ export default {
   "Rasm yaratish": "Создать изображение",
   "Natija har doim": "Результат всегда",
   "ko'rinishida qaytadi (havola emas), shuning uchun uni to'g'ridan-to'g'ri saqlash yoki ko'rsatish mumkin.": "(не ссылка), поэтому его можно сохранить или отобразить напрямую.",
+  "Rasm so'rovi matnga qaraganda sekinroq (odatda 20 soniyadan 2 daqiqagacha): kodingizda kutish vaqtini kamida 180 soniya qiling.": "Запрос изображения выполняется дольше текстового (обычно от 20 секунд до 2 минут): поставьте тайм-аут в своём коде не меньше 180 секунд.",
+  "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi.": "Модель изображений не рисует реальных людей, в том числе известных. Измените описание. Деньги не списываются.",
   "Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).": "Запрос изображения выполняется дольше текстового (обычно 20–60 секунд).",
   "Rasm yaratish va tahrirlash hozircha": "Создание и редактирование изображений на данный момент",
   "Rasm yaratish va tahrirlash jadvalda": "Создание и редактирование изображений находятся на столе.",

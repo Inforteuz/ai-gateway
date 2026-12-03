@@ -78,6 +78,7 @@ const BODY_WITH_FILES_MB = 24
 // Statuses and codes the gateway really returns (backend/app/gateway.py, billing.py, bodylimit.py)
 const ERRORS = [
   ['400', 'invalid_json, invalid_messages, invalid_max_tokens, upstream_rejected', "So'rov noto'g'ri tuzilgan yoki model uni qabul qilmadi. Pul yechilmaydi."],
+  ['400', 'face_rejected', "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi."],
   ['400', 'context_length_exceeded', "So'rov modelning kontekst chegarasidan oshdi. Suhbat tarixini qisqartiring."],
   ['400', 'unsupported_feature, unsupported_endpoint', "Model bu imkoniyatni (rasm, fayl, vosita) yoki bu endpointni qo'llamaydi."],
   ['401', 'invalid_api_key, revoked_api_key', "Kalit berilmagan, noto'g'ri yoki bekor qilingan."],
@@ -148,8 +149,8 @@ const SECTION_IDS = SECTIONS.map(([id]) => id)
 const LIST_MAX = 6
 
 /** Model ids as comma-separated <code> elements (one fragment, so it can fill a {v0} slot). */
-const codeList = (ms) => {
-  const shown = ms.slice(0, LIST_MAX)
+const codeList = (ms, max = LIST_MAX) => {
+  const shown = ms.slice(0, max)
   const rest = ms.length - shown.length
   return (
     <>
@@ -275,8 +276,8 @@ resp = client.chat.completions.create(
 img = client.images.generate(model="${imageModel}",
                              prompt="${tr("Tog' ustidagi quyosh chiqishi")}", n=1)
 open("image.png", "wb").write(base64.b64decode(img.data[0].b64_json))`} />
-      <p>{tr("Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).")} {imageModels.length > 0
-        ? tr("Rasm yaratadigan modellar: {v0}.", { v0: codeList(imageModels) })
+      <p>{tr("Rasm so'rovi matnga qaraganda sekinroq (odatda 20 soniyadan 2 daqiqagacha): kodingizda kutish vaqtini kamida 180 soniya qiling.")} {imageModels.length > 0
+        ? tr("Rasm yaratadigan modellar: {v0}.", { v0: codeList(imageModels, 20) })
         : tr("Rasm yaratish jadvalda {v0} belgisi bor modellarda ishlaydi.", { v0: <b>{tr("rasm yaratish")}</b> })}</p>
       {imageOnly.length > 0 && <p>{tr("Faqat rasm chizadigan modellar ({v0}) chat so'rovini qabul qilmaydi va har bir rasm uchun narxlanadi.", { v0: codeList(imageOnly) })}</p>}
 

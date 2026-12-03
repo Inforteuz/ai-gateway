@@ -696,6 +696,8 @@ export default {
   "Rasm yaratish": "Create image",
   "Natija har doim": "The result is always",
   "ko'rinishida qaytadi (havola emas), shuning uchun uni to'g'ridan-to'g'ri saqlash yoki ko'rsatish mumkin.": "is returned (not a link), so it can be saved or displayed directly.",
+  "Rasm so'rovi matnga qaraganda sekinroq (odatda 20 soniyadan 2 daqiqagacha): kodingizda kutish vaqtini kamida 180 soniya qiling.": "An image request is slower than a text one (usually 20 seconds to 2 minutes): set your client timeout to at least 180 seconds.",
+  "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi.": "The image model does not draw real people, including public figures. Change the prompt. Not charged.",
   "Rasm so'rovi matnga qaraganda sekinroq (odatda 20-60 soniya).": "An image request is slower than a text one (usually 20–60 seconds).",
   "Rasm yaratish va tahrirlash hozircha": "Image creation and editing for now",
   "Rasm yaratish va tahrirlash jadvalda": "Image creation and editing are on the table",
