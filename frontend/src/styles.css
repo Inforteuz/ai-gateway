@@ -2300,7 +2300,8 @@ body {
 .quick-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
 .quick-row .who { min-width: 0; flex: 1; display: grid; }
 .quick-row .who b { font-size: 0.85rem; font-weight: 600; }
-.quick-row .who span { color: var(--fg-subtle); font-size: 0.76rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Wrap instead of an ellipsis: "Совместимость 1:1 с форматом O…" was cut off in the narrow panel */
+.quick-row .who span { color: var(--fg-subtle); font-size: 0.76rem; overflow-wrap: anywhere; }
 .prose { max-width: none; gap: 14px; grid-template-columns: minmax(0, 1fr); }
 .prose > * { min-width: 0; }
 .prose h2 { margin-top: 32px; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.035em; scroll-margin-top: 100px; }
@@ -2407,6 +2408,17 @@ body {
 ::-webkit-scrollbar-thumb:hover { background: var(--scroll-thumb-hover); background-clip: content-box; }
 /* The code window is dark — give it its own color */
 .code pre { scrollbar-color: rgba(255,255,255,0.22) transparent; }
+
+/* ---------- docs: error table on phones ----------
+   Three columns did not fit at 390 px: the meaning column sat off-screen behind a horizontal
+   scroll. Each row becomes a small card: status and codes on top, the meaning below. */
+@media (max-width: 600px) {
+  .table--errors thead { display: none; }
+  .prose .table-wrap .table--errors, .table--errors tbody, .table--errors tr, .table--errors td { display: block; width: 100%; min-width: 0; }
+  .table--errors tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .table--errors td { border: 0; padding: 2px 0; white-space: normal; }
+  .table--errors td code { overflow-wrap: anywhere; }
+}
 
 /* ---------- docs: "On this page" list ---------- */
 .docs-toc__box a {

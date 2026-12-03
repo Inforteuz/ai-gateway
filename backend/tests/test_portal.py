@@ -166,7 +166,10 @@ def test_admin_model_price_change_applies_to_next_request(env):
 
 
 def test_public_endpoints_and_status(env):
-    assert env.client.get("/portal/models").json()["items"][0]["id"] == "model-1.0"
+    models = env.client.get("/portal/models").json()
+    assert models["items"][0]["id"] == "model-1.0"
+    # The docs page reads the per-key concurrency from here instead of a hard-coded number
+    assert models["limits"]["per_key_concurrent"] == env.app.state.config.per_key_concurrent
     assert env.client.get("/portal/status").json()["model_online"] is True
     add_user(env, "admin@test.uz", role="admin")
     login(env.client, "admin@test.uz")

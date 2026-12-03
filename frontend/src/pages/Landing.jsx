@@ -410,7 +410,7 @@ export default function Landing() {
             <h2>{t('landing.intTitle')}</h2>
             <p>{t('landing.intLead')}</p>
           </div>
-          <CodeTabs tabs={snippets(origin, 'sk-sf-...', main.id)} />
+          <CodeTabs tabs={snippets(origin, 'sk-sf-...', main.id, tr)} />
         </div>
       </section>
 

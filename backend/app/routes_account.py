@@ -209,6 +209,8 @@ def public_models(request: Request, db: Database = Depends(get_db)):
     return {"free_mode": s.get("free_mode") == "1", "items": items,
             "limits": {"default_rpm": int(s["default_rpm"]), "default_max_tokens": int(s["default_max_tokens"]),
                        "max_max_tokens": int(s["max_max_tokens"]),
+                       # Requests one key may have in flight at once (the docs page quoted a stale "3")
+                       "per_key_concurrent": request.app.state.config.per_key_concurrent,
                        # Daily limit of the free model for accounts without a deposit (0 = unlimited)
                        "free_daily_tokens": int(s.get("free_daily_token_limit") or 0),
                        "free_daily_models": [x.strip() for x in (s.get("free_daily_limit_models") or "").split(",") if x.strip()]},
