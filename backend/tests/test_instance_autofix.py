@@ -253,7 +253,7 @@ def watch(env, autofix_reply):
 
 def test_watch_can_deliver_other_alerts_while_a_slow_repair_is_pending(env):
     started, finish = asyncio.Event(), asyncio.Event()
-    base = FLOW_ABOUT["url"]
+    base = FLOW_ABOUT["url"].removesuffix("/about")
 
     async def handler(req):
         if req.url.path == "/cluster/attention":
@@ -267,7 +267,7 @@ def test_watch_can_deliver_other_alerts_while_a_slow_repair_is_pending(env):
         worker = cw.Autofix()
         args = (env.app, env.db, base, {}, worker)
         try:
-            assert await cw._attention_alerts(*args) == []
+            assert await asyncio.wait_for(cw._attention_alerts(*args), 1) == []
             await asyncio.wait_for(started.wait(), 1)
             message, = await asyncio.wait_for(cw._attention_alerts(*args), 1)
             assert "#16 Flow" in message and "#10 Flow" not in message
@@ -283,7 +283,7 @@ def test_watch_can_deliver_other_alerts_while_a_slow_repair_is_pending(env):
 
 
 def test_repair_timeout_is_audited_and_tells_the_owner(env):
-    base = FLOW_ABOUT["url"]
+    base = FLOW_ABOUT["url"].removesuffix("/about")
 
     def handler(req):
         if req.url.path == "/cluster/attention":
@@ -294,7 +294,7 @@ def test_repair_timeout_is_audited_and_tells_the_owner(env):
         env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         worker = cw.Autofix()
         args = (env.app, env.db, base, {}, worker)
-        assert await cw._attention_alerts(*args) == []
+        assert await asyncio.wait_for(cw._attention_alerts(*args), 1) == []
         await asyncio.gather(*worker.pending.values())
         row = env.db.one("SELECT ok, detail FROM admin_audit WHERE action='instance_autofix'")
         assert not row["ok"] and "(timeout)" in row["detail"]
@@ -308,5 +308,5 @@ def test_repair_timeout_is_audited_and_tells_the_owner(env):
 def test_autofix_can_be_switched_off(env):
     calls = watch(env, {"ok": True, "tabs": []})
     env.db.set_setting("instance_autofix", "0")
-    asyncio.run(cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"], {}, cw.Autofix()))
+    asyncio.run(cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"].removesuffix("/about"), {}, cw.Autofix()))
     assert not any(c[1].endswith("/autofix") for c in calls)
