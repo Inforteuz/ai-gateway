@@ -303,7 +303,7 @@ export function ErrorNote({ error, retry }) {
   if (!error) return null
   return (
     <div className="alert alert--error" role="alert">
-      {tr(error.message)} {retry && <button className="btn btn--link" onClick={retry}>{t('common.retry')}</button>}
+      {typeof error.localized === 'function' ? error.localized() : tr(error.message)} {retry && <button className="btn btn--link" onClick={retry}>{t('common.retry')}</button>}
     </div>
   )
 }

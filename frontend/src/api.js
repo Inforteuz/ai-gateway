@@ -1,14 +1,23 @@
 // Portal API client. The session lives in a cookie; mutating requests carry a CSRF header.
 import { translate, translateText, getLang } from './i18n/index.jsx'
 
+function localize(code, message) {
+  const translated = translateText(message)
+  const known = translate(`api.err.${code}`)
+  return getLang() === 'uz' || translated !== message ? translated : (known !== `api.err.${code}` ? known : message)
+}
+
 export class ApiError extends Error {
-  constructor(status, code, message) {
-    const translated = translateText(message)
-    const known = translate(`api.err.${code}`)
-    super(getLang() === 'uz' || translated !== message ? translated : (known !== `api.err.${code}` ? known : message))
+  /** `message` is the server's source text; `source` rebuilds a client-made message. */
+  constructor(status, code, message, source) {
+    super(source ? source() : localize(code, message))
     this.status = status
     this.code = code
+    this.source = source || (() => localize(code, message))
   }
+
+  /** The message in the language picked now, not the one picked when the request failed. */
+  localized() { return this.source() }
 }
 
 async function request(method, path, body) {
@@ -19,13 +28,14 @@ async function request(method, path, body) {
   try {
     res = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) })
   } catch {
-    throw new ApiError(0, 'network', translate('api.network'))
+    throw new ApiError(0, 'network', null, () => translate('api.network'))
   }
   let data = null
   try { data = await res.json() } catch { /* empty body */ }
   if (!res.ok) {
     const e = data?.error
-    throw new ApiError(res.status, e?.code || 'error', e?.message || translate('api.status', { status: res.status }))
+    const status = res.status
+    throw new ApiError(status, e?.code || 'error', e?.message, e?.message ? undefined : () => translate('api.status', { status }))
   }
   return data
 }
