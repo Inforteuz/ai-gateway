@@ -807,6 +807,11 @@ class WorkerTab:
                 # returned an empty answer.)
                 urls = await self._wait_for_images(ws, timeout=timeout)
                 mark("image_gen")
+                # MEASURED 2026-12-03: an edit of two photos of a real person got a text refusal
+                # from Gemini on every account; each tab waited ~42 s and the request ended as a
+                # 502 after four tabs and 200 s. A refusal ends the request at once.
+                if not urls and meta.get("image_only") and await self.adapter.finished_without_image(ws):
+                    raise ImageRefused(f"{self.model_name}: the provider refused the image request")
                 # Image endpoints discard the text, so waiting for it is wasted time
                 text = "" if meta.get("image_only") else await self.adapter.read_response(
                     ws, timeout=cfg.IMAGE_TEXT_TIMEOUT)
@@ -990,6 +995,9 @@ class WorkerTab:
                 self._record_outcome(False, transient=True)
                 raise RuntimeError(
                     f"{self.model_name}: lost connection to browser ({type(e2).__name__})") from e2
+        except ImageRefused:
+            self._record_outcome(True)
+            raise
         except ChallengeDetected as e:
             self._on_challenge(str(e))
             raise RuntimeError(f"{self.model_name}: provayder bot tekshiruvini ko'rsatdi — operator kerak") from e
@@ -1291,6 +1299,12 @@ class DeepSeekDirectWorker(WorkerTab):
             raise
         finally:
             stop.set()
+
+
+class ImageRefused(RuntimeError):
+    """The provider finished an image-only request with a text answer and no image: it refused it
+    (for example, editing photos of real people). Every tab of the provider refuses it the same
+    way, so the request is not retried; the tab itself is healthy."""
 
 
 class ChallengeDetected(RuntimeError):

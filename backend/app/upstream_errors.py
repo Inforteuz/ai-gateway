@@ -20,6 +20,7 @@ MESSAGES = {
     "unsupported_feature": ("Model so'ralgan imkoniyatni qo'llamaydi.", "The selected model does not support the requested feature."),
     "invalid_response_format": ("Javob formati yaroqsiz.", "The response format is invalid."),
     "invalid_request": ("Model so'rovni qabul qilmadi.", "The model rejected the request."),
+    "image_refused": ("Model bu rasm so'rovini rad etdi (masalan, haqiqiy odamlar surati). So'rovni yoki rasmni o'zgartiring.", "The model refused this image request (for example, photos of real people). Change the request or the picture."),
     "upstream_rejected": ("Model so'rovni qabul qilmadi.", "The model rejected the request."),
     "upstream_error": ("Model vaqtincha xato qaytardi.", "The model returned an error. Try again shortly."),
     "context_length_exceeded": ("So'rov modelning kontekst chegarasidan oshdi.", "The request exceeds the model's context length."),

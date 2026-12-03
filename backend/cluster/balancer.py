@@ -17,7 +17,7 @@ from . import logs, metrics, runmeta
 from . import self_heal
 from . import settings as cfg
 from .circuit import CircuitRegistry
-from .pool import ClusterPool, WorkerTab
+from .pool import ClusterPool, ImageRefused, WorkerTab
 
 log = logs.get("balancer")
 
@@ -59,6 +59,11 @@ class QueueFull(DispatchError):
 class Busy(DispatchError):
     """Queue wait timed out; the worker did not free up."""
     status, code, retry_after = 503, "model_busy", 15
+
+
+class Refused(DispatchError):
+    """The provider refused the request itself (an image it will not draw or edit)."""
+    status, code, retry_after = 400, "image_refused", None
 
 
 class UpstreamFailed(DispatchError):
@@ -490,6 +495,11 @@ class ClusterBalancer:
                     log.warning(last_error)
                     self.circuits.record_failure(_circuit_key(worker))
                     self.metrics.record_failure(worker.model_name)
+                except ImageRefused as e:
+                    self.circuits.record_success(_circuit_key(worker))
+                    log.warning("image refused by %s (port %d): not retried on other tabs",
+                                worker.model_name, worker.browser_port)
+                    raise Refused("The model refused this image request. Change the request or the picture.") from e
                 except Exception as e:
                     failed_ports.add(worker.browser_port)
                     last_error = f"{worker.model_name}: {e}"
