@@ -910,6 +910,24 @@
   .ctop-brand { display: none !important; }
   .console .lang-switch { padding: 3px; }
   .console .lang-switch button { padding: 0 6px; }
+  /* 390px: burger + balance + language + bell + account must fit without side scroll.
+     The wallet tile goes, the amount stays; a very long amount shrinks with an ellipsis
+     instead of pushing the account button past the screen edge. */
+  .ctop-tools { gap: 4px; }
+  .ctop-tools > * { flex: none; }
+  .console .ctop-tools > .ctop-balance { flex: 0 1 auto; min-width: 0; padding: 0 8px; }
+  .console .ctop .lang-switch button { padding: 0 5px; }
+  .console .ctop-balance svg { display: none; }
+  .ctop-balance span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .console .umenu-btn { padding: 0; gap: 0; }
+}
+/* 360px phones: tighten the bar a little more so the amount is not cut */
+@media (max-width: 380px) {
+  .ctop { gap: 6px; padding: 0 10px; }
+  .ctop-tools { gap: 3px; }
+  .ctop-burger { width: 36px; }
+  .console .ctop-tools > .ctop-balance { padding: 0 7px; }
+  .console .ctop .lang-switch button { min-width: 26px; padding: 0 3px; }
 }
 
 /* ---------- UI review fixes (2026-11-29) ---------- */
