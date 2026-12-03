@@ -210,6 +210,9 @@ QUOTA_PAGE_KEYWORDS = [
     "reached today's chat limit", "today's chat limit", "upgrade your membership",
     "used all your free", "free chats for today",
     "you've reached your limit", "you have reached your limit",
+    # Gemini's composer banner when an account's limit is used up (2026-12-03):
+    # "Достигнут лимит · Сбросится 08:40" / "Limit reached · Resets 08:40"
+    "достигнут лимит", "limit reached · resets",
 ]
 
 # 2b) Transient provider-side failure (server error, disconnect).

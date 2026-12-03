@@ -810,8 +810,13 @@ class WorkerTab:
                 # MEASURED 2026-12-03: an edit of two photos of a real person got a text refusal
                 # from Gemini on every account; each tab waited ~42 s and the request ended as a
                 # 502 after four tabs and 200 s. A refusal ends the request at once.
+                # A limit or service notice is not a refusal: those go on to the next tab
+                # (the same day an account showed "Достигнут лимит" instead of a picture).
                 if not urls and meta.get("image_only") and await self.adapter.finished_without_image(ws):
-                    raise ImageRefused(f"{self.model_name}: the provider refused the image request")
+                    said = await self.adapter.read_response(ws, timeout=cfg.IMAGE_TEXT_TIMEOUT) or ""
+                    if (classify_response(said, prompt_text)[0] == CLASS_OK
+                            and not await self._quota_now(prompt_text)):
+                        raise ImageRefused(f"{self.model_name}: the provider refused the image request")
                 # Image endpoints discard the text, so waiting for it is wasted time
                 text = "" if meta.get("image_only") else await self.adapter.read_response(
                     ws, timeout=cfg.IMAGE_TEXT_TIMEOUT)

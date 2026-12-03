@@ -58,3 +58,27 @@ def test_the_client_gets_400_image_refused_and_pays_nothing(env):
     assert err["code"] == "image_refused" and "refused" in err["message"].lower()
     row = env.db.one("SELECT status_code, cost FROM usage_logs WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,))
     assert row["status_code"] == 400 and not row["cost"]
+
+
+def test_a_used_up_account_is_a_limit_not_a_refusal(monkeypatch):
+    # The same day a Gemini account answered a picture request with only its composer banner
+    # "Достигнут лимит · Сбросится 08:40"; that request must move on to another tab.
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from cluster import pool as P
+
+    class _Tab(P.WorkerTab):
+        @asynccontextmanager
+        async def _ws(self):
+            yield SimpleNamespace()
+
+        async def connect(self, open_timeout: float = 10.0):
+            return self._ws()
+
+    async def evaluate(ws, js, timeout=5):
+        return "Зашли просто так?\nДостигнут лимит · Сбросится 08:40.\nСпросить Gemini"
+
+    monkeypatch.setattr(P.cdp, "evaluate", evaluate)
+    tab = _Tab(19907, "gem-q", "gemini", "ws://unused", SimpleNamespace())
+    assert asyncio.run(tab._quota_now("a red apple on a table")) == "достигнут лимит"
+    assert asyncio.run(tab._quota_now("Достигнут лимит — что это значит?")) is None   # the user's own words
