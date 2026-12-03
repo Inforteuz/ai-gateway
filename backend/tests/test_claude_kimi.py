@@ -281,3 +281,22 @@ def test_a_provider_setup_400_goes_to_the_stand_in(env):
     r = env.client.post("/v1/chat/completions", headers=bearer(key), json={"model": "claude-opus-x", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200, r.text
     assert r.json()["choices"][0]["message"]["content"] == "from-reserve"
+
+
+def test_explicit_session_stays_on_its_weighted_route(env):
+    calls, key = _env(env, share="50", cap="0")
+    headers = {**bearer(key), "X-SF-Session": "example-session"}
+    body = {"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "Review this change carefully."}]}
+    for _ in range(4):
+        assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+    assert len(calls["models"]) == 4 and len(set(calls["models"])) == 1
+
+
+def test_explicit_session_leaves_a_failed_alternate(env):
+    calls, key = _env(env, share="100", cap="0", kimi_status=503)
+    headers = {**bearer(key), "X-SF-Session": "failed-route"}
+    body = {"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "Review this change carefully."}]}
+    assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+    assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+    assert len(calls["models"]) == 3 and calls["models"][1] == calls["models"][2]
+    assert calls["models"][0].startswith("kimi-coding/")

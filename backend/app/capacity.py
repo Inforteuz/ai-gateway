@@ -11,6 +11,8 @@ the status cannot be read, nothing is rerouted.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 
@@ -88,7 +90,33 @@ async def pool_spill_target(state, db, settings, model) -> dict | None:
 _balance = {"acc": 0}
 
 
-def omni_balance_turn(settings) -> bool:
+def session_affinity(headers, body, key_id: int, model_id: str):
+    session = headers.get("x-sf-session") or body.get("prompt_cache_key")
+    if not isinstance(session, str) or not 0 < len(session) <= 256:
+        return None
+    return hashlib.sha256(json.dumps([key_id, model_id, session], ensure_ascii=True).encode()).digest()
+
+
+def _in_share(affinity: bytes, lane: str, share: int) -> bool:
+    return int.from_bytes(hashlib.sha256(affinity + lane.encode()).digest()[:8], "big") % 100 < share
+
+
+def available_for_session(state, row) -> bool:
+    return (not state.ext_sem.locked()
+            and state.route_backoff.get(row["id"], 0) <= time.monotonic())
+
+
+def route_failed(state, row, exc):
+    if row["provider"] not in ("omni", "pool", "external") or exc.code in ("key_concurrency", "insufficient_funds"):
+        return
+    if exc.status not in (429, 502, 503, 504):
+        return
+    now = time.monotonic()
+    state.route_backoff = {model: until for model, until in state.route_backoff.items() if until > now}
+    state.route_backoff[row["id"]] = now + (5 if exc.code == "server_busy" else 30)
+
+
+def omni_balance_turn(settings, affinity=None) -> bool:
     """Weighted round-robin between the browser cluster and OmniRoute (owner's call 2026-11-27:
     requests are shared between the two sources, not one kept as a spare). `omni_share` is the
     percentage OmniRoute takes; 50 alternates exactly. Per process, which is all there is."""
@@ -98,6 +126,8 @@ def omni_balance_turn(settings) -> bool:
         share = 0
     if share <= 0 or not omni_ready(settings):
         return False
+    if affinity is not None:
+        return _in_share(affinity, "omni", share)
     _balance["acc"] += share
     if _balance["acc"] >= 100:
         _balance["acc"] -= 100
@@ -116,7 +146,8 @@ def omni_big_prompt(settings, prompt_tokens: int) -> bool:
     return limit > 0 and prompt_tokens >= limit and omni_ready(settings)
 
 
-async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0) -> tuple[dict, str] | None:
+async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0, *,
+                              affinity=None, available=None) -> tuple[dict, str] | None:
     """(OR's row, reason) when this browser-model request goes to OR: a large prompt ("speed")
     or OR's round-robin turn ("balance"); else None."""
     name = (settings.get("omni_spill_model") or "").strip()
@@ -124,12 +155,12 @@ async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0)
         return None
     if omni_big_prompt(settings, prompt_tokens):
         reason = "speed"
-    elif omni_balance_turn(settings):
+    elif omni_balance_turn(settings, affinity):
         reason = "balance"
     else:
         return None
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    return (dict(row), reason) if row else None
+    return (dict(row), reason) if row and (available is None or available(row)) else None
 
 
 _kimi_balance = {"acc": 0}
@@ -162,7 +193,7 @@ def claude_real_last_hour(db) -> int:
     return int(row["n"]) if row else 0
 
 
-def claude_kimi_turn(settings) -> bool:
+def claude_kimi_turn(settings, affinity=None) -> bool:
     """Weighted round-robin: `claude_kimi_share` % of Claude requests go to Kimi."""
     try:
         share = max(0, min(100, int(settings.get("claude_kimi_share") or 0)))
@@ -170,6 +201,8 @@ def claude_kimi_turn(settings) -> bool:
         share = 0
     if share <= 0:
         return False
+    if affinity is not None:
+        return _in_share(affinity, "kimi", share)
     _kimi_balance["acc"] += share
     if _kimi_balance["acc"] >= 100:
         _kimi_balance["acc"] -= 100
@@ -177,7 +210,7 @@ def claude_kimi_turn(settings) -> bool:
     return False
 
 
-def kimi_web_turn(settings) -> bool:
+def kimi_web_turn(settings, affinity=None) -> bool:
     """Weighted round-robin inside the Kimi share: `claude_kimi_web_share` % go to Kimi Web."""
     try:
         share = max(0, min(100, int(settings.get("claude_kimi_web_share") or 0)))
@@ -185,6 +218,8 @@ def kimi_web_turn(settings) -> bool:
         share = 0
     if share <= 0:
         return False
+    if affinity is not None:
+        return _in_share(affinity, "kimi_web", share)
     _kimi_web_balance["acc"] += share
     if _kimi_web_balance["acc"] >= 100:
         _kimi_web_balance["acc"] -= 100
@@ -202,7 +237,8 @@ def kiro_row(db, model):
                   (fallback, "kiro/%"))
 
 
-async def claude_kimi_target(db, settings, model, tools: bool = False) -> tuple[dict, str] | None:
+async def claude_kimi_target(db, settings, model, tools: bool = False, *,
+                            affinity=None, available=None) -> tuple[dict, str] | None:
     """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
     hourly cap ("claude_limit") or it is the stand-in's round-robin turn ("kiro_share" /
     "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
@@ -216,20 +252,23 @@ async def claude_kimi_target(db, settings, model, tools: bool = False) -> tuple[
         cap = 0
     if cap and await run_in_threadpool(claude_real_last_hour, db) >= cap:
         reason = "claude_limit"
-    elif claude_kimi_turn(settings):
+        available = None
+    elif claude_kimi_turn(settings, affinity):
         reason = "share"
     else:
         return None
     row = await run_in_threadpool(kiro_row, db, model)
-    if row:
+    if row and (available is None or available(row)):
         return dict(row), "kiro_share" if reason == "share" else reason
     web = (settings.get("claude_kimi_web_model") or "").strip()
-    if web and not tools and kimi_web_turn(settings):
+    if web and not tools and kimi_web_turn(settings, affinity):
         row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))
-        if row:
+        if row and (available is None or available(row)):
             return dict(row), "kimi_web_share" if reason == "share" else reason
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    return (dict(row), "kimi_share" if reason == "share" else reason) if row else None
+    if row and (available is None or available(row)):
+        return dict(row), "kimi_share" if reason == "share" else reason
+    return None
 
 
 _image_balance = {"acc": 0}

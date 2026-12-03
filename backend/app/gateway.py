@@ -442,6 +442,7 @@ async def proxy(request: Request, endpoint: str):
     try:
         response = await _execute(request, endpoint, ticket, body, model, max_out, stream)
     except ApiError as exc:
+        capacity.route_failed(state, model, exc)
         covers_private = False
         if endpoint == "chat/completions" and exc.status in (502, 503, 504):
             # A local (private) model whose GPU host failed: OmniRoute answers instead (owner's choice,
@@ -693,6 +694,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if gate:
             raise model_gate.refusal(gate)
     route_meta = {}
+    affinity = capacity.session_affinity(request.headers, body, key["id"], public_id) if not force_model else None
+    available = None
+    if affinity is not None:
+        available = lambda row: capacity.available_for_session(state, row)
     # A forced-variant alias (Fable) pins an exact browser model and must not
     # be moved by size, tool, balance or spill routing.
     pinned_variant = bool(catalog.forced_variant(model["id"]))
@@ -718,7 +723,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Attachments and web search stay on the cluster: OmniRoute is not given either.
     if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster"
             and not count_attachments(body) and body.get("web_search") is None):
-        picked = await capacity.omni_balance_target(db, settings, model, body, estimate_prompt_tokens(body))
+        picked = await capacity.omni_balance_target(db, settings, model, body, estimate_prompt_tokens(body),
+                                                    affinity=affinity, available=available)
         if picked:
             omni, reason = picked
             source = price_source or model
@@ -732,7 +738,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # price). A failure on Kimi goes back to that Claude row. Attachments stay on Claude.
     if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "omni"
             and not count_attachments(body) and not has_images(body)):
-        picked = await capacity.claude_kimi_target(db, settings, model, tools=bool(body.get("tools")))
+        picked = await capacity.claude_kimi_target(db, settings, model, tools=bool(body.get("tools")),
+                                                  affinity=affinity, available=available)
         if picked:
             kimi, reason = picked
             source = price_source or model
