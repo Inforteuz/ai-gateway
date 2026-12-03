@@ -921,13 +921,14 @@
   .ctop-balance span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .console .umenu-btn { padding: 0; gap: 0; }
 }
-/* 360px phones: tighten the bar a little more so the amount is not cut */
-@media (max-width: 380px) {
+/* phones under 390px: tighten the bar a little more so an 8-digit amount is not cut */
+@media (max-width: 389px) {
   .ctop { gap: 6px; padding: 0 10px; }
   .ctop-tools { gap: 3px; }
   .ctop-burger { width: 36px; }
-  .console .ctop-tools > .ctop-balance { padding: 0 7px; }
+  .console .ctop-tools > .ctop-balance { padding: 0 7px; font-size: 0.8rem; }
   .console .ctop .lang-switch button { min-width: 26px; padding: 0 3px; }
+  .ctop .nbell-btn { width: 36px; }
 }
 
 /* ---------- UI review fixes (2026-11-29) ---------- */
