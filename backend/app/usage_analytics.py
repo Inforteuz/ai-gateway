@@ -5,6 +5,11 @@ from .billing import TASHKENT
 from .common import ApiError
 
 
+def _cache_sums(meta: str) -> str:
+    return ", ".join(f"COALESCE(SUM(({meta}->>'{field}')::bigint),0) {field}"
+                     for field in ("prompt_cache_read_tokens", "prompt_cache_write_tokens"))
+
+
 def analytics(db, *, user_id=None, key_id=None, days=30, admin=False):
     days = max(1, min(days, 90))
     today = datetime.now(TASHKENT).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -21,14 +26,15 @@ def analytics(db, *, user_id=None, key_id=None, days=30, admin=False):
     cte = "WITH scoped AS (SELECT u.*, CAST(u.attribution AS jsonb) meta FROM usage_logs u WHERE " + " AND ".join(where) + ") "
     sums = """COUNT(*) requests, COALESCE(SUM(prompt_tokens),0) prompt_tokens,
         COALESCE(SUM(completion_tokens),0) completion_tokens, COALESCE(SUM(cost),0) cost,
-        COALESCE(SUM(CASE WHEN estimated=1 OR meta->>'provider'='cluster' THEN prompt_tokens+completion_tokens ELSE 0 END),0) estimated_tokens"""
+        COALESCE(SUM(CASE WHEN estimated=1 OR meta->>'provider'='cluster' THEN prompt_tokens+completion_tokens ELSE 0 END),0) estimated_tokens, """ + _cache_sums("meta")
     totals = dict(db.one(cte + "SELECT " + sums + " FROM scoped", args))
     rows = db.all(cte + "SELECT to_char(to_timestamp(created_at) AT TIME ZONE 'Asia/Tashkent','YYYY-MM-DD') date, " + sums + " FROM scoped GROUP BY date ORDER BY date", args)
     by_date = {r["date"]: dict(r) for r in rows}
     daily = []
     for i in range(days):
         date = (start + timedelta(days=i)).strftime("%Y-%m-%d")
-        daily.append(by_date.get(date, {"date": date, "requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0, "estimated_tokens": 0}))
+        daily.append(by_date.get(date, {"date": date, "requests": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0, "estimated_tokens": 0,
+                                           "prompt_cache_read_tokens": 0, "prompt_cache_write_tokens": 0}))
     # Comparison covers all keys in the scope even when one key is selected.
     # Unused active keys show zero; revoked keys retain historical usage.
     key_where, key_args = [], [int(start.timestamp()), int(end.timestamp())]
@@ -37,7 +43,7 @@ def analytics(db, *, user_id=None, key_id=None, days=30, admin=False):
     keys = db.all("""SELECT k.id, k.user_id, k.name, k.status, us.email,
         COUNT(u.id) requests, COALESCE(SUM(u.prompt_tokens),0) prompt_tokens,
         COALESCE(SUM(u.completion_tokens),0) completion_tokens, COALESCE(SUM(u.cost),0) cost,
-        COALESCE(SUM(CASE WHEN u.estimated=1 OR CAST(u.attribution AS jsonb)->>'provider'='cluster' THEN u.prompt_tokens+u.completion_tokens ELSE 0 END),0) estimated_tokens
+        COALESCE(SUM(CASE WHEN u.estimated=1 OR CAST(u.attribution AS jsonb)->>'provider'='cluster' THEN u.prompt_tokens+u.completion_tokens ELSE 0 END),0) estimated_tokens, """ + _cache_sums("CAST(u.attribution AS jsonb)") + """
         FROM api_keys k JOIN users us ON us.id=k.user_id
         LEFT JOIN usage_logs u ON u.key_id=k.id AND u.user_id=k.user_id AND u.created_at>=? AND u.created_at<? """
         + ("WHERE " + " AND ".join(key_where) if key_where else "")

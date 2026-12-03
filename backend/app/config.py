@@ -34,6 +34,12 @@ class Config:
     upstream_read_timeout: int = field(default_factory=lambda: int(os.getenv("SF_UPSTREAM_TIMEOUT", "300")))   # non-streaming request: time to wait for the answer
     stream_idle_timeout: int = field(default_factory=lambda: int(os.getenv("SF_STREAM_IDLE", "90")))        # stream: aborted after this many seconds without data
     max_stream_seconds: int = field(default_factory=lambda: int(os.getenv("SF_MAX_STREAM", "600")))        # overall stream duration limit
+    # Opt in by concrete upstream route, e.g. provider:model. Empty keeps the
+    # adapter neutral and still measures cache tokens reported automatically.
+    prompt_cache_openai_routes: frozenset[str] = field(default_factory=lambda: frozenset(
+        part.strip() for part in os.getenv("SF_PROMPT_CACHE_OPENAI_ROUTES", "").split(",") if part.strip()))
+    prompt_cache_anthropic_routes: frozenset[str] = field(default_factory=lambda: frozenset(
+        part.strip() for part in os.getenv("SF_PROMPT_CACHE_ANTHROPIC_ROUTES", "").split(",") if part.strip()))
     local_reasoning_seconds: int = field(default_factory=lambda: int(os.getenv("SF_LOCAL_REASONING_SECONDS", "90")))
     local_generation_seconds: int = field(default_factory=lambda: int(os.getenv("SF_LOCAL_GENERATION_SECONDS", "180")))
     max_body_bytes: int = field(default_factory=lambda: int(os.getenv("SF_MAX_BODY", str(2 * 1024 * 1024))))

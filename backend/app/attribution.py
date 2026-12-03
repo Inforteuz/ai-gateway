@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 
+from . import prompt_cache
+
 _LABEL = re.compile(r"[^\w .:/@+-]", re.UNICODE)
 _TOOL = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_.:-]{0,63}$")
 
@@ -28,6 +30,8 @@ def observe(meta, data):
     cached = data.get("cached", (data.get("gateway") or {}).get("cache_hit"))
     if isinstance(cached, bool):
         meta["cache_hit"] = cached
+    if meta.get("provider") != "cluster":
+        meta.update(prompt_cache.usage_metrics(data))
     protocol = (data.get("gateway") or {}).get("tool_protocol")
     if isinstance(protocol, dict):
         meta["tool_protocol"] = {k: protocol[k] for k in ("initial_calls", "retried", "recovered", "missing_calls", "final_answer")

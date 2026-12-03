@@ -440,7 +440,8 @@ TIER_OF_PROVIDER = {"local": "T1", "cluster": "T2", "omni": "T3", "pool": "T3", 
 # What a client may see of a request's attribution: its own labels and timings. Which internal
 # source answered (provider, hidden stand-in rows, load-sharing reasons) never leaves the admin view.
 _CLIENT_ATTRIBUTION = ("client", "project", "purpose", "called_tools", "requested_tools", "queue_ms",
-                       "cache_hit", "tool_protocol", "reasoning_tokens")
+                       "cache_hit", "tool_protocol", "reasoning_tokens", "first_output_ms",
+                       "prompt_cache_read_tokens", "prompt_cache_write_tokens")
 _CLIENT_FALLBACK_REASONS = ("upstream_failure", "provider_capacity")
 
 

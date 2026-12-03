@@ -5,6 +5,9 @@ payloads below follow what those clients send: big system prompts, tool definiti
 tool results in the next turn, streaming always on for Codex.
 """
 import json
+from dataclasses import replace
+
+import pytest
 
 import httpx
 from fastapi import FastAPI, Request
@@ -325,3 +328,111 @@ def test_messages_tool_call_cut_at_max_tokens_reports_max_tokens(env):
     r = env.client.post("/v1/messages", headers={"x-api-key": key}, json={**CLAUDE_BODY, "stream": True})
     final = [e for e in _events(r.text) if e[0] == "message_delta"][-1][1]
     assert final["delta"]["stop_reason"] == "max_tokens"
+
+
+def _cache_report(read, written):
+    return {"prompt_tokens": 120, "completion_tokens": 30,
+            "prompt_tokens_details": {"cached_tokens": read, "cache_write_tokens": written}}
+
+
+def _enable_cache_hints(env, mode):
+    env.app.state.config = replace(env.app.state.config, **{
+        f"prompt_cache_{mode}_routes": frozenset({"pool:up-model"})
+    })
+
+
+def test_responses_prefix_cache_keys_are_stable_and_scoped(env):
+    seen, key = _upstream(env, reply={**TOOL_REPLY, "usage": _cache_report(80, 5)})
+    _enable_cache_hints(env, "openai")
+    other_key, _ = add_key(env, env.db.scalar("SELECT id FROM users"))
+    body = {**CODEX_BODY, "stream": False, "prompt_cache_key": "stable-project", "prompt_cache_retention": "in_memory"}
+    results = [
+        env.client.post("/v1/responses", headers={"Authorization": f"Bearer {k}", "User-Agent": "codex-fixture"}, json=body)
+        for k in (key, key, other_key)
+    ]
+    assert all(r.status_code == 200 for r in results)
+    assert results[0].json()["usage"]["input_tokens_details"] == {"cached_tokens": 80, "cache_write_tokens": 5}
+    assert seen[0]["prompt_cache_key"] == seen[1]["prompt_cache_key"]
+    assert seen[0]["prompt_cache_key"] != seen[2]["prompt_cache_key"]
+    assert "stable-project" not in seen[0]["prompt_cache_key"] and seen[0]["prompt_cache_retention"] == "in_memory"
+    rows = env.db.all("SELECT prompt_tokens, attribution FROM usage_logs")
+    assert all(r["prompt_tokens"] == 120 and json.loads(r["attribution"])["prompt_cache_read_tokens"] == 80 for r in rows)
+    assert all("stable-project" not in r["attribution"] for r in rows)
+
+
+def test_openai_hints_do_not_reach_unconfigured_routes(env):
+    seen, key = _upstream(env, reply=TOOL_REPLY)
+    body = {**CODEX_BODY, "stream": False, "prompt_cache_key": "private-project", "prompt_cache_retention": "24h"}
+    result = env.client.post("/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=body)
+    assert result.status_code == 200
+    assert not any(field.startswith("prompt_cache_") for field in seen[0])
+
+
+@pytest.mark.parametrize("wire", ["messages", "responses"])
+def test_stream_reports_provider_cache_and_first_output(env, wire):
+    stream = _sse_chunks({"role": "assistant"}, {"content": " "}, {"content": "Done."})
+    stream[-2] = "data: " + json.dumps({"choices": [], "usage": _cache_report(80, 5)}) + "\n\n"
+    _, key = _upstream(env, stream=stream)
+    body = CLAUDE_BODY if wire == "messages" else CODEX_BODY
+    response = env.client.post(f"/v1/{wire}", headers={"Authorization": f"Bearer {key}"}, json={**body, "stream": True})
+    assert response.status_code == 200
+    events = dict(_events(response.text))
+    if wire == "messages":
+        usage = events["message_delta"]["usage"]
+        assert usage == {"input_tokens": 35, "output_tokens": 30, "cache_read_input_tokens": 80,
+                         "cache_creation_input_tokens": 5}
+    else:
+        usage = events["response.completed"]["response"]["usage"]
+        assert usage["input_tokens_details"] == {"cached_tokens": 80, "cache_write_tokens": 5}
+    row = env.db.one("SELECT prompt_tokens, attribution, ttfb_ms FROM usage_logs")
+    meta = json.loads(row["attribution"])
+    assert row["prompt_tokens"] == 120 and meta["prompt_cache_write_tokens"] == 5
+    assert meta["first_output_ms"] >= row["ttfb_ms"]
+
+
+def test_anthropic_breakpoints_follow_only_enabled_route(env):
+    seen, key = _upstream(env, reply=TOOL_REPLY)
+    root = {"type": "ephemeral"}
+    hint = {"type": "ephemeral", "ttl": "5m"}
+    body = {**CLAUDE_BODY, "cache_control": root, "tools": [{**CLAUDE_BODY["tools"][0], "cache_control": hint}],
+            "messages": [*CLAUDE_BODY["messages"][:-1],
+                         {"role": "user", "content": [{**CLAUDE_BODY["messages"][-1]["content"][0], "cache_control": hint},
+                                                       {"type": "text", "text": "Continue", "cache_control": root}]}]}
+    assert env.client.post("/v1/messages", headers={"x-api-key": key}, json=body).status_code == 200
+    assert "cache_control" not in json.dumps(seen[0])
+    _enable_cache_hints(env, "anthropic")
+    assert env.client.post("/v1/messages", headers={"x-api-key": key}, json=body).status_code == 200
+    marked = seen[1]
+    assert marked["cache_control"] == root
+    assert marked["messages"][0]["content"][-1]["cache_control"] == root
+    assert marked["tools"][0]["cache_control"] == hint
+    tool = next(m for m in marked["messages"] if m["role"] == "tool")
+    assert tool["tool_call_id"] == "toolu_1" and tool["content"][0]["cache_control"] == hint
+    assert marked["messages"][-1]["content"][0]["cache_control"] == root
+
+
+def test_opaque_compaction_needs_client_summary():
+    with pytest.raises(protocols.BadRequest, match="compact locally"):
+        protocols.responses_to_chat({**CODEX_BODY, "input": [{"type": "compaction", "encrypted_content": "opaque"}]})
+    with pytest.raises(protocols.BadRequest, match="compact locally"):
+        protocols.anthropic_to_chat({**CLAUDE_BODY, "context_management": {"edits": [{"type": "compact"}]}})
+    summary = {"role": "user", "content": "Summary: unit tests passed; keep the last failing case."}
+    translated, _ = protocols.responses_to_chat({**CODEX_BODY, "input": [summary]})
+    assert translated["messages"][-1] == summary
+
+
+def test_chat_client_records_automatic_prefix_metrics_without_cache_hints(env):
+    data = {**TOOL_REPLY, "usage": {"prompt_tokens": 50, "completion_tokens": 9, "prompt_cache_hit_tokens": 32}}
+    seen, key = _upstream(env, reply=data)
+    response = env.client.post("/v1/chat/completions", headers={
+        "Authorization": f"Bearer {key}", "User-Agent": "opencode-fixture",
+    }, json={"model": "agent-model", "messages": [{"role": "user", "content": "Continue the session."}]})
+    assert response.status_code == 200 and response.json()["usage"]["prompt_cache_hit_tokens"] == 32
+    meta = json.loads(env.db.scalar("SELECT attribution FROM usage_logs"))
+    assert meta["prompt_cache_read_tokens"] == 32 and meta["client"] == "opencode"
+    assert "prompt_cache_key" not in seen[0]
+
+
+def test_legacy_answer_replay_is_not_counted_as_a_prompt_cache_hit():
+    data = {"cached": True, "usage": _cache_report(120, 0)}
+    assert protocols.chat_to_responses(data, "fixture", set())["usage"]["input_tokens_details"] == {"cached_tokens": 0}

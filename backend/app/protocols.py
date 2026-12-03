@@ -22,6 +22,8 @@ import time
 import uuid
 from typing import Any, AsyncIterator
 
+from . import prompt_cache
+
 
 class BadRequest(ValueError):
     """The client's body cannot be translated; becomes a 400 in its protocol."""
@@ -60,19 +62,64 @@ _STOP_TO_ANTHROPIC = {"stop": "end_turn", "length": "max_tokens", "tool_calls": 
                       "function_call": "tool_use", "content_filter": "refusal"}
 
 
-def anthropic_to_chat(body: dict) -> dict:
+def _with_cache(target: dict, source: dict, enabled: bool) -> dict:
+    hint = prompt_cache.cache_control(source.get("cache_control")) if enabled else None
+    return {**target, "cache_control": hint} if hint else target
+
+
+def _parts_content(parts: list[dict], separator: str = "\n"):
+    if all(part["type"] == "text" for part in parts):
+        if not any("cache_control" in part for part in parts):
+            return separator.join(part["text"] for part in parts)
+        return [{**part, "text": separator + part["text"]} if i else part for i, part in enumerate(parts)]
+    return parts
+
+
+def _system_content(groups: list, cache_hints: bool):
+    system = "\n\n".join(text for group in groups if (text := _text_of(group)))
+    if not cache_hints or not any(isinstance(group, list) for group in groups):
+        return system
+    parts = []
+    for group in groups:
+        if not _text_of(group):
+            continue
+        blocks = group if isinstance(group, list) else [{"type": "text", "text": group}]
+        separator = "\n\n" if parts else ""
+        for block in blocks:
+            if not isinstance(block, dict) or block.get("type") not in ("text", "input_text", "output_text"):
+                continue
+            parts.append(_with_cache({"type": "text", "text": separator + str(block.get("text") or "")}, block, True))
+            separator = "\n"
+    return parts if any("cache_control" in part for part in parts) else system
+
+
+_CLIENT_COMPACTION = (
+    "Native compaction is unavailable on this gateway. Configure the client to compact locally "
+    "and send the resulting text summary with the recent messages."
+)
+
+
+def _native_compaction(edits):
+    return isinstance(edits, list) and any(
+        isinstance(edit, dict) and str(edit.get("type") or "").startswith("compact") for edit in edits)
+
+
+def anthropic_to_chat(body: dict, *, cache_hints: bool = False) -> dict:
     msgs = body.get("messages")
     if not isinstance(msgs, list) or not msgs:
         raise BadRequest("`messages` must be a non-empty list.")
     out: list[dict] = []
+    context = body.get("context_management")
+    if isinstance(context, dict) and _native_compaction(context.get("edits")):
+        raise BadRequest(_CLIENT_COMPACTION)
     # Claude Code 2.1+ also puts {"role": "system"} entries (environment notes, reminders) inside
     # `messages`. They join the top-level system prompt: several upstream chat templates accept a
     # system message only at the start, and the text is still an instruction, not a user turn.
-    system_parts = [_text_of(body.get("system"))] if body.get("system") else []
+    system_parts = [body["system"]] if body.get("system") else []
     for m in msgs:
         if isinstance(m, dict) and m.get("role") == "system":
-            system_parts.append(_text_of(m.get("content")))
-    system_text = "\n\n".join(p for p in system_parts if p)
+            system_parts.append(m.get("content"))
+    system_text = _system_content(system_parts, cache_hints)
     if system_text:
         out.append({"role": "system", "content": system_text})
     for m in msgs:
@@ -86,18 +133,21 @@ def anthropic_to_chat(body: dict) -> dict:
             continue
         if not isinstance(content, list):
             raise BadRequest("Message content must be a string or a list of blocks.")
+        if _native_compaction(content):
+            raise BadRequest(_CLIENT_COMPACTION)
         if role == "assistant":
             text, calls = [], []
             for b in content:
                 t = b.get("type") if isinstance(b, dict) else None
                 if t == "text":
-                    text.append(str(b.get("text") or ""))
+                    text.append(_with_cache({"type": "text", "text": str(b.get("text") or "")}, b, cache_hints))
                 elif t == "tool_use":
-                    calls.append({"id": str(b.get("id") or _id("toolu")), "type": "function",
-                                  "function": {"name": str(b.get("name") or ""),
-                                               "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}})
+                    calls.append(_with_cache({"id": str(b.get("id") or _id("toolu")), "type": "function",
+                                              "function": {"name": str(b.get("name") or ""),
+                                                           "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}},
+                                             b, cache_hints))
                 # thinking / redacted_thinking: not forwarded (see module docstring)
-            msg: dict = {"role": "assistant", "content": "\n".join(text) if text else None}
+            msg: dict = {"role": "assistant", "content": _parts_content(text) if text else None}
             if calls:
                 msg["tool_calls"] = calls
             if msg["content"] is not None or calls:
@@ -107,7 +157,7 @@ def anthropic_to_chat(body: dict) -> dict:
         for b in content:
             t = b.get("type") if isinstance(b, dict) else None
             if t == "text":
-                parts.append({"type": "text", "text": str(b.get("text") or "")})
+                parts.append(_with_cache({"type": "text", "text": str(b.get("text") or "")}, b, cache_hints))
             elif t == "image":
                 src = b.get("source") or {}
                 if src.get("type") == "base64":
@@ -116,18 +166,21 @@ def anthropic_to_chat(body: dict) -> dict:
                     url = str(src.get("url") or "")
                 else:
                     continue
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+                parts.append(_with_cache({"type": "image_url", "image_url": {"url": url}}, b, cache_hints))
             elif t == "tool_result":
                 result = _text_of(b.get("content")) if not isinstance(b.get("content"), str) else b["content"]
                 if b.get("is_error"):
                     result = f"Error: {result}"
-                tool_msgs.append({"role": "tool", "tool_call_id": str(b.get("tool_use_id") or ""), "content": result or ""})
+                tool = {"role": "tool", "tool_call_id": str(b.get("tool_use_id") or ""), "content": result or ""}
+                if cache_hints and (hint := prompt_cache.cache_control(b.get("cache_control"))):
+                    tool["content"] = [{"type": "text", "text": result or "", "cache_control": hint}]
+                tool_msgs.append(tool)
         # Tool results answer the previous assistant turn, so they come first
         out.extend(tool_msgs)
         if parts:
-            only_text = all(p["type"] == "text" for p in parts)
-            out.append({"role": "user", "content": "\n".join(p["text"] for p in parts) if only_text else parts})
-    chat: dict = {"model": body.get("model"), "messages": out, "stream": bool(body.get("stream"))}
+            out.append({"role": "user", "content": _parts_content(parts)})
+    chat: dict = _with_cache({"model": body.get("model"), "messages": out, "stream": bool(body.get("stream"))},
+                             body, cache_hints)
     if body.get("max_tokens") is not None:
         chat["max_tokens"] = body["max_tokens"]
     for k in ("temperature", "top_p"):
@@ -135,9 +188,9 @@ def anthropic_to_chat(body: dict) -> dict:
             chat[k] = body[k]
     if body.get("stop_sequences"):
         chat["stop"] = body["stop_sequences"]
-    tools = [{"type": "function", "function": {
+    tools = [_with_cache({"type": "function", "function": {
         "name": t["name"], "description": t.get("description") or "",
-        "parameters": t.get("input_schema") or {"type": "object", "properties": {}}}}
+        "parameters": t.get("input_schema") or {"type": "object", "properties": {}}}}, t, cache_hints)
         for t in body.get("tools") or [] if isinstance(t, dict) and t.get("name") and t.get("type") in (None, "custom")]
     if tools:
         chat["tools"] = tools
@@ -171,6 +224,18 @@ def _usage(chat: dict | None) -> tuple[int, int]:
     return int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0)
 
 
+def _anthropic_usage(chat: dict) -> dict:
+    pt, ct = _usage(chat)
+    counters = prompt_cache.usage_metrics(chat)
+    usage = {"input_tokens": pt, "output_tokens": ct}
+    for key, output in (("prompt_cache_read_tokens", "cache_read_input_tokens"),
+                        ("prompt_cache_write_tokens", "cache_creation_input_tokens")):
+        if key in counters:
+            usage[output] = counters[key]
+            usage["input_tokens"] -= counters[key]
+    return usage
+
+
 def chat_to_anthropic(chat: dict, model: str) -> dict:
     choice = (chat.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
@@ -184,13 +249,12 @@ def chat_to_anthropic(chat: dict, model: str) -> dict:
         except ValueError:
             args = {"_raw": fn.get("arguments")}
         content.append({"type": "tool_use", "id": call.get("id") or _id("toolu"), "name": fn.get("name") or "", "input": args})
-    pt, ct = _usage(chat)
     stop = _STOP_TO_ANTHROPIC.get(choice.get("finish_reason") or "stop", "end_turn")
     if any(b["type"] == "tool_use" for b in content) and stop != "max_tokens":
         stop = "tool_use"
     return {"id": "msg_" + str(chat.get("id") or uuid.uuid4().hex)[-24:], "type": "message", "role": "assistant",
             "model": model, "content": content, "stop_reason": stop, "stop_sequence": None,
-            "usage": {"input_tokens": pt, "output_tokens": ct}}
+            "usage": _anthropic_usage(chat)}
 
 
 class AnthropicStream:
@@ -202,7 +266,7 @@ class AnthropicStream:
         self.open: tuple[str, Any] | None = None       # ("text", None) | ("tool", chat tool index)
         self.index = -1
         self.stop = "end_turn"
-        self.usage = (0, 0)
+        self.usage = {"input_tokens": 0, "output_tokens": 0}
         self.done = False
 
     def _start(self, msg_id: str = "") -> list[bytes]:
@@ -211,7 +275,7 @@ class AnthropicStream:
         self.started = True
         return [_sse("message_start", {"type": "message_start", "message": {
             "id": "msg_" + (msg_id or uuid.uuid4().hex)[-24:], "type": "message", "role": "assistant", "model": self.model,
-            "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})]
+            "content": [], "stop_reason": None, "stop_sequence": None, "usage": {**self.usage, "output_tokens": 0}}})]
 
     def _close(self) -> list[bytes]:
         if self.open is None:
@@ -223,6 +287,8 @@ class AnthropicStream:
         return self._start() + [_sse("ping", {"type": "ping"})]
 
     def feed(self, obj: dict) -> list[bytes]:
+        if obj.get("usage"):
+            self.usage = _anthropic_usage(obj)
         out = self._start(str(obj.get("id") or ""))
         if isinstance(obj.get("error"), dict):
             out += self._close()
@@ -231,8 +297,6 @@ class AnthropicStream:
                                                                    "message": str(err.get("message") or err.get("code") or "error")}}))
             self.done = True
             return out
-        if obj.get("usage"):
-            self.usage = _usage(obj)
         for ch in obj.get("choices") or []:
             d = ch.get("delta") or {}
             if d.get("content"):
@@ -270,7 +334,7 @@ class AnthropicStream:
         self.done = True
         out = self._start() + self._close()
         out.append(_sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": self.stop, "stop_sequence": None},
-                                          "usage": {"input_tokens": self.usage[0], "output_tokens": self.usage[1]}}))
+                                          "usage": self.usage}))
         out.append(_sse("message_stop", {"type": "message_stop"}))
         return out
 
@@ -304,6 +368,8 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
         items = [{"role": "user", "content": items}]
     if not isinstance(items, list) or not items:
         raise BadRequest("`input` must be a string or a non-empty list.")
+    if _native_compaction(items) or _native_compaction(body.get("context_management")):
+        raise BadRequest(_CLIENT_COMPACTION)
     custom: set[str] = {t["name"] for t in body.get("tools") or [] if isinstance(t, dict) and t.get("type") == "custom" and t.get("name")}
 
     def assistant_with_calls() -> dict:
@@ -351,7 +417,7 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
     chat: dict = {"model": body.get("model"), "messages": out, "stream": bool(body.get("stream"))}
     if body.get("max_output_tokens") is not None:
         chat["max_tokens"] = body["max_output_tokens"]
-    for k in ("temperature", "top_p", "parallel_tool_calls"):
+    for k in ("temperature", "top_p", "parallel_tool_calls", "prompt_cache_key", "prompt_cache_retention"):
         if body.get(k) is not None:
             chat[k] = body[k]
     effort = (body.get("reasoning") or {}).get("effort") if isinstance(body.get("reasoning"), dict) else None
@@ -392,12 +458,17 @@ def _call_item(call_id: str, name: str, args: str, custom: set[str], status: str
     return {"type": "function_call", "id": _id("fc"), "call_id": call_id, "name": name, "arguments": args or "{}", "status": status}
 
 
-def _response_shell(resp_id: str, model: str, status: str, output: list, usage: tuple[int, int] | None, created: int) -> dict:
+def _response_shell(resp_id: str, model: str, status: str, output: list, usage: tuple[int, int] | None, created: int,
+                    cache: dict | None = None) -> dict:
     r = {"id": resp_id, "object": "response", "created_at": created, "status": status, "model": model,
          "output": output, "parallel_tool_calls": True, "tool_choice": "auto", "tools": [], "error": None,
          "incomplete_details": None}
     if usage is not None:
-        r["usage"] = {"input_tokens": usage[0], "input_tokens_details": {"cached_tokens": 0},
+        cache = cache or {}
+        details = {"cached_tokens": cache.get("prompt_cache_read_tokens", 0)}
+        if "prompt_cache_write_tokens" in cache:
+            details["cache_write_tokens"] = cache["prompt_cache_write_tokens"]
+        r["usage"] = {"input_tokens": usage[0], "input_tokens_details": details,
                       "output_tokens": usage[1], "output_tokens_details": {"reasoning_tokens": 0},
                       "total_tokens": usage[0] + usage[1]}
     return r
@@ -414,7 +485,8 @@ def chat_to_responses(chat: dict, model: str, custom: set[str]) -> dict:
         output.append(_call_item(call.get("id") or _id("call"), fn.get("name") or "", fn.get("arguments") or "{}", custom))
     cut = ((chat.get("choices") or [{}])[0]).get("finish_reason") == "length"
     shell = _response_shell("resp_" + str(chat.get("id") or uuid.uuid4().hex)[-24:], model,
-                            "incomplete" if cut else "completed", output, _usage(chat), int(chat.get("created") or time.time()))
+                            "incomplete" if cut else "completed", output, _usage(chat), int(chat.get("created") or time.time()),
+                            prompt_cache.usage_metrics(chat))
     if cut:
         shell["incomplete_details"] = {"reason": "max_output_tokens"}
     return shell
@@ -433,6 +505,7 @@ class ResponsesStream:
         self.text_item: dict | None = None
         self.calls: dict[int, dict] = {}       # chat tool index -> {"item", "output_index", "args"}
         self.usage = (0, 0)
+        self.cache = {}
         self.cut = False                       # finish_reason "length": the answer hit max_output_tokens
         self.done = False
 
@@ -467,13 +540,14 @@ class ResponsesStream:
         out = self._start()
         if isinstance(obj.get("error"), dict):
             err = obj["error"]
-            shell = _response_shell(self.resp_id, self.model, "failed", self.output, self.usage, self.created)
+            shell = _response_shell(self.resp_id, self.model, "failed", self.output, self.usage, self.created, self.cache)
             shell["error"] = {"code": str(err.get("code") or "server_error"), "message": str(err.get("message") or "error")}
             out.append(self._ev("response.failed", response=shell))
             self.done = True
             return out
         if obj.get("usage"):
             self.usage = _usage(obj)
+            self.cache = prompt_cache.usage_metrics(obj)
         for ch in obj.get("choices") or []:
             d = ch.get("delta") or {}
             if d.get("content"):
@@ -526,12 +600,12 @@ class ResponsesStream:
         if self.cut:
             # Not "completed": an answer cut at the token limit (often only reasoning, no output at all)
             # used to look finished, and Codex ended the turn with nothing done.
-            shell = _response_shell(self.resp_id, self.model, "incomplete", self.output, self.usage, self.created)
+            shell = _response_shell(self.resp_id, self.model, "incomplete", self.output, self.usage, self.created, self.cache)
             shell["incomplete_details"] = {"reason": "max_output_tokens"}
             out.append(self._ev("response.incomplete", response=shell))
             return out
         out.append(self._ev("response.completed", response=_response_shell(
-            self.resp_id, self.model, "completed", self.output, self.usage, self.created)))
+            self.resp_id, self.model, "completed", self.output, self.usage, self.created, self.cache)))
         return out
 
 

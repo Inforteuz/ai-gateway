@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, protocols, refine, security, untrusted, routing
+from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -1135,6 +1135,15 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             return await _respond_json(httpx.Response(200, json=pictures), ticket, _public_id(model))
 
         payload = fastpath.payload(body, model["upstream_name"], max_out) if fast else dict(body)
+        cache_mode = None
+        if endpoint == "chat/completions":
+            cache_mode = prompt_cache.route_mode(state.config, model)
+            original = getattr(request.state, "anthropic_cache_body", None)
+            if cache_mode == "anthropic" and original is not None:
+                marked = protocols.anthropic_to_chat(original, cache_hints=True)
+                payload.update({k: marked[k] for k in ("messages", "tools", "cache_control") if k in marked})
+            prompt_cache.apply_hints(payload, cache_mode, ticket.key["id"],
+                                     f"{model['provider']}:{model['upstream_name']}", ticket.attribution.get("client"))
         # The hidden last resort (provider "external", unlisted) introduces itself as the platform's
         # assistant, like every hidden stand-in: never under its own maker's name.
         if not fast and endpoint == "chat/completions" and (
@@ -1162,6 +1171,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
+            payload["sf_disable_response_cache"] = (getattr(request.state, "agent_protocol", False)
+                                                    or ticket.attribution.get("client") in prompt_cache.AGENT_CLIENTS)
             variant = catalog.forced_variant(model["id"])
             if variant:
                 payload["sf_force_variant"] = variant
@@ -1190,7 +1201,7 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             return await _execute_refined(state, ticket, body, payload, model, max_out, stream, settings, (client, base, headers))
 
         wants_usage = bool((body.get("stream_options") or {}).get("include_usage")) if stream else False
-        if stream and model["provider"] in ("local", "pool", "omni"):
+        if stream and (model["provider"] in ("local", "pool", "omni") or cache_mode is not None):
             # Exact token counts for billing; the usage chunk is hidden again unless the client asked for it
             payload["stream_options"] = {**(body.get("stream_options") or {}), "include_usage": True}
 
@@ -1352,7 +1363,7 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
         if error is None:
             yield sse({**meta, "choices": [{"index": 0, "delta": {}, "finish_reason": cand.finish_reason or "stop"}]})
             if wants_usage:
-                yield sse({**meta, "choices": [], "usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": usage[0] + usage[1]}})
+                yield sse({**meta, "choices": [], "usage": _replay_usage(data, usage)})
             yield b"data: [DONE]\n\n"
     except httpx.TimeoutException:
         error = "stream_stalled"
@@ -1368,6 +1379,12 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
         if error:
             ticket.refined = f"partial:{error.split(':')[0]}"
         await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1], estimated=estimated, error=error)
+
+
+def _replay_usage(data: dict, usage: tuple[int, int]) -> dict:
+    recorded = data.get("usage")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    return {**recorded, "prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": sum(usage)}
 
 
 def _replay_stream(data: dict, wants_usage: bool, usage: tuple[int, int]):
@@ -1392,7 +1409,7 @@ def _replay_stream(data: dict, wants_usage: bool, usage: tuple[int, int]):
         yield sse({**base, "choices": [{"index": 0, "delta": {"content": "".join(words[i:i + 6])}, "finish_reason": None}]})
     yield sse({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": choice.get("finish_reason") or "stop"}]})
     if wants_usage:
-        yield sse({**base, "choices": [], "usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": usage[0] + usage[1]}})
+        yield sse({**base, "choices": [], "usage": _replay_usage(data, usage)})
     yield b"data: [DONE]\n\n"
 
 
@@ -1556,6 +1573,12 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                                 # into a 200 billed at the full prompt price (2026-10-25:
                                 # two upstream_failed requests charged ~515 so'm each).
                                 reasoning = ""
+                            if "first_output_ms" not in ticket.attribution and (
+                                    (d.get("content") or "").strip() or (d.get("refusal") or "").strip()
+                                    or any((call.get("function") or {}).get("name") or
+                                           (call.get("function") or {}).get("arguments")
+                                           for call in d.get("tool_calls") or [])):
+                                ticket.attribution["first_output_ms"] = round((time.monotonic() - ticket.t0) * 1000)
                             parts = (d.get("content") or "", d.get("refusal") or "", reasoning)
                             chars += sum(len(part) for part in parts if part.strip())
                             for kind, text in (("content", d.get("content")), ("reasoning", d.get("reasoning") or d.get("reasoning_content"))):
@@ -1671,7 +1694,7 @@ def _kept_headers(response) -> dict[str, str]:
     return {k: v for k, v in response.headers.items() if k.lower() in _PASS_HEADERS}
 
 
-async def _translated(request: Request, to_chat, from_chat, make_stream, error_body):
+async def _translated(request: Request, to_chat, from_chat, make_stream, error_body, *, anthropic=False):
     """Runs a foreign-protocol request through proxy() and converts the answer back."""
     try:
         body = _client_body(await request.body())
@@ -1680,6 +1703,9 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
         return JSONResponse(error_body(400, str(exc), "invalid_request"), status_code=400)
     model = chat.get("model") if isinstance(chat.get("model"), str) else ""
     request.state.translated_body = json.dumps(chat, ensure_ascii=False).encode()
+    request.state.agent_protocol = True
+    if anthropic and request.app.state.config.prompt_cache_anthropic_routes:
+        request.state.anthropic_cache_body = body
     # Anthropic requires max_tokens; a Responses body without max_output_tokens means "model limit"
     request.state.output_unlimited = "max_tokens" not in chat
     try:
@@ -1726,7 +1752,7 @@ async def anthropic_messages(request: Request):
         request, lambda b: (protocols.anthropic_to_chat(b), None),
         lambda data, model, _: protocols.chat_to_anthropic(data, model),
         lambda model, _: protocols.AnthropicStream(model),
-        lambda status, message, code: protocols.anthropic_error(status, message, code))
+        lambda status, message, code: protocols.anthropic_error(status, message, code), anthropic=True)
 
 
 @router.post("/messages/count_tokens")

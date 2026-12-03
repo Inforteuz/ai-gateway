@@ -305,3 +305,12 @@ def test_unsupported_feature_is_not_retried_on_the_stand_in(cluster_client, monk
     from cluster.balancer import Unsupported
     response, bal = _ask(monkeypatch, {"qwen": [Unsupported("no")], "deepseek": [CALL]}, sf_stand_in="deepseek")
     assert response.status_code == 400 and bal.models == ["qwen"]
+
+
+def test_agent_requests_do_not_reuse_saved_answers(cluster_client):
+    body = {"messages": MSG, "sf_disable_response_cache": True}
+    first, _ = cluster_client(["First response"], body)
+    next_reply, balancer = cluster_client(["Second response"], body)
+    assert first.json()["cached"] is False and next_reply.json()["cached"] is False
+    assert next_reply.json()["choices"][0]["message"]["content"] == "Second response"
+    assert len(balancer.prompts) == 1

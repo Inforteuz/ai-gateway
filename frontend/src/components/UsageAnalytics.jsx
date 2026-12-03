@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { api, qs } from '../api.js'
-import { translateText as tr, useLang } from '../i18n/index.jsx'
+import { translateText as tr, useT } from '../i18n/index.jsx'
 import { fmtInt, fmtSom } from '../format.js'
 import { ErrorNote, Loading, useLoad } from './ui.jsx'
 import BarChart from './BarChart.jsx'
@@ -8,6 +8,7 @@ import BarChart from './BarChart.jsx'
 const value = (row, metric) => metric === 'cost' ? row.cost : row.prompt_tokens + row.completion_tokens
 
 function Breakdown({ rows, metric, onSelect, selected, admin = false }) {
+  const t = useT()
   const max = Math.max(1, ...rows.map(row => value(row, metric)))
   return <div className="key-analytics-bars">
     {rows.map((row, index) => {
@@ -17,7 +18,10 @@ function Breakdown({ rows, metric, onSelect, selected, admin = false }) {
       const content = <>
         <span className="key-analytics-label"><b>{title}</b>{row.id != null && <small>#{row.id} · {tr(row.status === 'active' ? 'Faol' : 'Bekor qilingan')}{admin && row.email && ` · ${row.email}`}</small>}</span>
         <span className="key-analytics-track"><span style={{ width: `${n ? Math.max(1, n / max * 100) : 0}%` }} /></span>
-        <span className="key-analytics-value"><b>{metric === 'cost' ? fmtSom(n) : fmtInt(n)}</b><small>{fmtInt(row.prompt_tokens)} ↑ / {fmtInt(row.completion_tokens)} ↓</small></span>
+        <span className="key-analytics-value"><b>{metric === 'cost' ? fmtSom(n) : fmtInt(n)}</b><small>{fmtInt(row.prompt_tokens)} ↑ / {fmtInt(row.completion_tokens)} ↓</small>
+          {row.prompt_cache_read_tokens > 0 && <small>{t('promptCache.readCount', { n: fmtInt(row.prompt_cache_read_tokens) })}</small>}
+          {row.prompt_cache_write_tokens > 0 && <small>{t('promptCache.writeCount', { n: fmtInt(row.prompt_cache_write_tokens) })}</small>}
+        </span>
       </>
       return onSelect ? <button key={row.id} className={`key-analytics-row ${String(selected) === String(row.id) ? 'is-selected' : ''}`} onClick={() => onSelect(String(row.id))} aria-pressed={String(selected) === String(row.id)}>{content}</button>
         : <div key={`${row.label}-${index}`} className="key-analytics-row">{content}</div>
@@ -27,7 +31,7 @@ function Breakdown({ rows, metric, onSelect, selected, admin = false }) {
 }
 
 export default function UsageAnalytics({ admin = false, keyId, onKeyChange }) {
-  useLang()
+  const t = useT()
   const [days, setDays] = useState(30)
   const [metric, setMetric] = useState('tokens')
   const [dimension, setDimension] = useState('model')
@@ -58,6 +62,8 @@ export default function UsageAnalytics({ admin = false, keyId, onKeyChange }) {
     {data && <>
       <div className="key-analytics-summary"><strong>{selected ? `${selected.name} · #${selected.id}` : tr('Barcha kalitlar')}</strong>
         <span>{fmtInt(data.totals.prompt_tokens)} ↑ / {fmtInt(data.totals.completion_tokens)} ↓</span><span>{fmtSom(data.totals.cost)}</span>
+        {data.totals.prompt_cache_read_tokens > 0 && <span>{t('promptCache.readCount', { n: fmtInt(data.totals.prompt_cache_read_tokens) })}</span>}
+        {data.totals.prompt_cache_write_tokens > 0 && <span>{t('promptCache.writeCount', { n: fmtInt(data.totals.prompt_cache_write_tokens) })}</span>}
         {data.totals.estimated_tokens > 0 && <span className="dim">{tr('Taxminiy tokenlar')}: {fmtInt(data.totals.estimated_tokens)}</span>}
       </div>
       <div className="key-analytics-grid">

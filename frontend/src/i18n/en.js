@@ -119,6 +119,12 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Notifications",
+  "promptCache.read": "Cache-read input tokens",
+  "promptCache.write": "Cache-write input tokens",
+  "promptCache.readCount": "{n} tokens read from cache",
+  "promptCache.writeCount": "{n} tokens written to cache",
+  "promptCache.firstByte": "Time to first byte",
+  "promptCache.firstOutput": "Time to first output",
   "notify.title": "Notifications",
   "notify.openUnread": "Notifications: {n} new",
   "notify.newCount": "{n} new",

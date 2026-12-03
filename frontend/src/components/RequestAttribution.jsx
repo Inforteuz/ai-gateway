@@ -1,4 +1,5 @@
-import { translateText as tr, useLang } from '../i18n/index.jsx'
+import { translateText as tr, useT } from '../i18n/index.jsx'
+import { fmtInt } from '../format.js'
 
 // Admin also sees the load-sharing reasons; a client only "size" routes and "fallback" (backend filters)
 const ROUTE_REASON = {
@@ -8,7 +9,7 @@ const ROUTE_REASON = {
 }
 
 export default function RequestAttribution({ item, admin = false }) {
-  useLang()
+  const t = useT()
   const a = item.attribution || {}
   return <details className="request-details">
     <summary>{tr(a.client || tr('Noma’lum mijoz'))} · {tr(a.project || tr('Loyiha belgilanmagan'))}</summary>
@@ -19,7 +20,10 @@ export default function RequestAttribution({ item, admin = false }) {
       <dt>{tr('Chaqirilgan vositalar')}</dt><dd>{tr((a.called_tools || []).join(', ') || '—')}</dd>
       <dt>{tr('Taklif qilingan vositalar')}</dt><dd>{tr((a.requested_tools || []).join(', ') || '—')}</dd>
       <dt>{tr('Navbatda kutish')}</dt><dd>{tr(a.queue_ms == null ? '—' : `${a.queue_ms} ms`)}</dd>
-      <dt>{tr('Birinchi token')}</dt><dd>{tr(item.ttfb_ms == null ? '—' : `${item.ttfb_ms} ms`)}</dd>
+      <dt>{t(a.first_output_ms == null ? 'promptCache.firstByte' : 'promptCache.firstOutput')}</dt>
+      <dd>{(a.first_output_ms ?? item.ttfb_ms) == null ? '—' : `${fmtInt(a.first_output_ms ?? item.ttfb_ms)} ms`}</dd>
+      {a.prompt_cache_read_tokens != null && <><dt>{t('promptCache.read')}</dt><dd>{fmtInt(a.prompt_cache_read_tokens)}</dd></>}
+      {a.prompt_cache_write_tokens != null && <><dt>{t('promptCache.write')}</dt><dd>{fmtInt(a.prompt_cache_write_tokens)}</dd></>}
       {a.route_reason && (admin || a.route_model || a.route_reason === 'fallback') && <><dt>{tr('Javob bergan model')}</dt><dd>{a.route_model && <><code>{a.route_model}</code> · </>}{tr(ROUTE_REASON[a.route_reason] || a.route_reason)}</dd></>}
       {a.cache_hit != null && <><dt>{tr('Javob keshi')}</dt><dd>{tr(a.cache_hit ? 'Keshdan' : 'Yangi javob')}</dd></>}
       {a.tool_protocol && <><dt>{tr('Vosita qayta so‘rovi')}</dt><dd>{tr(a.tool_protocol.final_answer ? 'Yakuniy javob' : a.tool_protocol.retried ? (a.tool_protocol.recovered ? 'Chaqiruv tiklandi' : 'Chaqiruv qaytmadi') : 'Qayta so‘ralmagan')} · {a.tool_protocol.retry_ms || 0} ms</dd></>}

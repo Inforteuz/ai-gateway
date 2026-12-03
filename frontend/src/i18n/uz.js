@@ -119,6 +119,12 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Bildirishnomalar",
+  "promptCache.read": "Keshdan o‘qilgan kirish tokenlari",
+  "promptCache.write": "Keshga yozilgan kirish tokenlari",
+  "promptCache.readCount": "Keshdan {n} token o‘qildi",
+  "promptCache.writeCount": "Keshga {n} token yozildi",
+  "promptCache.firstByte": "Birinchi baytgacha vaqt",
+  "promptCache.firstOutput": "Birinchi javob bo‘lagigacha vaqt",
   "notify.title": "Bildirishnomalar",
   "notify.openUnread": "Bildirishnomalar: {n} ta yangi",
   "notify.newCount": "{n} ta yangi",

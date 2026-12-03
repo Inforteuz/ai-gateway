@@ -115,6 +115,7 @@ class ChatCompletionRequest(BaseModel):
     sf_allow_fallback: bool = False
     sf_force_variant: Optional[str] = None
     sf_public_model: Optional[str] = None
+    sf_disable_response_cache: bool = False
     sf_catalog_name: Optional[str] = Field(default=None, max_length=200)
     sf_model_policy: Optional[dict] = None
     # sf_stand_in: the cluster model behind the catalog model's fallback. Used when
@@ -943,7 +944,10 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
             # A forced variant (`sf_force_variant`, measurements) bypasses the cache:
             # it is not part of the key, so otherwise the primary model's cached
             # answer would be returned as the other variant's answer.
-            cache = response_cache.get() if cfg.CACHE_ENABLED and not req.sf_force_variant and not req.web_search else None
+            agent_turn = req.sf_disable_response_cache or bool(req.tools) or any(
+                message.role in ("tool", "function") or message.tool_calls for message in req.messages)
+            cache = response_cache.get() if (
+                cfg.CACHE_ENABLED and not agent_turn and not req.sf_force_variant and not req.web_search) else None
             cache_key = ""
             if cache is not None:
                 cache_key = response_cache.make_key(
@@ -1460,9 +1464,7 @@ def _completion_payload(*, answer: str, images: list, used_model: str, prompt_te
     prompt_tokens = max(1, int(len(prompt_text) / cfg.CHARS_PER_TOKEN))
     completion_tokens = max(1, text_tokens + len(images or []) * cfg.IMAGE_OUTPUT_TOKENS)
     usage = {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
-             "total_tokens": prompt_tokens + completion_tokens,
-             # OpenAI style: input tokens served from the cache are reported separately
-             "prompt_tokens_details": {"cached_tokens": prompt_tokens if cached else 0}}
+             "total_tokens": prompt_tokens + completion_tokens}
 
     # The provider-side fallback model was used; the client should see that
     # (the internal model name is DELIBERATELY omitted, it is only logged).

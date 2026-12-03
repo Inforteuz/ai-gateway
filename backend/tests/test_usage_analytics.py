@@ -82,3 +82,19 @@ def test_analytics_auth_and_empty_period(env):
     add_user(env,email='keys@example.com');login(env)
     d=env.client.get('/portal/usage/analytics?days=900').json()
     assert d['totals']['requests']==0 and d['keys']==[] and len(d['daily'])==90
+
+
+def test_prompt_cache_counters_are_scoped_by_key_and_account(env):
+    _, a, b, _, _, foreign = seed(env)
+    for key, read, written in [(a, 60, 10), (b, 40, 5), (foreign, 9000, 500)]:
+        row = env.db.one("SELECT id, attribution FROM usage_logs WHERE key_id=?", (key,))
+        meta = {**json.loads(row["attribution"]), "prompt_cache_read_tokens": read,
+                "prompt_cache_write_tokens": written}
+        env.db.conn().execute("UPDATE usage_logs SET attribution=? WHERE id=?", (json.dumps(meta), row["id"]))
+    login(env)
+    data = env.client.get(f"/portal/usage/analytics?key_id={a}").json()
+    assert data["totals"]["prompt_cache_read_tokens"] == 60
+    assert data["totals"]["prompt_cache_write_tokens"] == 10
+    assert sum(r["prompt_cache_read_tokens"] for r in data["daily"]) == 60
+    assert {r["id"]: r["prompt_cache_read_tokens"] for r in data["keys"]}[b] == 40
+    assert foreign not in {r["id"] for r in data["keys"]}

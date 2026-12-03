@@ -119,6 +119,12 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Уведомления",
+  "promptCache.read": "Входные токены из кэша",
+  "promptCache.write": "Входные токены, записанные в кэш",
+  "promptCache.readCount": "Из кэша: {n} токенов",
+  "promptCache.writeCount": "Записано в кэш: {n} токенов",
+  "promptCache.firstByte": "Время до первого байта",
+  "promptCache.firstOutput": "Время до начала ответа",
   "notify.title": "Уведомления",
   "notify.openUnread": "Уведомления: новых {n}",
   "notify.newCount": "Новых: {n}",
