@@ -86,16 +86,16 @@ export default function Settings() {
         topup_tg_enabled: f.topupTg, topup_tg_chat_id: f.topupChat, topup_tg_admin_ids: f.topupAdmins,
       })
       toast(tr("Sozlamalar saqlandi")); reload()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
 
   const testAlert = async () => {
     try { await _api.post('/portal/admin/alerts/test'); toast(tr("Sinov xabari yuborildi. Telegramni tekshiring.")) }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const hookCall = async (method, path, okText) => {
     try { setHook(await _api[method](path)); if (okText) toast(okText) }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const hookStatus = () => hookCall('get', '/portal/admin/telegram/topup-webhook')
   const hookConnect = () => hookCall('post', '/portal/admin/telegram/topup-webhook', tr("Webhook ulandi"))
@@ -108,39 +108,39 @@ export default function Settings() {
       toast(() => r.refiner_found ? tr("Ulanish ishlayapti ({v0} ta model). Tekshiruvchi model topildi.", { v0: (r.models) })
                              : tr("Ulanish ishlayapti ({v0} ta model), lekin \"{v1}\" ro'yxatda yo'q.", { v0: (r.models), v1: (r.refiner_model) }),
         r.refiner_found ? 'ok' : 'error')
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
   const clearExternalKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_external_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearToken = async () => {
     try { await _api.put('/portal/admin/settings', { clear_alert_token: true }); toast(tr("Token o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearCaptchaSecret = async () => {
     try { await _api.put('/portal/admin/settings', { clear_recaptcha_secret: true }); toast(tr("Captcha siri o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearGoogleSecret = async () => {
     try { await _api.put('/portal/admin/settings', { clear_google_client_secret: true }); toast(tr("Google siri o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearPoolKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_pool_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearOmniManageKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_omni_manage_key: true }); toast(tr("Kalit o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearOmniKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_omni_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
   const clearClusterKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_cluster_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
   }
 
   const checkCluster = async () => {
@@ -150,7 +150,7 @@ export default function Settings() {
       const h = r.health || {}
       toast(() => tr("Cluster: {v0} ta worker, {v1} ta bo'sh", { v0: (h.total_workers ?? 0), v1: (h.available_workers ?? 0) }),
             (h.total_workers ?? 0) > 0 ? 'ok' : 'error')
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
   const probeCluster = async () => {
     try {
@@ -161,7 +161,7 @@ export default function Settings() {
         : tr("{v0}/{v1} sog'lom, {v2} tasida muammo: {v3}", { v0: (r.healthy), v1: (r.checked), v2: (bad), v3: (Object.entries(r.problems).map(([k, v]) => `${k} (${v})`).join(', ')) }),
         bad === 0 ? 'ok' : 'error')
       checkCluster()
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
 
   const refreshCluster = async () => {
@@ -169,21 +169,21 @@ export default function Settings() {
       const r = await _api.post('/portal/admin/cluster/refresh')
       toast(() => tr("Qayta skanerlandi: {v0} ta worker topildi", { v0: (r.workers ?? 0) }))
       checkCluster()
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
 
   const checkProxies = async () => {
     try {
       const r = await _api.get('/portal/admin/cluster/proxies')
       setProxyStatus(r)
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
   const refreshProxies = async () => {
     try {
       const r = await _api.post('/portal/admin/cluster/proxies/refresh', proxyUrl ? { url: proxyUrl } : {})
       toast(() => tr("Yuklandi: {v0} ta proxy", { v0: (r.count ?? 0) }), r.error ? 'error' : 'ok')
       checkProxies()
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
 
   return (

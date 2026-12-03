@@ -73,7 +73,7 @@ function KeyReveal({ item }) {
       if (key) setFull(key)
       else toast(t('keys.revealNone'))      // made before this existed, or no SF_KEY_SECRET
     } catch (e) {
-      toast(e.message || t('keys.revealNone'))
+      toast(e.message ? e : t('keys.revealNone'))
     } finally {
       setBusy(false)
     }
@@ -173,7 +173,7 @@ function EditKey({ item, onClose, onDone }) {
     try {
       await api.patch(`/portal/keys/${item.id}`, { name, monthly_limit: limit === '' ? null : limitMicro(), clear_monthly_limit: limit === '', reasoning_effort: effort })
       toast(t('common.saved')); onDone(); onClose()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   return (
     <Modal title={t('keys.editTitle')} onClose={onClose} actions={<>
@@ -211,7 +211,7 @@ export default function Keys() {
 
   const revoke = async () => {
     try { await api.post(`/portal/keys/${revoking.id}/revoke`); toast(t('keys.revokedToast')); reload() }
-    catch (err) { toast(err.message, 'error') }
+    catch (err) { toast(err, 'error') }
     setRevoking(null)
   }
   const items = data?.items || []

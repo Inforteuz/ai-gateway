@@ -16,7 +16,7 @@ function Resolve({ item, action, onClose, onDone }) {
     try {
       await api.post(`/portal/admin/topups/${item.id}/resolve`, { action, amount: approve ? somToMicro(amount) : undefined, admin_note: note })
       toast(approve ? tr("Mablag' hisobga tushirildi") : tr("So'rov rad etildi")); onDone(); onClose()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   return (
     <Modal title={approve ? tr("So'rovni tasdiqlash") : tr("So'rovni rad etish")} onClose={onClose} actions={<>

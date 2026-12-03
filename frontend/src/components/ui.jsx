@@ -212,13 +212,13 @@ export function useLoad(fn, deps = [], { refreshMs = 0 } = {}) {
 // ---------- toasts ----------
 /**
  * A toast keeps how to say its message, not the words, so it follows a language
- * switch while it is on screen. Accepts a function, an ApiError (or any Error)
- * or a string already translated for the current language.
+ * switch while it is on screen. Pass the caught error itself (`toast(err, 'error')`),
+ * a function, or a string already translated for the current language.
  */
 function toastText(message) {
   if (typeof message === 'function') return message
   if (message && typeof message.localized === 'function') return () => message.localized()
-  const text = message instanceof Error ? message.message : message
+  const text = message && typeof message === 'object' ? String(message.message ?? '') : message
   const key = sourceKey(text, getLang())
   return key ? () => translate(key) : () => tr(text)
 }

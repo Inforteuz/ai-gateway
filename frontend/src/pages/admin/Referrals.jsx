@@ -27,7 +27,7 @@ function ProgramSettings({ data, onSaved }) {
     try {
       await api.put('/portal/admin/referrals/settings', f)
       toast(tr("Saqlandi")); onSaved()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   return (
     <form className="panel" onSubmit={save}>
@@ -66,7 +66,7 @@ export default function Referrals() {
     try {
       await api.post(`/portal/admin/referrals/users/${item.referrer_id}/pause`, { paused: !item.referrer_paused })
       toast(item.referrer_paused ? tr("Mukofot qayta yoqildi") : tr("Mukofot to'xtatildi")); links.reload()
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
 
   return (

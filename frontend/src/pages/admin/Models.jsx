@@ -28,7 +28,7 @@ function Row({ m, others, onSaved }) {
         default_reasoning: f.default_reasoning || null, fallback_price_from: f.fallback_price_from || null, allow_thinking: f.allow_thinking,
       })
       toast(tr("Saqlandi. O'zgarish keyingi so'rovlardan amal qiladi.")); onSaved()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   return (
     <section className="panel" style={{ marginTop: 16 }}>
@@ -103,7 +103,7 @@ function AddModel({ models, onClose, onDone }) {
           || (provider === 'cluster' && ['deepseek-reasoner', 'deepseek-r1'].includes(pick)),
       })
       toast(tr("Model qo'shildi")); onDone(); onClose()
-    } catch (err) { toast(err.message, 'error') }
+    } catch (err) { toast(err, 'error') }
   }
   return (
     <Modal title={tr("Yangi model qo'shish")} wide onClose={onClose} actions={<>

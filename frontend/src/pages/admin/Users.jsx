@@ -61,7 +61,7 @@ function Detail({ id, onClose, onChanged, onSecret }) {
   const done = () => { reload(); onChanged() }
   const run = async (fn, ok) => {
     setBusy(true)
-    try { await fn(); if (ok) toast(ok); done() } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    try { await fn(); if (ok) toast(ok); done() } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   const addFunds = (e) => {
     e.preventDefault()

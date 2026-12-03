@@ -169,7 +169,7 @@ function Sent({ items, onChange }) {
     try {
       await api.del(`/portal/admin/notifications/${del.id}`)
       toast(t('notify.admin.deleted')); setDel(null); onChange()
-    } catch (err) { toast(err.message, 'error') } finally { setBusy(false) }
+    } catch (err) { toast(err, 'error') } finally { setBusy(false) }
   }
   if (items.length === 0) return <Empty title={t('notify.admin.history')}>{t('notify.admin.none')}</Empty>
   return (

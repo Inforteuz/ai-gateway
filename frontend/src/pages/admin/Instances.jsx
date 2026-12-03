@@ -204,7 +204,7 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
       toast(tr(r.summary || 'Bajarildi'), r.ok === false ? 'error' : 'ok')
       return r
     } catch (e) {
-      toast(e.message, 'error')
+      toast(e, 'error')
       return null
     } finally {
       setPending('')
