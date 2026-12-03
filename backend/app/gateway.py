@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, directions, fastpath, loops, model_gate, prompt_boost, protocols, refine, security, untrusted, routing
+from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, protocols, refine, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -1125,6 +1125,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
                 or (model["provider"] == "external" and not model.get("listed"))
                 or (identity and model["provider"] != "cluster")):
             payload["messages"] = branding.with_identity(payload.get("messages"), identity or branding.own_identity_note(model))
+        if endpoint == "chat/completions" and has_images(payload):
+            payload["messages"] = image_types.fix_messages(payload.get("messages"))
         payload["model"] = model["upstream_name"]
         payload["max_tokens"] = min(max_out, payload.get("max_tokens") or max_out)
         payload.pop("max_completion_tokens", None)
