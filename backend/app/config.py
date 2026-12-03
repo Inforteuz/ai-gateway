@@ -40,6 +40,7 @@ class Config:
         part.strip() for part in os.getenv("SF_PROMPT_CACHE_OPENAI_ROUTES", "").split(",") if part.strip()))
     prompt_cache_anthropic_routes: frozenset[str] = field(default_factory=lambda: frozenset(
         part.strip() for part in os.getenv("SF_PROMPT_CACHE_ANTHROPIC_ROUTES", "").split(",") if part.strip()))
+    playground_image_workers: int = field(default_factory=lambda: max(1, int(os.getenv("SF_PLAYGROUND_IMAGE_WORKERS", "2"))))
     local_reasoning_seconds: int = field(default_factory=lambda: int(os.getenv("SF_LOCAL_REASONING_SECONDS", "90")))
     local_generation_seconds: int = field(default_factory=lambda: int(os.getenv("SF_LOCAL_GENERATION_SECONDS", "180")))
     max_body_bytes: int = field(default_factory=lambda: int(os.getenv("SF_MAX_BODY", str(2 * 1024 * 1024))))

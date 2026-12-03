@@ -1,18 +1,8 @@
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api.js'
 
-/**
- * Playground image results that outlive the page.
- *
- * The request runs here, not in the component: leaving the Playground while a picture is being
- * drawn no longer throws the result away (the user was already charged for it).
- *
- * Finished pictures live on the server, per account (GET /portal/playground/media, 2026-12-03), so
- * the history is the same on every device and survives a cleared browser. IndexedDB keeps only
- * what the server does not have: a picture still drawing when the page was reloaded, failed
- * attempts (with their request, for "try again"), and pictures saved before the server kept them.
- * Without IndexedDB (private mode, blocked storage) the server list still loads.
- */
+// Finished images and active jobs belong to the account. IndexedDB keeps legacy
+// cards and local upload drafts that may need the same submission ID on retry.
 const DB = 'sf-media'
 const STORE = 'images'
 const KEEP = 60
@@ -69,6 +59,16 @@ const fromServer = (m, uid) => ({
   mime: m.mime, cost: m.cost, edited: m.edited, started: (m.created_at || 0) * 1000,
 })
 
+const fromJob = (job, uid) => ({
+  id: job.id, jobId: job.id, operationId: job.operation_id, userId: uid, model: job.model,
+  prompt: job.prompt, edited: Boolean(job.edited), queuePhase: job.status,
+  status: job.status === 'completed' && job.media ? 'done' : job.status === 'failed' || job.status === 'completed' ? 'failed' : 'running',
+  started: (job.started_at || job.created_at) * 1000, src: job.media?.src, mime: job.media?.mime,
+  serverId: job.media?.id, cost: job.cost,
+  error: job.error ? new ApiError(job.status_code, job.error.code, job.error.message).message : null,
+  code: job.status_code,
+})
+
 // --- in-memory state shared by every mounted ImageStudio ----------------------------------------------------------
 const state = { userId: null, items: [], loading: null }
 const live = new Set()          // ids whose request runs in this page load
@@ -78,7 +78,14 @@ let chargedHook = null           // the mounted studio's balance refresh, if any
 function emit() { listeners.forEach((fn) => fn(state.items)) }
 
 function setItems(items) {
-  state.items = items.sort((a, b) => b.started - a.started)
+  const byPicture = new Set()
+  const sorted = items.sort((a, b) => Number(Boolean(b.fresh)) - Number(Boolean(a.fresh)))
+  state.items = sorted.filter((item) => {
+    if (!item.serverId) return true
+    if (byPicture.has(item.serverId)) return false
+    byPicture.add(item.serverId)
+    return true
+  }).sort((a, b) => b.started - a.started)
   const extra = state.items.slice(KEEP).filter((i) => !i.serverId).map((i) => i.id)
   if (state.items.length > KEEP) { state.items = state.items.slice(0, KEEP); dbDelete(extra) }
   emit()
@@ -99,21 +106,40 @@ async function ensureLoaded(userId) {
   state.items = []
   emit()
   const server = userId ? api.get('/portal/playground/media').then((r) => r.items || []).catch(() => null) : Promise.resolve([])
-  state.loading = Promise.all([dbLoad(uid), server]).then(([saved, remote]) => {
+  const jobs = userId ? api.get('/portal/playground/images/jobs').then((r) => r.items || []).catch(() => []) : Promise.resolve([])
+  state.loading = Promise.all([dbLoad(uid), server, jobs]).then(async ([saved, remote, pending]) => {
     if (state.userId !== uid) return
-    // A picture that was still drawing when the page was reloaded cannot be picked up again
-    const restored = saved.map((i) => (i.status === 'running' && !live.has(i.id)
-      ? { ...i, status: 'failed', interrupted: true, error: null }
-      : i))
-    restored.filter((i, k) => i.interrupted && saved[k].status === 'running').forEach(dbPut)
+    const remoteOperations = new Set(pending.map((job) => job.operation_id))
+    const localByOperation = new Map(saved.filter((i) => i.operationId).map((i) => [i.operationId, i]))
+    const reattached = pending.filter((job) => job.status !== 'completed')
+      .map((job) => ({ ...localByOperation.get(job.operation_id), ...fromJob(job, uid) }))
+    const completedOperations = new Set(pending.filter((job) => job.status === 'completed').map((job) => job.operation_id))
+    dbDelete(saved.filter((i) => completedOperations.has(i.operationId)).map((i) => i.id))
+    const restored = saved.filter((i) => !remoteOperations.has(i.operationId)).map((i) => (
+      i.status === 'running' && !i.jobId && !live.has(i.id)
+        ? { ...i, status: 'failed', interrupted: !i.operationId, network: Boolean(i.operationId) }
+        : i))
+    restored.filter((i) => i.interrupted || i.network).forEach(dbPut)
     const pictures = (remote || []).filter((m) => m.kind === 'image').map((m) => fromServer(m, uid))
     const onServer = new Set(pictures.map((p) => p.id))
+    const recentlyFinished = pending.filter((job) => job.status === 'completed' && localByOperation.has(job.operation_id)
+      && !onServer.has(job.media_id))
+    const finished = await Promise.all(recentlyFinished.map((job) =>
+      api.get(`/portal/playground/images/jobs/${job.id}`).catch(() => null)))
+    if (state.userId !== uid) return
+    pictures.push(...finished.filter((job) => job?.media).map((job) => fromJob(job, uid)))
     // Saved copies of server pictures are dropped (deleted on another device, or trimmed); when the
     // server could not be reached, what this browser has is shown instead.
     const local = restored.filter((i) => !(i.serverId && (remote ? true : onServer.has(i.serverId))))
     const mine = state.items.filter((i) => live.has(i.id) || (i.serverId && !onServer.has(i.serverId) && i.fresh))
-    const all = [...mine, ...pictures.filter((p) => !mine.some((m) => m.serverId === p.id)), ...local.filter((i) => !mine.some((m) => m.id === i.id))]
-    setItems(all)
+    const visible = [
+      ...mine, ...pictures.filter((p) => !mine.some((m) => m.serverId === p.serverId)),
+      ...reattached.filter((i) => !mine.some((m) => m.operationId === i.operationId)),
+      ...local.filter((i) => !onServer.has(i.serverId) && !mine.some((m) => m.id === i.id)),
+    ]
+    setItems(visible)
+    visible.filter((i) => i.status === 'running' && i.jobId && !live.has(i.id))
+      .forEach((i) => followJob(i.id, i.jobId, uid))
   })
   return state.loading
 }
@@ -133,43 +159,71 @@ export function useImageItems(userId, onCharged) {
   return items
 }
 
-export async function startImage({ userId, body, modelName, edited }) {
-  await ensureLoaded(userId)
-  const id = crypto.randomUUID?.() || String(Date.now())
-  const item = { id, userId: state.userId, prompt: body.prompt, model: modelName, status: 'running',
-    started: Date.now(), edited: Boolean(edited), request: body }  // request: what a retry sends again
+async function followJob(id, jobId, uid) {
   live.add(id)
-  setItems([item, ...state.items])
-  dbPut(item)                      // so a reload shows what happened to it
   try {
-    const res = await fetch('/portal/playground/images', {
-      method: 'POST', credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-SF-CSRF': '1' },
-      body: JSON.stringify(body),
-    })
-    const data = await res.json().catch(() => null)
-    if (!res.ok) {
-      const err = new ApiError(res.status, data?.error?.code || 'error', data?.error?.message || `HTTP ${res.status}`)
-      patch(id, { status: 'failed', error: err.message, code: res.status })
-      return
-    }
-    const img = data?.data?.[0]
-    const mime = img?.mime_type || 'image/png'
-    // fresh: drawn in this page load, so the card plays the reveal (blurred -> sharp)
-    patch(id, { status: 'done', request: null, fresh: true, mime,
-      serverId: res.headers.get('X-SF-Media-Id') || null,
-      src: img?.b64_json ? `data:${mime};base64,${img.b64_json}` : img?.url || null })
-    const rid = res.headers.get('X-Request-Id')
-    if (rid) {
-      for (let k = 0; k < 6; k++) {
-        const r = await api.get(`/portal/playground/receipt/${rid}`).catch(() => null)
-        if (r?.ready) { patch(id, { cost: r.cost }); break }
-        await new Promise((ok) => setTimeout(ok, 500 + k * 300))
+    while (state.userId === uid && state.items.some((i) => i.id === id && i.status === 'running')) {
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+      if (state.userId !== uid) return
+      try {
+        const job = await api.get(`/portal/playground/images/jobs/${jobId}`)
+        if (state.userId !== uid) return
+        const snapshot = fromJob(job, uid)
+        if (snapshot.status !== 'running') {
+          patch(id, { ...snapshot, id, fresh: snapshot.status === 'done', request: snapshot.status === 'done' ? null : state.items.find((i) => i.id === id)?.request })
+          chargedHook?.()
+          return
+        }
+        patch(id, { queuePhase: snapshot.queuePhase, started: snapshot.started })
+      } catch (error) {
+        if (state.userId !== uid) return
+        if (error?.status === 401 || error?.status === 404) {
+          patch(id, { status: 'failed', interrupted: true })
+          return
+        }
       }
     }
-    chargedHook?.()
-  } catch {
-    patch(id, { status: 'failed', error: null, network: true })
+  } finally {
+    live.delete(id)
+  }
+}
+
+function imageOperationId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 15) | 64
+  bytes[8] = (bytes[8] & 63) | 128
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
+}
+
+export async function startImage({ userId, body, modelName, edited, operationId = null }) {
+  await ensureLoaded(userId)
+  const uid = String(userId || 'anon')
+  if (state.userId !== uid) return
+  const id = imageOperationId()
+  const operation = operationId || id
+  const item = { id, operationId: operation, userId: uid, prompt: body.prompt, model: modelName,
+    status: 'running', queuePhase: 'queued', started: Date.now(), edited: Boolean(edited), request: body }
+  live.add(id)
+  setItems([item, ...state.items])
+  dbPut(item)
+  try {
+    const job = await api.post('/portal/playground/images/jobs', { ...body, operation_id: operation })
+    if (state.userId !== uid) return
+    const snapshot = fromJob(job, uid)
+    patch(id, { ...snapshot, id, request: snapshot.status === 'done' ? null : body, fresh: snapshot.status === 'done' })
+    if (snapshot.status === 'running') {
+      // Persist the small job reference once the server owns the uploaded image.
+      dbPut({ ...item, ...snapshot, id, request: body.image ? null : body })
+      await followJob(id, job.id, uid)
+    } else {
+      chargedHook?.()
+    }
+  } catch (error) {
+    if (state.userId !== uid) return
+    patch(id, { status: 'failed', network: !error?.status, error: error?.status ? error.message : null,
+      code: error?.status, cost: error?.status ? 0 : undefined })
   } finally {
     live.delete(id)
   }
@@ -183,7 +237,8 @@ export function retryImage(id, fallback = null) {
   const body = item?.request || fallback
   if (!body || item.status !== 'failed') return false
   removeImage(id)
-  startImage({ userId: state.userId, body, modelName: item.model, edited: Boolean(body.image) })
+  startImage({ userId: state.userId, body, modelName: item.model, edited: Boolean(body.image),
+    operationId: item.network && !item.jobId ? item.operationId : null })
   return true
 }
 
@@ -192,8 +247,10 @@ export function removeImage(id) {
   const item = state.items.find((i) => i.id === id)
   setItems(state.items.filter((i) => i.id !== id))
   dbDelete([id])
-  if (item?.serverId) {
-    api.del(`/portal/playground/media/${item.serverId}`).catch((e) => {
+  const path = item?.serverId ? `/portal/playground/media/${item.serverId}`
+    : item?.jobId && item.status === 'failed' ? `/portal/playground/images/jobs/${item.jobId}` : null
+  if (path) {
+    api.del(path).catch((e) => {
       if (e?.status !== 404 && state.userId === item.userId) setItems([item, ...state.items])   // still there: show it again
     })
   }

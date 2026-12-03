@@ -9,7 +9,7 @@ import json
 
 
 class BodySizeLimit:
-    """Pure ASGI middleware: `/v1/...` may send up to `api_limit` bytes, everything else `default_limit`."""
+    """Pure ASGI middleware with a separate limit for model requests and picture uploads."""
 
     def __init__(self, app, *, api_limit: int, default_limit: int):
         self.app, self.api_limit, self.default_limit = app, api_limit, default_limit
@@ -17,7 +17,9 @@ class BodySizeLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
-        limit = self.api_limit if scope.get("path", "").startswith("/v1/") else self.default_limit
+        path = scope.get("path", "")
+        upload = path in ("/portal/playground/images", "/portal/playground/images/jobs")
+        limit = self.api_limit if path.startswith("/v1/") or upload else self.default_limit
         for name, value in scope.get("headers") or []:
             if name == b"content-length" and value.isdigit() and int(value) > limit:
                 return await _reject(send)

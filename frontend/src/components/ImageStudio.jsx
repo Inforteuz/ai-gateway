@@ -7,10 +7,8 @@ import { IconImage, IconRefresh, IconSliders } from './icons.jsx'
 import { Developing, RevealImage } from './MediaReveal.jsx'
 
 /**
- * Playground image tab: POST /portal/playground/images (the same pipeline and billing as
- * /v1/images/generations, through the session and the hidden playground key). With an uploaded
- * picture the request becomes an edit (/v1/images/edits, img2img). The request and the results
- * live in imageStore.js, so leaving the page neither drops a picture being drawn nor the finished ones.
+ * Playground images run as account-owned jobs. The gateway applies the same
+ * routing and billing rules as the ordinary image generation and edit APIs.
  */
 const MAX_IMAGE = 10 * 1024 * 1024
 // One picture is billed as 1000 output tokens (the cluster's image usage)
@@ -146,12 +144,12 @@ export default function ImageStudio({ models, userId, onCharged }) {
                 : i.status === 'running'
                   ? <Developing sinceMs={i.started} expectedMs={EXPECTED_MS} shape="is-square">
                       <span className="vs-bar" aria-hidden="true" />
-                      <span>{tr('Chizilmoqda')} <Elapsed since={i.started} /></span>
+                      <span>{i.queuePhase === 'queued' ? tr('Navbatda') : tr('Chizilmoqda')} <Elapsed since={i.started} /></span>
                     </Developing>
                   : <div className="vs-stage is-square">
                       {i.interrupted
                         ? <p className="vs-error" role="alert">{tr('Sahifa yangilangani uchun natija olinmadi. Pul yechilgan bo‘lsa, rasm Sarf sahifasida ko‘rinadi.')}</p>
-                        : <p className="vs-error" role="alert">{i.network ? tr('Tarmoq xatosi. Qayta urinib ko‘ring.') : i.error} {tr('Pul yechilmadi.')}
+                        : <p className="vs-error" role="alert">{i.network ? tr('Tarmoq xatosi. Qayta urinib ko‘ring.') : i.error} {i.cost === 0 && tr('Pul yechilmadi.')}
                             {i.code === 402 && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</p>}
                     </div>}
               <div className="vs-meta">

@@ -1,6 +1,6 @@
 import { translateText as tr, useLang as useLocaleRefresh, translate } from '../i18n/index.jsx'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
 import { apiOrigin } from '../site.js'
@@ -282,7 +282,14 @@ export default function Playground() {
   const items = all.filter((m) => !m.capabilities?.video_generation && !m.capabilities?.image_only)
   const videoItems = all.filter((m) => m.capabilities?.video_generation)
   const imageItems = all.filter((m) => m.capabilities?.image_generation)
-  const [mode, setMode] = useState('text')
+  const [search, setSearch] = useSearchParams()
+  const mode = ['image', 'video'].includes(search.get('mode')) ? search.get('mode') : 'text'
+  function setMode(value) {
+    const params = new URLSearchParams(search)
+    if (value === 'text') params.delete('mode')
+    else params.set('mode', value)
+    setSearch(params, { replace: true })
+  }
   useEffect(() => { if (summary.data) setBalance(summary.data.balance) }, [summary.data])
   useEffect(() => {
     if (items.length && !items.some((m) => m.id === s.model)) setS((v) => ({ ...v, model: items[0].id }))

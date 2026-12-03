@@ -16,16 +16,16 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 import re
-from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import catalog, directions, gateway, playground_media, security, videos
-from .common import FALLBACK_SUFFIX, ApiError, csrf_guard, require_user
+from . import catalog, directions, gateway, image_jobs, playground_media, security, videos
+from .common import FALLBACK_SUFFIX, ApiError, client_ip, csrf_guard, require_user
 from .db import Database, now
 
 log = logging.getLogger("gateway.playground")
@@ -88,6 +88,10 @@ def playground_key(db: Database, user_id: int) -> int:
         return row["id"]
     _raw, prefix, last4, digest = security.new_api_key()   # the secret is never stored or shown
     with db.tx() as c:
+        row = c.execute("SELECT id FROM api_keys WHERE user_id=? AND kind='playground' AND status='active' ORDER BY id DESC LIMIT 1",
+                        (user_id,)).fetchone()
+        if row:
+            return row["id"]
         cur = c.execute("""INSERT INTO api_keys(user_id, name, prefix, last4, key_hash, rpm_limit, kind, created_at)
                            VALUES (?,?,?,?,?,?,'playground',?)""",
                         (user_id, "Playground", prefix, last4, digest, PLAYGROUND_RPM, now()))
@@ -204,36 +208,62 @@ class ImageIn(BaseModel):
     image: str | None = Field(default=None, max_length=14_500_000)
 
 
-@router.post("/images")
-async def create_image(body: ImageIn, request: Request, user=Depends(require_user)):
-    db: Database = request.app.state.db
+class ImageJobIn(ImageIn):
+    operation_id: uuid.UUID | None = None
+
+
+async def _image_payload(body: ImageIn, db: Database):
     if not await run_in_threadpool(_listed, db, body.model):
         raise ApiError(404, "model_not_found", "Model topilmadi.")
-    request.state.playground_key_id = await run_in_threadpool(playground_key, db, user["id"])
-    payload = {"model": body.model, "prompt": body.prompt.strip(), "n": 1}
+    prompt = body.prompt.strip()
+    if not prompt:
+        raise ApiError(400, "invalid_prompt", "Tasvir yozing.", en="Write an image prompt.")
+    payload = {"model": body.model, "prompt": prompt, "n": 1}
     if body.size:
         payload["size"] = body.size
     if body.image is not None and not _IMAGE_DATA_URI.fullmatch(body.image):
         raise ApiError(400, "invalid_image", "Faqat PNG, JPEG yoki WebP rasm.", en="Only a PNG, JPEG or WebP image.")
     if body.image:
         payload["image"] = [body.image]
-    request.state.translated_body = json.dumps(payload, ensure_ascii=False).encode()
-    resp = await gateway.proxy(request, "images/edits" if body.image else "images/generations")
-    if resp.status_code == 200 and getattr(resp, "body", None):
-        try:
-            cost = int(Decimal(resp.headers.get("X-SF-Cost") or "0") * 1_000_000)
-        except InvalidOperation:
-            cost = 0
-        try:
-            media_id = await run_in_threadpool(
-                playground_media.record_image, db, user["id"], model=body.model, prompt=payload["prompt"],
-                size=body.size, edited=bool(body.image), response_body=resp.body, cost=cost)
-        except Exception:  # the picture is drawn and paid for; the history row is a convenience
-            log.exception("playground history: picture not recorded")
-            media_id = None
-        if media_id:
-            resp.headers["X-SF-Media-Id"] = media_id
-    return resp
+    return payload
+
+
+@router.post("/images")
+async def create_image(body: ImageIn, request: Request, user=Depends(require_user)):
+    payload = await _image_payload(body, request.app.state.db)
+    await _as_playground(request, user)
+    return await image_jobs.render(request, payload, user["id"])
+
+
+@router.post("/images/jobs", status_code=202)
+async def create_image_job(body: ImageJobIn, request: Request, user=Depends(require_user)):
+    state = request.app.state
+    payload = await _image_payload(body, state.db)
+    key_id = await run_in_threadpool(playground_key, state.db, user["id"])
+    job = await run_in_threadpool(image_jobs.enqueue, state.db, user["id"], key_id, payload,
+                                  str(body.operation_id or uuid.uuid4()), client_ip(request))
+    state.image_wakeup.set()
+    return await run_in_threadpool(image_jobs.get, state.db, user["id"], job)
+
+
+@router.get("/images/jobs")
+def image_job_list(request: Request, user=Depends(require_user)):
+    return {"items": image_jobs.listing(request.app.state.db, user["id"])}
+
+
+@router.get("/images/jobs/{job_id}")
+def image_job_status(job_id: str, request: Request, user=Depends(require_user)):
+    job = image_jobs.get(request.app.state.db, user["id"], job_id)
+    if job is None:
+        raise ApiError(404, "image_job_not_found", "Rasm vazifasi topilmadi.", en="Image job not found.")
+    return job
+
+
+@router.delete("/images/jobs/{job_id}")
+def dismiss_image_job(job_id: str, request: Request, user=Depends(require_user)):
+    if not image_jobs.dismiss(request.app.state.db, user["id"], job_id):
+        raise ApiError(404, "image_job_not_found", "Rasm vazifasi topilmadi.", en="Image job not found.")
+    return {"ok": True}
 
 
 # --- history (2026-12-03): the account's Playground pictures and clips, on every device ----------------------

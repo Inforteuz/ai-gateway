@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
-from . import avatar, notifications, support, videos
+from . import avatar, image_jobs, notifications, support, videos
 from . import topup_telegram
 from .vnc import TicketStore
 from . import cluster_watch
@@ -67,6 +67,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
                  asyncio.create_task(videos.worker(app)),
                  # keeps catalog prices at the day's USD rate (app/fx.py)
                  asyncio.create_task(fx.loop(app))]
+        image_task = asyncio.create_task(image_jobs.worker(app))
+        tasks.append(image_task)
         cluster_task = None
         if config.monitor_enabled:
             tasks.append(asyncio.create_task(monitor.loop(app)))
@@ -83,8 +85,7 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
         finally:
             for t in tasks:
                 t.cancel()
-            if cluster_task is not None:
-                await asyncio.gather(cluster_task, return_exceptions=True)
+            await asyncio.gather(image_task, *([cluster_task] if cluster_task else []), return_exceptions=True)
             try:
                 billing.unregister_instance(app.state.db, app.state.instance_id)
             except Exception as e:
@@ -115,6 +116,7 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     s.canned_sem = asyncio.Semaphore(256)
     s.inflight = {}
     s.open_tickets = set()
+    s.image_wakeup = asyncio.Event()
     s.route_backoff = {}
     s.vnc_tickets = TicketStore()  # admin VNC: one-time tickets (the backend is a single process)
     s.rpm = SlidingWindow(60)

@@ -41,7 +41,7 @@ def _trim(c, user_id: int) -> None:
 
 
 def record_image(db: Database, user_id: int, *, model: str, prompt: str, size: str | None, edited: bool,
-                 response_body: bytes, cost: int = 0) -> str | None:
+                 response_body: bytes, cost: int = 0, media_id: str | None = None) -> str | None:
     """Saves the picture from a successful image response. None when the body holds no picture."""
     try:
         data = json.loads(response_body)
@@ -60,7 +60,7 @@ def record_image(db: Database, user_id: int, *, model: str, prompt: str, size: s
         return None
     if mime not in _MIMES:
         mime = "image/png"
-    media_id = "img_" + uuid.uuid4().hex[:24]
+    media_id = media_id or "img_" + uuid.uuid4().hex[:24]
     with db.tx() as c:
         c.execute(
             """INSERT INTO playground_media(id, user_id, kind, model, prompt, size, edited, mime, data, url, cost, created_at)

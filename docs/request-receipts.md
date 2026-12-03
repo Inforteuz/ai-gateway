@@ -5,3 +5,5 @@ For a retryable chat or image operation, reuse one `Idempotency-Key` header valu
 Read the receipt with the same API key. It shows in-progress, succeeded, failed or interrupted, and includes recorded tokens and charged cost in micro-so‘m on terminal requests. The gateway stores operation and payload digests and the receipt. Tool calls and model output remain out of the receipt. The receipt does not reattach a disconnected chat stream. Inspect terminal status before starting a new operation with a new key.
 
 Apply the forward database migration before starting the new API build.
+
+Playground image jobs use a separate account-owned queue for creation and edits. A submitted job survives browser refresh. Its upload reference is cleared on completion or failure. Result files are saved in the existing account media history. The worker uses the viewer's Playground key and the ordinary model billing and rate limits.

@@ -25,6 +25,7 @@ def _cluster(env):
     cl = FastAPI()
 
     @cl.post("/v1/images/generations")
+    @cl.post("/v1/images/edits")
     async def gen(request: Request):
         await request.json()
         return {"created": 1, "data": [{"b64_json": base64.b64encode(PNG).decode(), "mime_type": "image/png"}],
@@ -129,3 +130,68 @@ def test_the_display_currency_is_picked_at_sign_up_and_kept(env):
     assert env.client.put("/portal/account/currency", headers=CSRF, json={"currency": "usd"}).status_code == 401
     r = env.client.post("/portal/auth/login", json={"email": "c@test.uz", "password": "parol-12345"}, headers=CSRF)
     assert r.json()["user"]["currency"] == "uzs"
+
+
+def test_background_image_survives_retry_and_uses_one_charge(env):
+    import uuid
+
+    _cluster(env)
+    uid = _login(env)
+    operation = str(uuid.uuid4())
+    payload = {"model": "img-1", "prompt": "queued picture", "operation_id": operation}
+    path = "/portal/playground/images/jobs"
+    first = env.client.post(path, headers=CSRF, json=payload)
+    again = env.client.post(path, headers=CSRF, json=payload)
+    assert first.status_code == again.status_code == 202
+    job_id = first.json()["id"]
+    assert again.json()["id"] == job_id
+    assert env.client.post(path, headers=CSRF, json={**payload, "prompt": "different"}).status_code == 409
+    for _ in range(100):
+        result = env.client.get(f"{path}/{job_id}").json()
+        if result["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert result["status"] == "completed" and result["cost"] > 0, result
+    assert env.client.get(result["media"]["src"]).content == PNG
+    assert env.db.scalar("SELECT COUNT(*) FROM usage_logs WHERE user_id=?", (uid,)) == 1
+    assert env.db.scalar("SELECT payload IS NULL FROM playground_image_jobs WHERE id=?", (job_id,))
+    assert env.client.get(path).json()["items"][0]["operation_id"] == operation
+    env.client.post("/portal/auth/logout", headers=CSRF)
+    _login(env, email="different+" + env.db.scalar("SELECT email FROM users"))
+    assert env.client.get(f"{path}/{job_id}").status_code == 404
+
+
+def test_background_image_recovers_saved_result_without_running_again(env):
+    import uuid
+
+    from app import image_jobs
+    from .conftest import add_key
+
+    uid = add_user(env)
+    _, key_id = add_key(env, uid)
+    job = image_jobs.enqueue(env.db, uid, key_id, {"model": "fixture", "prompt": "recovery"}, str(uuid.uuid4()), "-")
+    assert image_jobs.claim(env.db, "worker-no-longer-running", 1)["id"] == job
+    body = b'{"data":[{"b64_json":"' + base64.b64encode(PNG) + b'"}]}'
+    media_id = "img_" + job[4:]
+    playground_media.record_image(env.db, uid, model="fixture", prompt="recovery", size=None, edited=False,
+                                  response_body=body, media_id=media_id)
+    image_jobs.recover(env.db)
+    assert image_jobs.get(env.db, uid, job)["status"] == "completed"
+    assert image_jobs.get(env.db, uid, job)["media"]["id"] == media_id
+    assert image_jobs.claim(env.db, "fresh-worker", 1) is None
+
+
+def test_background_image_edit_uses_the_edit_endpoint(env):
+    _cluster(env)
+    uid = _login(env)
+    path = "/portal/playground/images/jobs"
+    source = "data:image/png;base64," + base64.b64encode(PNG + b"x" * (2 * 1024 * 1024)).decode()
+    reply = env.client.post(path, headers=CSRF, json={"model": "img-1", "prompt": "edit picture", "image": source})
+    assert reply.status_code == 202
+    for _ in range(100):
+        job = env.client.get(f"{path}/{reply.json()['id']}").json()
+        if job["status"] in ("completed", "failed"):
+            break
+        time.sleep(0.05)
+    assert job["status"] == "completed" and job["edited"] == 1
+    assert env.db.scalar("SELECT endpoint FROM usage_logs WHERE user_id=?", (uid,)) == "images/edits"
