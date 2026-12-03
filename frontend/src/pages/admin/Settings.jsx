@@ -105,7 +105,7 @@ export default function Settings() {
   const testExternal = async () => {
     try {
       const r = await _api.post('/portal/admin/external/test')
-      toast(r.refiner_found ? tr("Ulanish ishlayapti ({v0} ta model). Tekshiruvchi model topildi.", { v0: (r.models) })
+      toast(() => r.refiner_found ? tr("Ulanish ishlayapti ({v0} ta model). Tekshiruvchi model topildi.", { v0: (r.models) })
                              : tr("Ulanish ishlayapti ({v0} ta model), lekin \"{v1}\" ro'yxatda yo'q.", { v0: (r.models), v1: (r.refiner_model) }),
         r.refiner_found ? 'ok' : 'error')
     } catch (err) { toast(err.message, 'error') }
@@ -148,7 +148,7 @@ export default function Settings() {
       const r = await _api.get('/portal/admin/cluster/status')
       setClusterStatus(r)
       const h = r.health || {}
-      toast(tr("Cluster: {v0} ta worker, {v1} ta bo'sh", { v0: (h.total_workers ?? 0), v1: (h.available_workers ?? 0) }),
+      toast(() => tr("Cluster: {v0} ta worker, {v1} ta bo'sh", { v0: (h.total_workers ?? 0), v1: (h.available_workers ?? 0) }),
             (h.total_workers ?? 0) > 0 ? 'ok' : 'error')
     } catch (err) { toast(err.message, 'error') }
   }
@@ -156,7 +156,7 @@ export default function Settings() {
     try {
       const r = await _api.post('/portal/admin/cluster/probe', {})
       const bad = Object.keys(r.problems || {}).length
-      toast(bad === 0
+      toast(() => bad === 0
         ? tr("Barcha {v0} ta worker sog'lom", { v0: (r.checked) })
         : tr("{v0}/{v1} sog'lom, {v2} tasida muammo: {v3}", { v0: (r.healthy), v1: (r.checked), v2: (bad), v3: (Object.entries(r.problems).map(([k, v]) => `${k} (${v})`).join(', ')) }),
         bad === 0 ? 'ok' : 'error')
@@ -167,7 +167,7 @@ export default function Settings() {
   const refreshCluster = async () => {
     try {
       const r = await _api.post('/portal/admin/cluster/refresh')
-      toast(tr("Qayta skanerlandi: {v0} ta worker topildi", { v0: (r.workers ?? 0) }))
+      toast(() => tr("Qayta skanerlandi: {v0} ta worker topildi", { v0: (r.workers ?? 0) }))
       checkCluster()
     } catch (err) { toast(err.message, 'error') }
   }
@@ -181,7 +181,7 @@ export default function Settings() {
   const refreshProxies = async () => {
     try {
       const r = await _api.post('/portal/admin/cluster/proxies/refresh', proxyUrl ? { url: proxyUrl } : {})
-      toast(tr("Yuklandi: {v0} ta proxy", { v0: (r.count ?? 0) }), r.error ? 'error' : 'ok')
+      toast(() => tr("Yuklandi: {v0} ta proxy", { v0: (r.count ?? 0) }), r.error ? 'error' : 'ok')
       checkProxies()
     } catch (err) { toast(err.message, 'error') }
   }

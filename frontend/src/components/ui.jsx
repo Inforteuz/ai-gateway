@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useTheme } from '../theme.js'
 import { api } from '../api.js'
 import { useAuth } from '../auth.js'
-import { LANGS, getUsdRate, useLang, useT } from '../i18n/index.jsx'
+import { LANGS, getLang, getUsdRate, sourceKey, translate, useLang, useT } from '../i18n/index.jsx'
 import { IconCheck, IconCopy, IconEye, IconEyeOff, IconMoon, IconSun, IconSunMoon } from './icons.jsx'
 
 // ---------- theme toggle ----------
@@ -210,6 +210,18 @@ export function useLoad(fn, deps = [], { refreshMs = 0 } = {}) {
 }
 
 // ---------- toasts ----------
+/**
+ * A toast keeps how to say its message, not the words, so it follows a language
+ * switch while it is on screen. Accepts a function, an ApiError (or any Error)
+ * or a string already translated for the current language.
+ */
+function toastText(message) {
+  if (typeof message === 'function') return message
+  if (message && typeof message.localized === 'function') return () => message.localized()
+  const text = message instanceof Error ? message.message : message
+  const key = sourceKey(text, getLang())
+  return key ? () => translate(key) : () => tr(text)
+}
 const ToastCtx = createContext(() => {})
 export const useToast = () => useContext(ToastCtx)
 
@@ -218,14 +230,14 @@ export function ToastProvider({ children }) {
   const [items, setItems] = useState([])
   const push = useCallback((message, kind = 'ok') => {
     const id = Math.random()
-    setItems((x) => [...x, { id, message, kind }])
+    setItems((x) => [...x, { id, text: toastText(message), kind }])
     setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), kind === 'error' ? 6000 : 3200)
   }, [])
   return (
     <ToastCtx.Provider value={push}>
       {children}
       <div className="toast-area" role="status" aria-live="polite">
-        {items.map((t) => <div key={t.id} className={`toast ${t.kind === 'error' ? 'toast--error' : ''}`}>{tr(t.message)}</div>)}
+        {items.map((t) => <div key={t.id} className={`toast ${t.kind === 'error' ? 'toast--error' : ''}`}>{t.text()}</div>)}
       </div>
     </ToastCtx.Provider>
   )

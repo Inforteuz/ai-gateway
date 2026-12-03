@@ -3,7 +3,7 @@
 //
 // Language priority: the viewer's explicit choice (localStorage) -> the
 // server default (`site.default_lang`) -> "uz".
-import { createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import uz from './uz.js'
 import uzExtra from './uz-extra.js'
 
@@ -48,6 +48,27 @@ function lookup(lang, key) {
   if (own != null) return own
   const fb = DICTS[FALLBACK_LANG][key]
   return fb != null ? fb : key
+}
+
+const norm = (text) => text.replace(/\s+/g, ' ').trim()
+const reverse = {}
+/**
+ * The dictionary key a string shown in `lang` was made from, so a message built
+ * earlier (a toast) can be shown again after the language changes. Null for text
+ * that is not a whole dictionary entry: server data, sentences with values filled in.
+ */
+export function sourceKey(text, lang = current) {
+  if (typeof text !== 'string' || !DICTS[lang]) return null
+  let map = reverse[lang]
+  if (!map) {
+    map = new Map()
+    // keys `lang` lacks fall back to Uzbek, so its values can appear in any language
+    for (const dict of [DICTS[FALLBACK_LANG], DICTS[lang]]) {
+      for (const [key, value] of Object.entries(dict)) if (typeof value === 'string') map.set(norm(value), key)
+    }
+    reverse[lang] = map
+  }
+  return map.get(norm(text)) ?? null
 }
 
 /**
@@ -109,13 +130,22 @@ export function LangProvider({ defaultLang, accountCurrency, children }) {
   const [chosen, setChosen] = useState(readStored)
   const [, setRevision] = useState(0)
   const [loadError, setLoadError] = useState(false)
-  const lang = chosen || (isSupported(defaultLang) ? defaultLang : FALLBACK_LANG)
+  const wanted = chosen || (isSupported(defaultLang) ? defaultLang : FALLBACK_LANG)
+  // While a language's dictionary downloads, the page stays in the last loaded one
+  // instead of being swapped for a loader, which would drop open forms, dialogs and toasts.
+  const shownRef = useRef(null)
+  if (DICTS[wanted]) shownRef.current = wanted
+  const lang = shownRef.current || wanted
   useEffect(() => {
     let alive = true
     setLoadError(false)
-    loadLanguage(lang).then(() => { if (alive) setRevision(n => n + 1) }).catch(() => { if (alive) setLoadError(true) })
+    loadLanguage(wanted).then(() => { if (alive) setRevision(n => n + 1) }).catch(() => {
+      if (!alive) return
+      const back = shownRef.current
+      if (back && back !== wanted) { writeStored(back); setChosen(back) } else setLoadError(true)
+    })
     return () => { alive = false }
-  }, [lang])
+  }, [wanted])
   // Set during render so formatters called by children already see the new language.
   current = lang
 
@@ -144,7 +174,7 @@ export function LangProvider({ defaultLang, accountCurrency, children }) {
 
   const value = useMemo(() => ({ lang, setLang, currency, setCurrency }), [lang, setLang, currency, setCurrency])
   if (!DICTS[lang]) return <div role="status" className="loading">{loadError
-    ? <button className="btn" onClick={() => { setLoadError(false); loadLanguage(lang).then(() => setRevision(n => n + 1)).catch(() => setLoadError(true)) }}>↻ Retry / Повторить / Qayta urinish</button>
+    ? <button className="btn" onClick={() => { setLoadError(false); loadLanguage(wanted).then(() => setRevision(n => n + 1)).catch(() => setLoadError(true)) }}>↻ Retry / Повторить / Qayta urinish</button>
     : '…'}</div>
   return <LangCtx.Provider value={value}>{children}</LangCtx.Provider>
 }
