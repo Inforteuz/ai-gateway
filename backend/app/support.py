@@ -12,7 +12,8 @@ monitor uses (monitor.send_telegram). At most one Telegram message per conversat
 TG_QUIET seconds, so a user typing several short lines does not flood the chat.
 
 An administrator's reply also reaches a user who signed in with Telegram, as a message from the
-login bot (the bot the user authorised in the login widget, which asks for permission to write).
+login bot (the bot the user authorised in the login widget, which asks for permission to write; never the
+owner's alert bot).
 At most one per conversation per USER_TG_QUIET seconds. Telegram refuses when the user never
 allowed the bot to write or blocked it; that is logged and nothing else happens.
 
@@ -271,9 +272,8 @@ def admin_send(uid: int, body: MessageIn, request: Request, tasks: BackgroundTas
 
 def login_bot_token(settings: dict) -> str:
     """The bot of the Telegram login widget (oauth.telegram_token without the on/off switch: a user
-    who signed in while the button was on still hears from the same bot)."""
-    return ((settings.get("telegram_login_token") or "").strip()
-            or (settings.get("alert_telegram_token") or "").strip())
+    who signed in while the button was on still hears from the same bot). Never the alert bot."""
+    return (settings.get("telegram_login_token") or "").strip()
 
 
 async def bot_send(app, token: str, chat_id: str, text: str) -> bool:

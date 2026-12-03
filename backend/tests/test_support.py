@@ -276,11 +276,17 @@ def test_no_bot_or_a_refusing_telegram_does_not_break_the_reply(env, monkeypatch
     env.db.set_setting("alert_telegram_token", "")
     assert say(env.client, "bir", uid=alice).status_code == 200
     assert calls == []
+    # the owner's alert bot never writes to users
+    env.db.set_setting("alert_telegram_token", "owner-alert-bot")
+    with env.db.tx() as c:
+        c.execute("UPDATE support_threads SET tg_user_notified_at = 0")
+    assert say(env.client, "bir yarim", uid=alice).status_code == 200
+    assert calls == []
     # the bot refuses (the user never allowed it to write): the reply is still saved
     env.db.set_setting("telegram_login_token", "test-login-bot")
     assert say(env.client, "ikki", uid=alice).status_code == 200
     assert calls == ["555"]
-    assert env.db.scalar("SELECT COUNT(*) FROM support_messages WHERE sender='admin'") == 2
+    assert env.db.scalar("SELECT COUNT(*) FROM support_messages WHERE sender='admin'") == 3
 
 
 def test_bot_send_never_logs_the_token(env, caplog):

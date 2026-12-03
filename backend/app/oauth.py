@@ -79,17 +79,17 @@ def google_ready(db) -> bool:
 
 
 def telegram_token(db, *, fresh: bool = False) -> str:
-    """Bot token for the login widget (may be the same bot as admin alerts)."""
+    """Bot token for the login widget: only the dedicated login bot, never the alert bot."""
     s = ({row["key"]: row["value"] for row in db.all(
-        "SELECT key, value FROM settings WHERE key IN ('telegram_login_enabled', 'telegram_login_token', 'alert_telegram_token')"
+        "SELECT key, value FROM settings WHERE key IN ('telegram_login_enabled', 'telegram_login_token')"
     )} if fresh else db.get_settings())
     if s.get("telegram_login_enabled") != "1":
         return ""
-    # A dedicated login bot if configured, otherwise the alert bot.
+    # Only the dedicated login bot. The alert bot is the owner's own ops bot: it must never be
+    # the bot users authorise, nor the one that writes to them.
     # The signature MUST be checked with the token of the exact bot embedded
     # in the widget, otherwise even a valid signature is rejected.
-    return ((s.get("telegram_login_token") or "").strip()
-            or (s.get("alert_telegram_token") or "").strip())
+    return (s.get("telegram_login_token") or "").strip()
 
 
 # --- Google -------------------------------------------------------------------

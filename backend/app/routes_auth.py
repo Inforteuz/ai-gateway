@@ -276,8 +276,8 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
 
     chat_id, token = result
     s = await run_in_threadpool(db.get_settings)
-    bot_token = ((s.get("telegram_login_token") or "").strip()
-                 or (s.get("alert_telegram_token") or "").strip())
+    # the login bot only: the alert bot is the owner's ops bot and never writes to users
+    bot_token = (s.get("telegram_login_token") or "").strip()
     if not bot_token:
         log.warning("password reset: Telegram bot is not configured")
         return FORGOT_RESPONSE

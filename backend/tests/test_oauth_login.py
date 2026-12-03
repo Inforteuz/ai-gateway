@@ -30,7 +30,7 @@ def open_signup(env, bonus_som=10_000):
 
 def enable_telegram(env, token=BOT_TOKEN):
     """Enables Telegram login (off by default: it needs `/setdomain`)."""
-    env.db.set_setting("alert_telegram_token", token)
+    env.db.set_setting("telegram_login_token", token)
     env.db.set_setting("telegram_login_enabled", "1")
 
 
@@ -145,7 +145,7 @@ def test_buttons_hidden_until_keys_are_set(env):
 
 def test_telegram_button_is_off_until_admin_enables_it(env):
     """Off by default: the code cannot tell whether `/setdomain` was set in BotFather."""
-    env.db.set_setting("alert_telegram_token", BOT_TOKEN)
+    env.db.set_setting("telegram_login_token", BOT_TOKEN)
     env.db.set_setting("telegram_login_bot", "@gateway_bot")
     assert env.client.get("/portal/auth/providers").json()["telegram"] == ""
     env.db.set_setting("telegram_login_enabled", "1")
@@ -210,7 +210,16 @@ def test_telegram_callback_is_refused_when_not_configured(env):
     # No token
     assert oauth_error(tg_login(env, tg_params())) == "telegram_not_configured"
     # Token present but not enabled by the admin — the callback must not work either
+    env.db.set_setting("telegram_login_token", BOT_TOKEN)
+    assert oauth_error(tg_login(env, tg_params())) == "telegram_not_configured"
+
+
+def test_alert_bot_never_becomes_the_login_bot(env):
+    """The owner's alert bot must not be the bot users authorise, even when no login bot is set."""
     env.db.set_setting("alert_telegram_token", BOT_TOKEN)
+    env.db.set_setting("telegram_login_bot", "@gateway_bot")
+    env.db.set_setting("telegram_login_enabled", "1")
+    assert env.client.get("/portal/auth/providers").json()["telegram"] == ""
     assert oauth_error(tg_login(env, tg_params())) == "telegram_not_configured"
 
 
@@ -471,3 +480,30 @@ def test_oauth_currency_cookie_does_not_change_an_existing_account_or_take_junk(
     env.client.cookies.set("sf_currency", "usd")
     tg_login(env, tg_params(age=1))
     assert logged_in(env)["currency"] == "uzs" and count_users(env) == 1
+
+
+def test_password_reset_link_goes_only_through_the_login_bot(env, monkeypatch):
+    """A reset link is a message to a user: the owner's alert bot never sends it."""
+    from .conftest import CSRF, add_user
+
+    uid = add_user(env, "tg@test.uz")
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET telegram_id='4242' WHERE id=?", (uid,))
+    posted = []
+
+    class Resp:
+        status_code = 200
+
+    async def fake_post(url, json):
+        posted.append((url, json["chat_id"]))
+        return Resp()
+
+    monkeypatch.setattr(env.client.app.state.notify_http, "post", fake_post)
+    env.db.set_setting("alert_telegram_token", "owner-alert-bot")
+    r = env.client.post("/portal/auth/password/forgot", json={"email": "tg@test.uz"}, headers=CSRF)
+    assert r.status_code == 200 and posted == []
+
+    env.db.set_setting("telegram_login_token", "login-bot")
+    r = env.client.post("/portal/auth/password/forgot", json={"email": "tg@test.uz"}, headers=CSRF)
+    assert r.status_code == 200
+    assert len(posted) == 1 and "/botlogin-bot/" in posted[0][0] and posted[0][1] == 4242

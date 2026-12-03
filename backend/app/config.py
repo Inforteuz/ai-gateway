@@ -175,7 +175,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "telegram_login_bot": "",       # bot username; resolved via getMe when empty
     # A SEPARATE bot token for login. It need not be the alert bot, and better
     # is not: the Telegram login dialog shows the bot's NAME to the user, and a
-    # personal ops bot looks odd for a product. Falls back to the alert token when empty.
+    # personal ops bot looks odd for a product. Empty = no Telegram login, no reset links and no
+    # support replies in Telegram: the alert bot is never used for users.
     "telegram_login_token": "",     # write-only, never returned
     # --- Captcha (Google reCAPTCHA v3): login, signup, password reset ---
     # Works only when both keys are set (SF_RECAPTCHA_* in the environment wins). No keys = no captcha.
