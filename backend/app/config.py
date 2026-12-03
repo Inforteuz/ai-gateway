@@ -128,6 +128,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # request once the subscription has answered `claude_real_hourly_cap` within the last hour.
     "claude_kimi_model": "claude-kimi-zaxira",  # hidden OR row (upstream Kimi Code); "" = off
     "claude_kimi_share": "70",                 # % of Claude requests Kimi answers (round-robin)
+    # Of the Kimi turns, this % goes to a second hidden row on Kimi Web (owner's call 2026-12-03:
+    # the reserve rested on one Kimi Code account). Requests with tools stay on Kimi Code.
+    "claude_kimi_web_model": "claude-kimiweb-zaxira",  # hidden OR row (upstream Kimi Web); "" = off
+    "claude_kimi_web_share": "30",
     "claude_real_hourly_cap": "30",            # Claude-subscription answers per hour; 0 = no cap
     # Kimi thinks ~1200 tokens by default (~30 s at 40 tok/s); "low" cut a measured answer from
     # 30 s to 14 s with the same answer length (2026-12-03). Sent only when the client set no level;

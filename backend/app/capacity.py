@@ -133,6 +133,7 @@ async def omni_balance_target(db, settings, model, body, prompt_tokens: int = 0)
 
 
 _kimi_balance = {"acc": 0}
+_kimi_web_balance = {"acc": 0}
 
 
 def claude_family(model) -> bool:
@@ -176,6 +177,21 @@ def claude_kimi_turn(settings) -> bool:
     return False
 
 
+def kimi_web_turn(settings) -> bool:
+    """Weighted round-robin inside the Kimi share: `claude_kimi_web_share` % go to Kimi Web."""
+    try:
+        share = max(0, min(100, int(settings.get("claude_kimi_web_share") or 0)))
+    except ValueError:
+        share = 0
+    if share <= 0:
+        return False
+    _kimi_web_balance["acc"] += share
+    if _kimi_web_balance["acc"] >= 100:
+        _kimi_web_balance["acc"] -= 100
+        return True
+    return False
+
+
 def kiro_row(db, model):
     """The Claude row's own `-zaxira` stand-in when Kiro serves it (the same Claude model, owner's
     call 2026-12-01: Claude 4.5 takes Kiro instead of Kimi), else None."""
@@ -186,7 +202,7 @@ def kiro_row(db, model):
                   (fallback, "kiro/%"))
 
 
-async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
+async def claude_kimi_target(db, settings, model, tools: bool = False) -> tuple[dict, str] | None:
     """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
     hourly cap ("claude_limit") or it is the stand-in's round-robin turn ("kiro_share" /
     "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
@@ -207,6 +223,11 @@ async def claude_kimi_target(db, settings, model) -> tuple[dict, str] | None:
     row = await run_in_threadpool(kiro_row, db, model)
     if row:
         return dict(row), "kiro_share" if reason == "share" else reason
+    web = (settings.get("claude_kimi_web_model") or "").strip()
+    if web and not tools and kimi_web_turn(settings):
+        row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))
+        if row:
+            return dict(row), "kimi_web_share" if reason == "share" else reason
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
     return (dict(row), "kimi_share" if reason == "share" else reason) if row else None
 

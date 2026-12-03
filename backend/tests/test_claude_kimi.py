@@ -15,9 +15,9 @@ from .conftest import add_key, add_model, add_user, bearer
 
 @pytest.fixture(autouse=True)
 def fresh_balance():
-    capacity._kimi_balance["acc"] = 0
+    capacity._kimi_balance["acc"] = capacity._kimi_web_balance["acc"] = 0
     yield
-    capacity._kimi_balance["acc"] = 0
+    capacity._kimi_balance["acc"] = capacity._kimi_web_balance["acc"] = 0
 
 
 def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
@@ -33,7 +33,8 @@ def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
         calls["system"].append(first.get("content") if first.get("role") == "system" else "")
         if body.get("model", "").startswith("kimi-coding/") and kimi_status != 200:
             return JSONResponse({"error": {"message": "provider down"}}, status_code=kimi_status)
-        who = "kimi" if body.get("model", "").startswith("kimi-coding/") else "claude"
+        who = ("kimi" if body.get("model", "").startswith("kimi-coding/")
+               else "kimiweb" if body.get("model", "").startswith("kimi-web/") else "claude")
         return {"model": body.get("model"),
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": f"from-{who}"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 1000, "completion_tokens": 100}}
@@ -202,3 +203,33 @@ def test_other_families_never_go_to_kimi(env):
     r = env.client.post("/v1/chat/completions", headers=bearer(key),
                         json={"model": "gpt-6", "messages": [{"role": "user", "content": "hi"}]})
     assert r.status_code == 200 and calls["models"] == ["gpt-6"]
+
+
+def _with_kimi_web(env, share="30"):
+    env.db.set_setting("claude_kimi_web_model", "claude-kimiweb-zaxira")
+    env.db.set_setting("claude_kimi_web_share", share)
+    add_model(env, "claude-kimiweb-zaxira", upstream="kimi-web/k3", provider="omni", listed=0,
+              display="Kimi Web (zaxira)", price_in=1, price_out=1)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id='claude-kimiweb-zaxira'")
+
+
+def test_kimi_web_takes_a_smaller_part_of_the_kimi_share(env):
+    # Owner's call 2026-12-03: the reserve rested on one Kimi Code account; Kimi Web takes 30 % of it.
+    calls, key = _env(env, share="100", cap="0")
+    _with_kimi_web(env, "30")
+    answers = _answers(env, key, 10)
+    assert answers.count("from-kimiweb") == 3 and answers.count("from-kimi") == 7
+    reasons = {json.loads(r["attribution"]).get("route_reason") for r in env.db.all("SELECT attribution FROM usage_logs")}
+    assert reasons == {"kimi_share", "kimi_web_share"}
+
+
+def test_requests_with_tools_stay_on_kimi_code(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_kimi_web(env, "100")
+    tools = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {}}}}]
+    for _ in range(3):
+        r = env.client.post("/v1/chat/completions", headers=bearer(key), json={
+            "model": "claude-sonnet-5-5", "tools": tools, "messages": [{"role": "user", "content": "read main.py"}]})
+        assert r.status_code == 200, r.text
+    assert not any(m.startswith("kimi-web/") for m in calls["models"])

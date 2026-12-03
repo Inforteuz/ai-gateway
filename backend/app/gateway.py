@@ -720,7 +720,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # price). A failure on Kimi goes back to that Claude row. Attachments stay on Claude.
     if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "omni"
             and not count_attachments(body) and not has_images(body)):
-        picked = await capacity.claude_kimi_target(db, settings, model)
+        picked = await capacity.claude_kimi_target(db, settings, model, tools=bool(body.get("tools")))
         if picked:
             kimi, reason = picked
             source = price_source or model
