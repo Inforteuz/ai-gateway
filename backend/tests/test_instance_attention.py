@@ -56,6 +56,30 @@ def test_limit_banner_rests_until_reset_and_a_healthy_probe_keeps_it():
     assert w.needs_attention is None and w.cooldown_until == 0 and w.is_available()
 
 
+def test_quota_found_by_a_request_survives_a_healthy_probe_until_it_ends():
+    # Prod 2026-12-03: Gemini's image limit ("Limit reached · Resets 08:40") was found after an
+    # empty answer at 07:24; the 07:34 probe saw a clean page and sent requests back to it.
+    w = fresh(make_worker(9222, GeminiAdapter(), "gemini"))
+    w.set_cooldown(ccfg.QUOTA_COOLDOWN, reason="quota:limit reached · resets")
+    w.needs_attention = "quota"
+    w.apply_probe(True, "ok")
+    assert w.needs_attention == "quota" and not w.is_available()
+    # the owner's manual check may still lift it
+    w.apply_probe(True, "ok", clear_rate_limit=True)
+    assert w.needs_attention is None and w.is_available()
+
+
+def test_quota_found_by_a_request_ends_with_its_cooldown():
+    w = fresh(make_worker(9222, GeminiAdapter(), "gemini"))
+    w.set_cooldown(ccfg.QUOTA_COOLDOWN, reason="quota:достигнут лимит")
+    w.needs_attention = "quota"
+    over = time.time() - 1                         # the hour is over (tab and account)
+    w._cooldown_until = over
+    pool_mod._ACCOUNT_BLOCKED[w.account_key] = (over, w.cooldown_reason)
+    w.apply_probe(True, "ok")
+    assert w.needs_attention is None and w.is_available()
+
+
 def test_limit_seen_again_does_not_restart_the_cooldown():
     w = fresh(make_worker(9222, GeminiAdapter(), "gemini"))
     now = time.time()

@@ -2067,6 +2067,8 @@ export default {
   "Bugungi so‘rovlar": "Bugungi so‘rovlar",
   "Bugungi sarf": "Bugungi sarf",
   "so‘nggi so‘rovlar bo‘yicha": "so‘nggi so‘rovlar bo‘yicha",
+  "Javob vaqti (mediana)": "Javob vaqti (mediana)",
+  "so‘nggi chat javoblari bo‘yicha": "so‘nggi chat javoblari bo‘yicha",
   "Modellar ulushi": "Modellar ulushi",
   "so‘nggi {n} kun": "so‘nggi {n} kun",
   "Vaqt oralig‘i": "Vaqt oralig‘i",

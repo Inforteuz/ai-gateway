@@ -21,13 +21,14 @@ def fresh_balance():
 
 
 def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
-    calls = {"models": [], "system": []}
+    calls = {"models": [], "system": [], "effort": []}
     ext = FastAPI()
 
     @ext.post("/v1/chat/completions")
     async def chat(request: Request):
         body = await request.json()
         calls["models"].append(body.get("model"))
+        calls["effort"].append(body.get("reasoning_effort"))
         first = body["messages"][0]
         calls["system"].append(first.get("content") if first.get("role") == "system" else "")
         if body.get("model", "").startswith("kimi-coding/") and kimi_status != 200:
@@ -117,6 +118,29 @@ def test_images_stay_on_claude(env):
 def test_without_the_kimi_row_everything_stays_on_claude(env):
     calls, key = _env(env, share="100", cap="1", kimi_row=False)
     assert _answers(env, key, 3) == ["from-claude"] * 3
+
+
+def test_kimi_thinks_low_unless_the_client_chose_a_level(env):
+    # Kimi's own default thinking doubled the answer time (30 s -> 14 s measured on "low").
+    calls, key = _env(env, share="100", cap="0")
+    assert _ask(env, key).status_code == 200
+    env.client.post("/v1/chat/completions", headers=bearer(key), json={
+        "model": "claude-sonnet-5-5", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]})
+    assert calls["effort"] == ["low", "high"]
+    assert env.db.one("SELECT reasoning FROM usage_logs ORDER BY id LIMIT 1")["reasoning"] == "low"
+
+
+def test_the_real_claude_turn_keeps_its_own_thinking(env):
+    calls, key = _env(env, share="0", cap="0")
+    assert _answers(env, key, 1) == ["from-claude"]
+    assert calls["effort"] == [None]
+
+
+def test_kimi_reasoning_setting_off_leaves_kimi_default(env):
+    calls, key = _env(env, share="100", cap="0")
+    env.db.set_setting("claude_kimi_reasoning", "")
+    assert _answers(env, key, 1) == ["from-kimi"]
+    assert calls["effort"] == [None]
 
 
 def _with_kiro(env):

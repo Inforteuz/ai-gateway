@@ -402,7 +402,16 @@ class WorkerTab:
             if blocked and blocked[1].startswith(("captcha", "probe:captcha", "login", "probe:login")):
                 _ACCOUNT_BLOCKED.pop(self.account_key, None)
             limit_shown = bool(self.notice and self.notice.get("kind") == "limit")
-            if self.needs_attention and not (self.needs_attention == "quota" and limit_shown):
+            # A quota found by a REQUEST (empty answer + limit text, or a limit reply) rests for
+            # its whole cooldown: the next new-chat page often shows no banner, and a healthy
+            # probe lifted Gemini's image limit after 10 min while it said "resets 08:40"
+            # (prod 2026-12-03 07:34). Only a banner-based quota ends with its banner; the
+            # owner's manual check (clear_rate_limit) may still lift either.
+            request_quota = (self.needs_attention == "quota" and not clear_rate_limit
+                             and str(self.cooldown_reason or "").startswith("quota:")
+                             and self.cooldown_reason != "quota:limit_banner"
+                             and time.time() < self.cooldown_until)
+            if self.needs_attention and not (self.needs_attention == "quota" and limit_shown) and not request_quota:
                 # Session restored: clear both the flag and the cooldown the probe
                 # set. Otherwise a healthy worker would keep showing "login
                 # required" in the admin panel until the next check (minutes).
@@ -766,6 +775,16 @@ class WorkerTab:
                 # Do not spend the request's latency budget reloading a bot check.
                 # Quarantine this account immediately; recovery belongs to the watchdog.
                 raise ChallengeDetected(challenge)
+
+            # A used-up picture limit shows as a composer banner ("Limit reached · Resets 08:40").
+            # Read it BEFORE sending: otherwise the request waits ~50 s for an empty answer per
+            # limited account, and four of them ran into the 200 s deadline (prod 2026-12-02/03).
+            if want_images:
+                notice = await read_notice(self.adapter, ws)
+                if notice and notice.get("kind") == "limit":
+                    self.apply_notice(notice)
+                    self._record_outcome(False)
+                    raise RuntimeError(f"{self.model_name}: daily quota exhausted (limit banner), request not sent")
 
             # Provider-side model: primary or (if allowed) fallback. Checked on every
             # request so an earlier fallback choice does not stick on the account.

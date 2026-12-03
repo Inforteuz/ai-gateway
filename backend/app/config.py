@@ -129,6 +129,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "claude_kimi_model": "claude-kimi-zaxira",  # hidden OR row (upstream Kimi Code); "" = off
     "claude_kimi_share": "70",                 # % of Claude requests Kimi answers (round-robin)
     "claude_real_hourly_cap": "30",            # Claude-subscription answers per hour; 0 = no cap
+    # Kimi thinks ~1200 tokens by default (~30 s at 40 tok/s); "low" cut a measured answer from
+    # 30 s to 14 s with the same answer length (2026-12-03). Sent only when the client set no level;
+    # "none" is rejected upstream (400). "" = leave Kimi at its own default.
+    "claude_kimi_reasoning": "low",
     "omni_image_share": "50",          # % of 1K picture requests OR draws (round-robin); 0 = only overflow/failures         # 1 = a failed local (private) model answers from OmniRoute; 0 = the error passes
     "pool_spill_model": "gemini-zaxira",   # pool model that takes requests when the browser model has no free tab; "" = off
     "refiner_model": "",  # verifier model (name at the external provider)

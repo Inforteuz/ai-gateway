@@ -2067,6 +2067,8 @@ export default {
   "Bugungi so‘rovlar": "Запросы сегодня",
   "Bugungi sarf": "Расход сегодня",
   "so‘nggi so‘rovlar bo‘yicha": "по последним запросам",
+  "Javob vaqti (mediana)": "Время ответа (медиана)",
+  "so‘nggi chat javoblari bo‘yicha": "по последним ответам в чате",
   "Modellar ulushi": "Доля моделей",
   "so‘nggi {n} kun": "за последние {n} дн.",
   "Vaqt oralig‘i": "Период",

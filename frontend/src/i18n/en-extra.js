@@ -2067,6 +2067,8 @@ export default {
   "Bugungi so‘rovlar": "Requests today",
   "Bugungi sarf": "Spent today",
   "so‘nggi so‘rovlar bo‘yicha": "based on recent requests",
+  "Javob vaqti (mediana)": "Response time (median)",
+  "so‘nggi chat javoblari bo‘yicha": "based on recent chat answers",
   "Modellar ulushi": "Model share",
   "so‘nggi {n} kun": "last {n} days",
   "Vaqt oralig‘i": "Time range",

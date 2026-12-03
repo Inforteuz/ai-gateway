@@ -51,6 +51,7 @@ export default function Dashboard() {
   const sum = useLoad(() => api.get('/portal/account/summary'), [], { refreshMs: 15_000 })
   const daily = useLoad(() => api.get('/portal/usage/daily?days=30'), [], { refreshMs: 15_000 })
   const usage = useLoad(() => api.get('/portal/usage?limit=5'), [], { refreshMs: 15_000 })
+  const lat = useLoad(() => api.get('/portal/usage?limit=30'), [], { refreshMs: 15_000 })
   const keys = useLoad(() => api.get('/portal/keys'), [])
   const model = useLoad(() => api.get('/portal/status/models'), [], { refreshMs: 30_000 })
   const byModel = useLoad(() => api.get('/portal/usage/models?days=30'), [], { refreshMs: 15_000 })
@@ -58,8 +59,13 @@ export default function Dashboard() {
   const s = sum.data
   const low = s && s.balance - s.held < 1000 * MICRO
   const models = byModel.data?.items || []
-  const recent = (usage.data?.items || []).filter((r) => r.latency_ms)
-  const avgLat = recent.length ? recent.reduce((a, r) => a + r.latency_ms, 0) / recent.length / 1000 : null
+  // Median of the last successful chat answers: one picture (up to 200 s) or a failed call
+  // made the old mean of the last 5 rows swing between 3 s and 40 s.
+  const done = (lat.data?.items || [])
+    .filter((r) => r.latency_ms && r.status_code < 400 && r.endpoint === 'chat/completions')
+    .map((r) => r.latency_ms).sort((a, b) => a - b)
+  const mid = done.length >> 1
+  const medLat = done.length ? (done.length % 2 ? done[mid] : (done[mid - 1] + done[mid]) / 2) / 1000 : null
 
   // The name is split in two: the last part is shown in accent color (as in the mockup).
   const who = (user.name || user.email || '').trim()
@@ -100,8 +106,8 @@ export default function Dashboard() {
             {!freeMode && <StatCard tone="amber" icon={<IconCoins />} label={tr('Bugungi sarf')} value={fmtSom(s.today.cost, { unit: false })} unit={moneyUnit()}
                       note={`${t('dash.spentMonth')}: ${fmtSom(s.month.cost)}`} />}
             <StatCard tone="rose" icon={<IconLayers />} label={t('dash.tokens')} value={fmtInt(s.month.tokens)} note={tr('shu oy')} />
-            <StatCard tone="sky" icon={<IconClock />} label={t('usage.avgLatency')}
-                      value={avgLat != null ? t('common.seconds', { n: avgLat.toFixed(1) }) : '—'} note={tr('so‘nggi so‘rovlar bo‘yicha')} />
+            <StatCard tone="sky" icon={<IconClock />} label={tr('Javob vaqti (mediana)')}
+                      value={medLat != null ? t('common.seconds', { n: medLat.toFixed(1) }) : '—'} note={tr('so‘nggi chat javoblari bo‘yicha')} />
           </div>
           {low && !freeMode && <div className="alert alert--warn" style={{ marginTop: 18 }}><span>{t('dash.lowBalance', { link: <Link to="/app/billing">{t('dash.lowBalanceLink')}</Link> })}</span></div>}
         </>

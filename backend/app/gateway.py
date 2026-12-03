@@ -826,6 +826,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             level = key.get("reasoning_effort") or model["default_reasoning"] or settings.get("default_reasoning_effort", "")
             if model["provider"] in ("external", "cluster", "pool", "omni"):
                 level = ""   # no default reasoning level for external, cluster, pool and OmniRoute providers
+            if (route_meta.get("route_reason") in ("kimi_share", "claude_limit")
+                    and model["id"] == (settings.get("claude_kimi_model") or "").strip()):
+                # The Kimi stand-in: its own default thinking doubled the answer time (config.py).
+                level = (settings.get("claude_kimi_reasoning") or "").strip()
             if level and level != "model":
                 body = {**body, "reasoning_effort": level}
                 reasoning = level

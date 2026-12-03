@@ -384,3 +384,55 @@ def test_a_page_without_an_effort_menu_still_gets_the_first_text_limit():
     assert effective_effort(ga.GeminiAdapter(), None, "high") == "high"
     assert effective_effort(ga.GeminiAdapter(), "medium", None) == "medium"
     assert effective_effort(object(), None, None) is None       # no default: unchanged
+
+
+@pytest.mark.parametrize("want_images,sent", [(True, False), (False, True)])
+def test_picture_limit_banner_is_read_before_the_prompt_is_sent(want_images, sent):
+    # Prod 2026-12-02/03: limited Gemini accounts were only found after a ~50 s empty answer
+    # each, and four of them used the whole 200 s deadline of an image edit.
+    events = []
+
+    @asynccontextmanager
+    async def connection():
+        yield object()
+
+    async def connect(open_timeout=5):
+        return connection()
+
+    async def yes(*args, **kwargs):
+        return True
+
+    async def no_op(*args, **kwargs):
+        pass
+
+    async def send(ws, text):
+        events.append("send")
+        return True
+
+    async def read(ws, timeout):
+        return "done"
+
+    async def notice(ws, timeout=4.0):
+        return {"kind": "limit", "text": "Limit reached · Resets 08:40", "reset_at": int(time.time() + 3600)}
+
+    adapter = SimpleNamespace(wait_for_input=no_op, select_variant=no_op, set_effort=no_op,
+        dismiss_overlays=no_op, clear_attachments=no_op, clear_composer_text=no_op,
+        send_prompt=send, read_response=read, detect_challenge=no_op, page_notice=notice,
+        read_images=None)
+    w = pool.WorkerTab(19874, "limit", "gemini", "ws://unused", adapter)
+    pool._ACCOUNT_BLOCKED.pop(w.account_key, None)
+    w.connect, w._reuse_clean_chat = connect, yes
+    w._lookup_ws_url = lambda: w.ws_url
+
+    async def run():
+        runmeta.start()
+        return await w._run_once("draw a cat", 45, want_images=want_images)
+
+    if sent:
+        asyncio.run(run())
+        assert events == ["send"] and w.needs_attention is None
+    else:
+        with pytest.raises(RuntimeError, match="quota"):
+            asyncio.run(run())
+        assert events == [] and w.needs_attention == "quota" and not w.is_available()
+    pool._ACCOUNT_BLOCKED.pop(w.account_key, None)
