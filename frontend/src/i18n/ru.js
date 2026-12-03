@@ -119,6 +119,15 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Уведомления",
+  "latency.routes": "Задержка по маршрутам",
+  "latency.model": "Запрошенная модель",
+  "latency.route": "Модель ответа",
+  "latency.client": "Клиент",
+  "latency.sample": "Замеры",
+  "latency.queue": "Очередь p95",
+  "latency.first": "Начало ответа p95 · замеры",
+  "latency.total": "Итого p95",
+  "latency.fallbacks": "Резерв",
   "promptCache.read": "Входные токены из кэша",
   "promptCache.write": "Входные токены, записанные в кэш",
   "promptCache.readCount": "Из кэша: {n} токенов",

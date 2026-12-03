@@ -1,4 +1,4 @@
-import { translateText as tr, useLang as useLocaleRefresh } from '../../i18n/index.jsx'
+import { translateText as tr, useLang as useLocaleRefresh, useT } from '../../i18n/index.jsx'
 import { useEffect, useState } from 'react'
 import { api, qs } from '../../api.js'
 import Timeline from '../../components/Timeline.jsx'
@@ -70,6 +70,26 @@ function ToolHealth() {
   </section>
 }
 
+function RouteLatency({ rows }) {
+  const t = useT()
+  const millis = (ms) => ms == null ? '—' : `${fmtInt(ms)} ms`
+  if (!rows?.length) return null
+  return <section className="panel block">
+    <div className="panel-head"><h2>{t('latency.routes')}</h2></div>
+    <div className="table-wrap"><table className="table">
+      <thead><tr>{['model', 'route', 'client', 'sample', 'queue', 'first', 'total', 'fallbacks'].map(key =>
+        <th key={key}>{t(`latency.${key}`)}</th>)}</tr></thead>
+      <tbody>{rows.map(r => <tr key={JSON.stringify([r.model, r.route, r.client])}>
+        <td><code>{r.model}</code></td><td><code>{r.route}</code></td><td>{r.client}</td>
+        <td className="num">{fmtInt(r.requests)}</td><td className="num nowrap">{millis(r.queue_p95)}</td>
+        <td className="num nowrap">{millis(r.first_output_p95)}{r.first_output_samples > 0 && <small> · {fmtInt(r.first_output_samples)}</small>}</td>
+        <td className="num nowrap">{millis(r.total_p95)}</td><td className="num">{fmtInt(r.fallbacks)}</td>
+      </tr>)}</tbody>
+    </table></div>
+  </section>
+}
+
+
 function Failures({ days }) {
   useLocaleRefresh()
   const [category, setCategory] = useState('all')
@@ -119,8 +139,7 @@ function Failures({ days }) {
 export default function Monitoring() {
   useLocaleRefresh()
   const [days, setDays] = useState(7)
-  const { data: d, error, reload } = useLoad(() => api.get(`/portal/admin/monitoring?days=${days}`), [days], { refreshMs: 30_000 })
-  useEffect(() => { const t = setInterval(reload, 20000); return () => clearInterval(t) }, [reload])
+  const { data: d, error, reload } = useLoad(() => api.get(`/portal/admin/monitoring?days=${days}`), [days], { refreshMs: 20_000 })
   const s = d?.status
   const q = d?.quality
   const maxCat = q ? Math.max(...q.by_category.map((c) => c.count), 1) : 1
@@ -213,6 +232,7 @@ export default function Monitoring() {
             </section>
           </div>
 
+          <RouteLatency rows={q.routes} />
           <p className="hint">{tr('Model tezligi: ma’lum kesh javoblari chiqarib tashlangan. Eski yozuvlarda kesh belgisi bo‘lmasligi mumkin.')}</p>
           <OrStatus />
           <ToolHealth />

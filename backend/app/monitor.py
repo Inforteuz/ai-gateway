@@ -226,6 +226,35 @@ def _pct(values: list[int], p: float) -> int | None:
     return values[min(len(values) - 1, int(round(p * (len(values) - 1))))]
 
 
+def _route_latencies(rows):
+    from .attribution import unpack
+    groups = {}
+    measured = []
+    for row in rows:
+        meta = unpack(row["attribution"])
+        if meta.get("cache_hit") is True:
+            continue
+        measured.append(row)
+        requested = meta.get("requested_model") or row["model"]
+        key = (requested, meta.get("route_model") or row["model"], meta.get("client") or "other")
+        bucket = groups.setdefault(key, {"queue": [], "first": [], "total": [], "fallbacks": 0})
+        bucket["total"].append(row["latency_ms"])
+        for name, field in (("queue", "queue_ms"), ("first", "first_output_ms")):
+            value = meta.get(field)
+            if type(value) is int and value >= 0:
+                bucket[name].append(value)
+        if row["error"] == "fallback_model" or meta.get("route_reason") in ("upstream_failure", "fallback"):
+            bucket["fallbacks"] += 1
+    routes = sorted(groups.items(), key=lambda pair: (-len(pair[1]["total"]), pair[0]))[:24]
+    return measured, [
+        {"model": model, "route": route, "client": client, "requests": len(stats["total"]),
+         "queue_p95": _pct(stats["queue"], .95), "first_output_p95": _pct(stats["first"], .95),
+         "first_output_samples": len(stats["first"]), "total_p95": _pct(stats["total"], .95),
+         "fallbacks": stats["fallbacks"]}
+        for (model, route, client), stats in routes
+    ]
+
+
 def quality(db: Database, since: int, until: int | None = None) -> dict:
     until = until or now() + 1
     t = db.one(
@@ -235,10 +264,9 @@ def quality(db: Database, since: int, until: int | None = None) -> dict:
     cats = {r["category"]: r["n"] for r in db.all(
         "SELECT category, COUNT(*) n FROM usage_logs WHERE category IS NOT NULL AND created_at>=? AND created_at<? GROUP BY category",
         (since, until))}
-    lat = db.all("""SELECT latency_ms, ttfb_ms, attribution FROM usage_logs WHERE category IS NULL AND latency_ms IS NOT NULL
+    lat = db.all("""SELECT model, error, latency_ms, ttfb_ms, attribution FROM usage_logs WHERE category IS NULL AND latency_ms IS NOT NULL
                     AND created_at>=? AND created_at<? ORDER BY id DESC LIMIT 20000""", (since, until))
-    from .attribution import unpack
-    measured = [r for r in lat if unpack(r["attribution"]).get("cache_hit") is not True]
+    measured, routes = _route_latencies(lat)
     total, ok = t["n"], t["ok"] or 0
     platform = cats.get("platform", 0)
     return {
@@ -248,7 +276,7 @@ def quality(db: Database, since: int, until: int | None = None) -> dict:
         "reliability": round(100.0 * ok / (ok + platform), 2) if (ok + platform) else None,
         "by_category": [{"category": k, "label": CATEGORY_LABELS[k], "count": cats.get(k, 0)}
                         for k in ("platform", "billing", "limits", "client", "cancelled")],
-        "cache_hits_in_latency_sample": len(lat) - len(measured), "latency_samples": len(measured),
+        "cache_hits_in_latency_sample": len(lat) - len(measured), "latency_samples": len(measured), "routes": routes,
         "latency_p50": _pct([r["latency_ms"] for r in measured], 0.5), "latency_p95": _pct([r["latency_ms"] for r in measured], 0.95),
         "ttfb_p50": _pct([r["ttfb_ms"] for r in measured if r["ttfb_ms"] is not None], 0.5),
     }

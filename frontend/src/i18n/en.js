@@ -119,6 +119,15 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Notifications",
+  "latency.routes": "Latency by route",
+  "latency.model": "Requested model",
+  "latency.route": "Serving model",
+  "latency.client": "Client",
+  "latency.sample": "Samples",
+  "latency.queue": "Queue p95",
+  "latency.first": "First output p95 · samples",
+  "latency.total": "Total p95",
+  "latency.fallbacks": "Fallbacks",
   "promptCache.read": "Cache-read input tokens",
   "promptCache.write": "Cache-write input tokens",
   "promptCache.readCount": "{n} tokens read from cache",

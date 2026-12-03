@@ -249,3 +249,24 @@ def test_public_outage_reasons_are_codes(env):
     text = json.dumps(incs).lower()
     for hidden in ("ollama", "tunnel", "gpu", "tier"):
         assert hidden not in text, hidden
+
+
+def test_route_latency_separates_clients_routes_and_missing_first_output():
+    import json
+    from app.monitor import _route_latencies
+
+    def row(route, client, **meta):
+        return {"model": "public", "latency_ms": 200, "error": None,
+                "attribution": json.dumps({"route_model": route, "client": client, **meta})}
+
+    measured, routes = _route_latencies([
+        row("primary", "codex", first_output_ms=70, queue_ms=20),
+        row("primary", "codex", queue_ms=30),
+        row("reserve", "codex", route_reason="upstream_failure", first_output_ms=160),
+        row("primary", "claude", first_output_ms=42),
+        row("primary", "codex", cache_hit=True, first_output_ms=1),
+    ])
+    assert len(measured) == 4
+    codex = next(r for r in routes if r["client"] == "codex" and r["route"] == "primary")
+    assert (codex["requests"], codex["first_output_p95"], codex["first_output_samples"], codex["queue_p95"]) == (2, 70, 1, 30)
+    assert next(r for r in routes if r["route"] == "reserve")["fallbacks"] == 1

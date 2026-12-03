@@ -119,6 +119,15 @@ export default {
 
   // ---------- notifications ----------
   "shell.adminNotifications": "Bildirishnomalar",
+  "latency.routes": "Yo‘nalishlar bo‘yicha tezlik",
+  "latency.model": "So‘ralgan model",
+  "latency.route": "Javob bergan model",
+  "latency.client": "Klient",
+  "latency.sample": "O‘lchovlar",
+  "latency.queue": "Navbat p95",
+  "latency.first": "Birinchi bo‘lak p95 · o‘lchovlar",
+  "latency.total": "Jami p95",
+  "latency.fallbacks": "Zaxiraga o‘tish",
   "promptCache.read": "Keshdan o‘qilgan kirish tokenlari",
   "promptCache.write": "Keshga yozilgan kirish tokenlari",
   "promptCache.readCount": "Keshdan {n} token o‘qildi",
