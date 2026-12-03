@@ -4,6 +4,9 @@ import { api } from '../../api.js'
 import { Empty, ErrorNote, Loading, Modal, useLoad, useToast } from '../../components/ui.jsx'
 import { fmtAgo, fmtClock, fmtDateTime, fmtDuration } from '../../format.js'
 
+// A limit ends today (clock is enough); a dated suspension can be a week away (date too).
+const fmtReset = (ts) => (ts - Date.now() / 1000 > 20 * 3600 ? fmtDateTime(ts) : fmtClock(ts))
+
 // Cluster browser instances: status and control without opening VNC.
 // No action restarts instansiya — login cookies are preserved.
 
@@ -82,7 +85,7 @@ const COOL = {
 function tabNote(t) {
   if (t.attention) return null
   if (t.notice?.kind === 'limit' || (t.cooldown_reason === 'quota' && t.cooldown_until)) {
-    return t.cooldown_until ? tr("Limit · {v0} da tiklanadi", { v0: fmtClock(t.cooldown_until) }) : tr('Limit')
+    return t.cooldown_until ? tr("Limit · {v0} da tiklanadi", { v0: fmtReset(t.cooldown_until) }) : tr('Limit')
   }
   if (t.cooldown_left > 0) {
     return tr("Dam: {v0} · {v1}", { v0: fmtDuration(t.cooldown_left), v1: tr(COOL[t.cooldown_reason] || t.cooldown_reason || '') })
@@ -287,7 +290,7 @@ function InstanceCard({ it, vncEnabled, threshold, onDone }) {
         {it.flow_missing && (
           <button type="button" className="btn btn--small" disabled={busy} onClick={() => run('reopen-flow')}
                   title={tr("Shu brauzerda yangi Flow tabi ochiladi — brauzer qayta ishga tushmaydi")}>
-            {tr(pending === 'reopen-flow' ? tr("Ochilmoqda…") : tr("Flow tabini ochish"))}
+            {pending === 'reopen-flow' ? tr("Ochilmoqda…") : tr("Flow tabini ochish")}
           </button>
         )}
         {cleanup && (
@@ -384,7 +387,7 @@ function AttentionPanel({ items, vncEnabled }) {
           <span>{tr("Limitda:")}</span>{' '}
           {limits.map(({ it, t }, i) => (
             <span key={`${it.instance}-${t.tab_id}`} className="nowrap">
-              #{it.instance} {modelName(t.model)}{t.cooldown_until ? ` · ${fmtClock(t.cooldown_until)}` : ''}{i < limits.length - 1 ? ', ' : ''}
+              #{it.instance} {modelName(t.model)}{t.cooldown_until ? ` · ${fmtReset(t.cooldown_until)}` : ''}{i < limits.length - 1 ? ', ' : ''}
             </span>
           ))}
           <span className="dim"> {tr("— vaqti kelganda o'zi tiklanadi.")}</span>

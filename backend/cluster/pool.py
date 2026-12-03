@@ -309,6 +309,13 @@ class WorkerTab:
         n = self.notice
         return bool(n and n.get("kind") == "dialog" and n.get("modal"))
 
+    def resting_on_limit(self, now: Optional[float] = None) -> bool:
+        """The page shows a limit with a reset time still ahead, and the tab rests for it."""
+        now = time.time() if now is None else now
+        n = self.notice
+        return bool(n and n.get("kind") == "limit" and self.needs_attention == "quota"
+                    and now < self.cooldown_until)
+
     def apply_notice(self, notice: Optional[Dict[str, Any]], now: Optional[float] = None) -> None:
         """Apply what the page shows besides the session (adapter.page_notice).
 
@@ -326,7 +333,8 @@ class WorkerTab:
             return
         reset = notice.get("reset_at")
         left = (reset - now) if isinstance(reset, (int, float)) else None
-        seconds = int(left) + 60 if left is not None and 0 < left <= 36 * 3600 else cfg.QUOTA_COOLDOWN
+        # A banner time is under a day away; a dated suspension (DeepSeek) can be a week.
+        seconds = int(left) + 60 if left is not None and 0 < left <= 15 * 86400 else cfg.QUOTA_COOLDOWN
         target = now + seconds
         if self.needs_attention == "quota" and abs(self.cooldown_until - target) < 120:
             return  # already resting until then: no new cooldown and no log line per sweep
@@ -425,6 +433,10 @@ class WorkerTab:
             self.set_cooldown(cfg.CHALLENGE_COOLDOWN, reason="probe:captcha")
             serialize_account(self.account_key, "probe:captcha")
             log.warning("bot check model=%s port=%d, operator needed", self.model_name, self.browser_port)
+        elif reason in ("login_required", "no_chat_input") and self.resting_on_limit():
+            # The page shows a dated limit/suspension instead of the input: it ends by
+            # itself (apply_notice set the rest), so it is not a login for the owner.
+            pass
         elif reason in ("login_required", "no_chat_input"):
             self.needs_attention = "login"
             self.set_cooldown(cfg.LOGIN_COOLDOWN, reason=f"probe:{reason}")

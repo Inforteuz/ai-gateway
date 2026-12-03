@@ -199,6 +199,9 @@ READ_TEXT_JS = r"""
 #    messages is skipped, so a question that quotes the banner is not a limit.
 #    The reset time is turned into a timestamp inside the page, in the browser's
 #    own time zone, which is the zone the banner is written in.
+#    A dated suspension counts as a limit too: DeepSeek writes "Due to violation of user
+#    policies, your account has been suspended until December 9, 2026 19:11" in place of
+#    the composer (prod 2026-12-03, #6/#15). It ends by itself, so it is not an owner task.
 # 2) An open dialog: a provider notice, an agreement waiting for "Принять", a
 #    first-run screen. Measured on prod 2026-12-03: Flow's consent and privacy
 #    screens on two accounts and a ChatGPT memory notice, all on tabs whose session
@@ -214,7 +217,18 @@ PAGE_NOTICE_JS = r"""
   };
   const CHAT = 'model-response, user-query, message-content, .markdown, [data-message-author-role], .ds-markdown, .chat-message, [class*="message-content" i]';
   const LIMIT = /(достигнут лимит|limit reached|limitga yetdingiz)\s*[·•.,:-]?\s*(сбросится|resets?|yangilanadi)\s*(?:в|at)?\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?/i;
+  const SUSPEND = /(?:suspended|restricted|banned|blocked|заблокирован\S*)\s+(?:until|до)\s+([A-Za-z]+\.? \d{1,2},? \d{4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:[ap]\.?m\.?)?)/i;
   const body = document.body ? (document.body.innerText || '') : '';
+  if (SUSPEND.test(body)) {
+    let best = null;   // the innermost element: its text is the notice, not the sidebar around it
+    for (const e of document.querySelectorAll('div, span, p, section, footer, aside')) {
+      const t = clean(e.innerText);
+      if (t.length > 300 || !SUSPEND.test(t) || e.closest(CHAT) || e.querySelector(CHAT) || !vis(e)) continue;
+      const at = Date.parse(t.match(SUSPEND)[1].replace(/,(?=\s+\d{1,2}:)/, ''));
+      if (Number.isFinite(at) && (!best || t.length < best.text.length)) best = {text: t, at};
+    }
+    if (best) return {kind: 'limit', text: best.text.slice(0, 160), reset_at: Math.round(best.at / 1000)};
+  }
   if (LIMIT.test(body)) {
     for (const e of document.querySelectorAll('div, span, p, section, footer, aside')) {
       const t = clean(e.innerText);

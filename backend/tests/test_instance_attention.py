@@ -20,6 +20,7 @@ from cluster import pool as pool_mod
 from cluster import settings as ccfg
 from cluster.adapters.base_adapter import PAGE_NOTICE_JS, BaseAIAdapter
 from cluster.adapters.chatgpt_adapter import ChatGPTAdapter
+from cluster.adapters.deepseek_adapter import DeepSeekAdapter
 from cluster.adapters.flow_adapter import FLOW_HOME, FlowAdapter
 from cluster.adapters.gemini_adapter import GeminiAdapter
 
@@ -78,6 +79,29 @@ def test_quota_found_by_a_request_ends_with_its_cooldown():
     pool_mod._ACCOUNT_BLOCKED[w.account_key] = (over, w.cooldown_reason)
     w.apply_probe(True, "ok")
     assert w.needs_attention is None and w.is_available()
+
+
+SUSPENDED = {"kind": "limit", "text": "Due to violation of user policies, your account has been suspended "
+                                      "until December 9, 2026 19:11. If you have any questions, please Contact us ."}
+
+
+def test_dated_suspension_rests_without_asking_the_owner():
+    # Prod 2026-12-03 (#6/#15): DeepSeek shows the suspension in place of the input, the probe
+    # says no_chat_input, and the owner got "needs attention" every sweep for days.
+    w = fresh(make_worker(9228, DeepSeekAdapter(), "deepseek"))
+    now = time.time()
+    w.apply_notice({**SUSPENDED, "reset_at": int(now + 6 * 86400)}, now=now)
+    w.apply_probe(False, "no_chat_input")
+    assert w.needs_attention == "quota" and not w.is_available()
+    assert abs(w.cooldown_until - (now + 6 * 86400 + 60)) < 3     # a week away is still its own time
+    assert inst.attention_code(w) is None
+    assert inst.snapshot(make_pool(w, ports=(9228,)))[0]["attention"] == []
+    # once the time passes and the page has no notice, a dead input is the owner's again
+    w.apply_notice(None)
+    w._cooldown_until = 0.0
+    pool_mod._ACCOUNT_BLOCKED.pop(w.account_key, None)
+    w.apply_probe(False, "no_chat_input")
+    assert w.needs_attention == "login" and inst.attention_code(w) == "no_chat_input"
 
 
 def test_limit_seen_again_does_not_restart_the_cooldown():

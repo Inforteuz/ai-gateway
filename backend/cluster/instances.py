@@ -121,6 +121,8 @@ def attention_code(w: WorkerTab) -> Optional[str]:
     failed = bool(probe) and not probe.get("ok")
     if w.needs_attention == "captcha" or reason == "captcha":
         return "captcha"
+    if w.resting_on_limit():
+        return None    # e.g. DeepSeek "suspended until December 9, 2026 19:11": ends by itself
     if failed and reason in ("flow_not_onboarded", "flow_restricted"):
         return reason
     if w.needs_attention == "login" and reason == "no_chat_input":
