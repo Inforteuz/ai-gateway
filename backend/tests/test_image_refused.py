@@ -195,3 +195,4 @@ def test_refusal_log_contains_only_the_reason_code(caplog, notice, reason):
     marker = "private fixture text"
     _log_image_refusal("gemini", 9222, f"{notice} {marker}")
     assert caplog.messages[-1] == f"image refused model=gemini port=9222 reason={reason}"
+

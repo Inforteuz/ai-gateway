@@ -229,6 +229,7 @@ class WorkerTab:
         self.image_refusals = 0
         self.image_parked_until = 0.0
         self.warm_since = 0.0   # when a pre-opened clean chat was prepared (0 = none)
+        self.prewarm_task: Optional[asyncio.Task] = None   # the running preparation, if any
         self._last_variant: Optional[str] = None
         # Anti-bot: when the last request finished. The hourly count is kept
         # per account (`_ACCOUNT_HOURLY`), since one account may have several
@@ -655,6 +656,11 @@ class WorkerTab:
                     await self.adapter.quiet_page(ws)
                     if await self.adapter.is_fresh_chat(ws):
                         self.warm_since = time.time()
+            except asyncio.CancelledError:
+                # A waiting request took the tab (ClusterBalancer._stop_prewarm): the page is in an
+                # unknown state, so no warm chat is claimed
+                self.warm_since = 0.0
+                raise
             except Exception as e:
                 self.warm_since = 0.0
                 log.debug("prewarm skipped model=%s: %s", self.model_name, e)

@@ -320,6 +320,19 @@ class ClusterBalancer:
         finally:
             self._waiting[model] = max(0, self._waiting.get(model, 1) - 1)
 
+    @staticmethod
+    def _stop_prewarm(workers: Sequence[WorkerTab]) -> None:
+        """Cancel the clean-chat preparation of these tabs so a waiting request gets them at once.
+
+        MEASURED 2026-12-04 (72 h): Gemini dispatch waited 75 s at p95 while prewarm ran on 5 of 8
+        answers; a queued request found the tab locked by the preparation for the next request."""
+        for w in workers:
+            task = getattr(w, "prewarm_task", None)
+            if task is not None and not task.done():
+                task.cancel()
+                runmeta.get()["prewarm_stopped"] = runmeta.get().get("prewarm_stopped", 0) + 1
+                log.info("prewarm stopped for a waiting request model=%s port=%d", w.model_name, w.browser_port)
+
     def _remaining(self, t0: float) -> float:
         """Seconds left of the overall request deadline."""
         return cfg.REQUEST_DEADLINE - (time.monotonic() - t0)
@@ -449,6 +462,9 @@ class ClusterBalancer:
             if worker is None:
                 waited_busy = True
                 async with self._queue_slot(requested_model):
+                    # A tab busy only preparing a clean chat for "the next request" is held for
+                    # this one: stop the preparation, the request checks the page itself.
+                    self._stop_prewarm(candidates)
                     while time.monotonic() < queue_deadline:
                         await asyncio.sleep(min(0.05, max(0, queue_deadline - time.monotonic())))
                         ready = [w for w in untried(requested_model) if not _is_busy(w)]
@@ -554,9 +570,11 @@ class ClusterBalancer:
                     worker.lock.release()
                 dispatch_lock.release()
                 _release_claim(worker)
-                # SPEED: prepare a clean chat in the background for the next request (skipped if queued)
-                if cfg.PREWARM_ENABLED and hasattr(worker, "prewarm"):
-                    asyncio.get_event_loop().create_task(worker.prewarm())
+                # SPEED: prepare a clean chat in the background for the next request; not when a
+                # request is already waiting for this model, which would wait for the preparation
+                if (cfg.PREWARM_ENABLED and hasattr(worker, "prewarm")
+                        and not any(self._waiting.get(m) for m in (requested_model, worker.model_name, "auto"))):
+                    worker.prewarm_task = asyncio.get_event_loop().create_task(worker.prewarm())
 
         if refused_by:
             # An account refused and no other account could take it (none left, or the
