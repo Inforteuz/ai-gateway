@@ -181,3 +181,17 @@ def test_a_used_up_account_is_a_limit_not_a_refusal(monkeypatch):
     tab = _Tab(19907, "gem-q", "gemini", "ws://unused", SimpleNamespace())
     assert asyncio.run(tab._quota_now("a red apple on a table")) == "достигнут лимит"
     assert asyncio.run(tab._quota_now("Достигнут лимит — что это значит?")) is None   # the user's own words
+
+
+@pytest.mark.parametrize(("notice", "reason"), [
+    ("Please verify your age.", "age"),
+    ("Недоступно в вашем регионе.", "region"),
+    ("Bu kontent qoidalariga mos kelmaydi.", "content"),
+    ("I could not draw that.", "unknown"),
+])
+def test_refusal_log_contains_only_the_reason_code(caplog, notice, reason):
+    from cluster.pool import _log_image_refusal
+
+    marker = "private fixture text"
+    _log_image_refusal("gemini", 9222, f"{notice} {marker}")
+    assert caplog.messages[-1] == f"image refused model=gemini port=9222 reason={reason}"

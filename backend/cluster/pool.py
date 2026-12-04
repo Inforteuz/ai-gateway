@@ -112,6 +112,17 @@ def classify_response(text: str, prompt_text: str = "") -> tuple[str, str]:
     return CLASS_OK, ""
 
 
+def _log_image_refusal(model: str, port: int, text: str) -> None:
+    notice = text[:2048].casefold()
+    reasons = (
+        ("age", ("verify your age", "age verification", "under 18", "возраст", "yoshingiz")),
+        ("region", ("your region", "your country", "your location", "регион", "вашей стране", "hududingiz")),
+        ("content", ("content policy", "safety policy", "community guidelines", "правила контента", "kontent qoidalari")),
+    )
+    reason = next((kind for kind, terms in reasons if any(term in notice for term in terms)), "unknown")
+    log.warning("image refused model=%s port=%d reason=%s", model, port, reason)
+
+
 def is_degenerate_response(text: str) -> bool:
     """Detect a non-answer (CAPTCHA, empty, punctuation only).
 
@@ -904,9 +915,7 @@ class WorkerTab:
                     said = await self.adapter.read_response(ws, timeout=cfg.IMAGE_TEXT_TIMEOUT) or ""
                     if (classify_response(said, prompt_text)[0] == CLASS_OK
                             and not await self._quota_now(prompt_text)):
-                        # The words tell a request refusal from an account one (age check, region)
-                        log.warning("%s (port %d) answered the image request with text: %r",
-                                    self.model_name, self.browser_port, " ".join(said.split())[:200])
+                        _log_image_refusal(self.model_name, self.browser_port, said)
                         raise ImageRefused(f"{self.model_name}: the provider refused the image request")
                 # Image endpoints discard the text, so waiting for it is wasted time
                 text = "" if meta.get("image_only") else await self.adapter.read_response(
