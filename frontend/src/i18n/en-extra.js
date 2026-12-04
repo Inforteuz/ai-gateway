@@ -2251,5 +2251,16 @@ export default {
   "Ekran sozlanmagan: serverda ekran paroli berilmagan.": "The screen is not set up: no screen password on the server.",
   "sessiya joyida": "session is fine",
   "qayta yuklandi, sessiya joyida": "reloaded, session is fine",
-  "oyna oldinga chiqarildi": "window brought to the front"
+  "oyna oldinga chiqarildi": "window brought to the front",
+  "Bloklash": "Block",
+  "Blokdan chiqarish": "Unblock",
+  "Akkaunt bloklandi": "Account blocked",
+  "Akkaunt blokdan chiqarildi": "Account unblocked",
+  "{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.": "Block {v0}? They will not be able to sign in to the platform (password, Google or Telegram), every API key will be revoked and their sessions ended. History and balance are kept — you can unblock later.",
+  "Hisobingiz bloklangan. Administrator bilan bog'laning.": "Your account has been blocked. Contact the administrator.",
+  "Hisob bloklangan. Administrator bilan bog'laning.": "Account blocked. Contact the administrator.",
+  "Bu akkaunt allaqachon bloklangan.": "This account is already blocked.",
+  "O'z akkauntingizni bloklab bo'lmaydi.": "You cannot block your own account.",
+  "Oxirgi faol administratorni bloklab bo'lmaydi.": "The last active administrator cannot be blocked.",
+  "Bu akkaunt bloklanmagan.": "This account is not blocked."
 }

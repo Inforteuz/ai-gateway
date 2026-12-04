@@ -2251,5 +2251,16 @@ export default {
   "Ekran sozlanmagan: serverda ekran paroli berilmagan.": "Экран не настроен: на сервере не задан пароль экрана.",
   "sessiya joyida": "сессия на месте",
   "qayta yuklandi, sessiya joyida": "перезагружено, сессия на месте",
-  "oyna oldinga chiqarildi": "окно выведено вперёд"
+  "oyna oldinga chiqarildi": "окно выведено вперёд",
+  "Bloklash": "Заблокировать",
+  "Blokdan chiqarish": "Разблокировать",
+  "Akkaunt bloklandi": "Аккаунт заблокирован",
+  "Akkaunt blokdan chiqarildi": "Аккаунт разблокирован",
+  "{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.": "Заблокировать {v0}? Пользователь не сможет войти на платформу (ни по паролю, ни через Google или Telegram), все API-ключи будут отозваны, сессии — разорваны. История и баланс сохранятся — позже можно разблокировать.",
+  "Hisobingiz bloklangan. Administrator bilan bog'laning.": "Ваш аккаунт заблокирован. Обратитесь к администратору.",
+  "Hisob bloklangan. Administrator bilan bog'laning.": "Аккаунт заблокирован. Обратитесь к администратору.",
+  "Bu akkaunt allaqachon bloklangan.": "Этот аккаунт уже заблокирован.",
+  "O'z akkauntingizni bloklab bo'lmaydi.": "Нельзя заблокировать собственный аккаунт.",
+  "Oxirgi faol administratorni bloklab bo'lmaydi.": "Нельзя заблокировать последнего активного администратора.",
+  "Bu akkaunt bloklanmagan.": "Этот аккаунт не заблокирован."
 }

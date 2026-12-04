@@ -120,6 +120,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Database = De
         limiter.hit(("ip", ip))
         limiter.hit(("email", email))
         raise ApiError(401, "invalid_credentials", "Email yoki parol noto'g'ri.", "authentication_error")
+    if row["status"] == "blocked":
+        raise ApiError(403, "account_blocked", "Hisobingiz bloklangan. Administrator bilan bog'laning.",
+                       "permission_error")
     if row["status"] != "active":
         raise ApiError(403, "account_suspended", "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.",
                        "permission_error")

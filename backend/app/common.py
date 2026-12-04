@@ -45,6 +45,7 @@ API_ERRORS_EN = {
     "invalid_api_key": "The API key is not valid.",
     "revoked_api_key": "This API key has been revoked.",
     "account_suspended": "This account is suspended.",
+    "account_blocked": "This account is blocked.",
     "forbidden": "This key is not allowed to use that.",
     # model
     "model_not_found": "The requested model does not exist.",

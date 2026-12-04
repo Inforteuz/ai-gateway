@@ -267,6 +267,9 @@ def link_or_create(db, *, provider: str, external_id: str, email: str, name: str
                                "authentication_error")
 
         if row is not None:
+            if row["status"] == "blocked":
+                raise ApiError(403, "account_blocked",
+                               "Hisobingiz bloklangan. Administrator bilan bog'laning.", "permission_error")
             if row["status"] != "active":
                 raise ApiError(403, "account_suspended",
                                "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.", "permission_error")

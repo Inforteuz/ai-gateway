@@ -125,6 +125,45 @@ def archive_user(user_id: int, admin=Depends(require_admin), db: Database = Depe
     return {"ok": True}
 
 
+@router.post("/users/{user_id}/block")
+def block_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
+    """Shuts an account out of the platform: no sign-in (password or OAuth), no API, every key
+    revoked, every session dropped. It stays in the list, marked blocked, with its history."""
+    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+    if row is None:
+        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+    if row["status"] == "blocked":
+        raise ApiError(400, "already_blocked", "Bu akkaunt allaqachon bloklangan.")
+    if user_id == admin["id"]:
+        raise ApiError(400, "self_block", "O'z akkauntingizni bloklab bo'lmaydi.")
+    if row["role"] == "admin" and row["status"] == "active" and _admin_count(db) <= 1:
+        raise ApiError(400, "last_admin", "Oxirgi faol administratorni bloklab bo'lmaydi.")
+    ts = now()
+    with db.tx() as c:
+        c.execute("UPDATE users SET status='blocked' WHERE id=?", (user_id,))
+        c.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE user_id=? AND status='active'",
+                  (ts, user_id))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    audit.record(db, admin=dict(admin), action="user_block", target=f"user:{user_id}", ok=True,
+                 detail=row["email"])
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/unblock")
+def unblock_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
+    """Lets a blocked account sign in again. Its keys stay revoked — new ones are made as usual."""
+    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+    if row is None:
+        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+    if row["status"] != "blocked":
+        raise ApiError(400, "not_blocked", "Bu akkaunt bloklanmagan.")
+    with db.tx() as c:
+        c.execute("UPDATE users SET status='active' WHERE id=?", (user_id,))
+    audit.record(db, admin=dict(admin), action="user_unblock", target=f"user:{user_id}", ok=True,
+                 detail=row["email"])
+    return {"ok": True}
+
+
 @router.post("/users/{user_id}/restore")
 def restore_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
     """Brings an archived account back. Its keys stay revoked — new ones are made as usual."""

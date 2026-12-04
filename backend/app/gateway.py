@@ -65,6 +65,8 @@ def lookup_key(db: Database, request: Request) -> dict:
 def _check_key(row) -> dict:
     if row["status"] != "active":
         raise ApiError(401, "revoked_api_key", "Bu API kalit bekor qilingan.", "authentication_error")
+    if row["user_status"] == "blocked":
+        raise ApiError(403, "account_blocked", "Hisob bloklangan. Administrator bilan bog'laning.", "permission_error")
     if row["user_status"] != "active":
         raise ApiError(403, "account_suspended", "Hisob to'xtatilgan. Administrator bilan bog'laning.", "permission_error")
     return dict(row)

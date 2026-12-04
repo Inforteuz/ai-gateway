@@ -2251,5 +2251,16 @@ export default {
   "Ekran sozlanmagan: serverda ekran paroli berilmagan.": "Ekran sozlanmagan: serverda ekran paroli berilmagan.",
   "sessiya joyida": "sessiya joyida",
   "qayta yuklandi, sessiya joyida": "qayta yuklandi, sessiya joyida",
-  "oyna oldinga chiqarildi": "oyna oldinga chiqarildi"
+  "oyna oldinga chiqarildi": "oyna oldinga chiqarildi",
+  "Bloklash": "Bloklash",
+  "Blokdan chiqarish": "Blokdan chiqarish",
+  "Akkaunt bloklandi": "Akkaunt bloklandi",
+  "Akkaunt blokdan chiqarildi": "Akkaunt blokdan chiqarildi",
+  "{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.": "{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.",
+  "Hisobingiz bloklangan. Administrator bilan bog'laning.": "Hisobingiz bloklangan. Administrator bilan bog'laning.",
+  "Hisob bloklangan. Administrator bilan bog'laning.": "Hisob bloklangan. Administrator bilan bog'laning.",
+  "Bu akkaunt allaqachon bloklangan.": "Bu akkaunt allaqachon bloklangan.",
+  "O'z akkauntingizni bloklab bo'lmaydi.": "O'z akkauntingizni bloklab bo'lmaydi.",
+  "Oxirgi faol administratorni bloklab bo'lmaydi.": "Oxirgi faol administratorni bloklab bo'lmaydi.",
+  "Bu akkaunt bloklanmagan.": "Bu akkaunt bloklanmagan."
 }

@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -153,6 +153,21 @@ MIGRATIONS: dict[int, list[str]] = {
     23: [],  # Client operation receipts in schema.sql.
     24: [],  # Playground image jobs in schema.sql.
     25: ["ALTER TABLE playground_image_jobs ADD COLUMN IF NOT EXISTS refund_managed BOOLEAN NOT NULL DEFAULT FALSE"],
+    # v26: 'blocked' for users (owner's call 2026-12-05). Unlike a pause ('suspended') a block
+    # revokes every key and stays visible in the list as blocked. Same CHECK swap as v7.
+    26: [
+        """DO $$
+        DECLARE r record;
+        BEGIN
+          FOR r IN SELECT conname FROM pg_constraint
+                   WHERE conrelid = 'users'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ILIKE '%status%'
+          LOOP
+            EXECUTE format('ALTER TABLE users DROP CONSTRAINT %I', r.conname);
+          END LOOP;
+          ALTER TABLE users ADD CONSTRAINT users_status_check
+            CHECK (status IN ('active','suspended','blocked','archived'));
+        END $$""",
+    ],
 }
 
 # Advisory lock key for the write queue ("SFDB"). Other processes on the same

@@ -124,6 +124,33 @@ def test_archive_hides_the_account_and_revokes_its_keys(env):
     assert "arxiv@test.uz" in emails()
 
 
+def test_block_shuts_the_account_out_and_keeps_it_listed(env):
+    """Owner's call 2026-12-05: a separate Block next to Pause — no sign-in, no API, keys revoked."""
+    add_user(env, email="blok-admin@test.uz", role="admin")
+    uid = add_user(env, email="blok@test.uz")
+    raw, _ = add_key(env, uid)
+    user = TestClient(env.app)
+    login(user, "blok@test.uz")
+    assert user.get("/portal/auth/me").json()["user"]["email"] == "blok@test.uz"
+    login(env.client, "blok-admin@test.uz")
+
+    assert env.client.post(f"/portal/admin/users/{uid}/block", headers=CSRF).status_code == 200
+    row = next(u for u in env.client.get("/portal/admin/users").json()["items"] if u["email"] == "blok@test.uz")
+    assert row["status"] == "blocked" and row["active_keys"] == 0     # still listed, keys revoked
+    assert user.get("/portal/auth/me").json()["user"] is None              # its session is gone
+    r = user.post("/portal/auth/login", json={"email": "blok@test.uz", "password": "parol-12345"}, headers=CSRF)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "account_blocked"
+    assert env.client.post("/v1/chat/completions", headers=bearer(raw), json={"model": "m", "messages": CHAT}).status_code in (401, 403)
+    assert env.client.post(f"/portal/admin/users/{uid}/block", headers=CSRF).status_code == 400
+
+    admin_id = next(u["id"] for u in env.client.get("/portal/admin/users").json()["items"] if u["email"] == "blok-admin@test.uz")
+    assert env.client.post(f"/portal/admin/users/{admin_id}/block", headers=CSRF).status_code == 400   # not oneself
+
+    assert env.client.post(f"/portal/admin/users/{uid}/unblock", headers=CSRF).status_code == 200
+    login(user, "blok@test.uz")
+    assert env.client.post(f"/portal/admin/users/{uid}/unblock", headers=CSRF).status_code == 400
+
+
 def test_v1_speaks_english_while_the_panel_stays_uzbek(env):
     """/v1 is read by other people's programs; the panel is read by its Uzbek operators."""
     uid = add_user(env, email="til@test.uz")
