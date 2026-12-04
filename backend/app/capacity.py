@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import deque
 
 from fastapi.concurrency import run_in_threadpool
 
@@ -101,9 +102,34 @@ def _in_share(affinity: bytes, lane: str, share: int) -> bool:
     return int.from_bytes(hashlib.sha256(affinity + lane.encode()).digest()[:8], "big") % 100 < share
 
 
+# A route that failed ROUTE_SICK_FAILS of its last ROUTE_WINDOW attempts sits out ROUTE_SICK_SECONDS.
+# MEASURED 2026-12-04 (72 h): Kimi Web failed 33 of 101 requests; two of its three connections had an
+# expired session (401) for a day, and each failure cost the user a wasted attempt before Claude
+# answered. One failure still means 30 s, as before.
+ROUTE_WINDOW = 10
+ROUTE_SICK_FAILS = 4
+ROUTE_SICK_SECONDS = 300
+
+
+def _outcomes(state, row_id: str) -> deque:
+    store = getattr(state, "route_outcomes", None)
+    if store is None:
+        store = state.route_outcomes = {}
+    return store.setdefault(row_id, deque(maxlen=ROUTE_WINDOW))
+
+
+def route_ready(state, row) -> bool:
+    """The route is not sitting out a backoff after its failures."""
+    return getattr(state, "route_backoff", {}).get(row["id"], 0) <= time.monotonic()
+
+
 def available_for_session(state, row) -> bool:
-    return (not state.ext_sem.locked()
-            and state.route_backoff.get(row["id"], 0) <= time.monotonic())
+    return not state.ext_sem.locked() and route_ready(state, row)
+
+
+def route_ok(state, row) -> None:
+    if row.get("provider") in ("omni", "pool", "external"):
+        _outcomes(state, row["id"]).append(True)
 
 
 def route_failed(state, row, exc):
@@ -112,8 +138,16 @@ def route_failed(state, row, exc):
     if exc.status not in (429, 502, 503, 504):
         return
     now = time.monotonic()
+    outcomes = _outcomes(state, row["id"])
+    outcomes.append(False)
+    seconds = 5 if exc.code == "server_busy" else 30
+    if list(outcomes).count(False) >= ROUTE_SICK_FAILS:
+        seconds = max(seconds, ROUTE_SICK_SECONDS)
+        outcomes.clear()          # a fresh window when it comes back
+        log.warning("route %s failed %d of its last %d attempts: out for %ds",
+                    row["id"], ROUTE_SICK_FAILS, ROUTE_WINDOW, seconds)
     state.route_backoff = {model: until for model, until in state.route_backoff.items() if until > now}
-    state.route_backoff[row["id"]] = now + (5 if exc.code == "server_busy" else 30)
+    state.route_backoff[row["id"]] = now + seconds
 
 
 def omni_balance_turn(settings, affinity=None) -> bool:
@@ -238,11 +272,12 @@ def kiro_row(db, model):
 
 
 async def claude_kimi_target(db, settings, model, tools: bool = False, *,
-                            affinity=None, available=None) -> tuple[dict, str] | None:
+                            affinity=None, available=None, healthy=None) -> tuple[dict, str] | None:
     """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
     hourly cap ("claude_limit") or it is the stand-in's round-robin turn ("kiro_share" /
     "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
-    Kimi. A failure there goes back to the Claude row (gateway sets fallback_to)."""
+    Kimi. A failure there goes back to the Claude row (gateway sets fallback_to). `healthy` keeps a
+    stand-in that is sitting out its failures (route_ready) out even over the hourly cap."""
     name = (settings.get("claude_kimi_model") or "").strip()
     if not name or not claude_family(model) or not on_subscription(model) or not omni_ready(settings):
         return None
@@ -257,16 +292,19 @@ async def claude_kimi_target(db, settings, model, tools: bool = False, *,
         reason = "share"
     else:
         return None
+
+    def fits(row) -> bool:
+        return bool(row) and (available is None or available(row)) and (healthy is None or healthy(row))
     row = await run_in_threadpool(kiro_row, db, model)
-    if row and (available is None or available(row)):
+    if fits(row):
         return dict(row), "kiro_share" if reason == "share" else reason
     web = (settings.get("claude_kimi_web_model") or "").strip()
     if web and not tools and kimi_web_turn(settings, affinity):
         row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))
-        if row and (available is None or available(row)):
+        if fits(row):
             return dict(row), "kimi_web_share" if reason == "share" else reason
     row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    if row and (available is None or available(row)):
+    if fits(row):
         return dict(row), "kimi_share" if reason == "share" else reason
     return None
 

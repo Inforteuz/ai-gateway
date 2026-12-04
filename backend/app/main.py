@@ -118,6 +118,7 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     s.open_tickets = set()
     s.image_wakeup = asyncio.Event()
     s.route_backoff = {}
+    s.route_outcomes = {}
     s.vnc_tickets = TicketStore()  # admin VNC: one-time tickets (the backend is a single process)
     s.rpm = SlidingWindow(60)
     s.auth_limiter = SlidingWindow(15 * 60)

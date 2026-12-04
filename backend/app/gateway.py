@@ -520,6 +520,7 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
         raise
     try:
         response = await _execute(request, endpoint, ticket, body, model, max_out, stream)
+        capacity.route_ok(state, model)
     except ApiError as exc:
         capacity.route_failed(state, model, exc)
         covers_private = False
@@ -828,7 +829,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "omni"
             and not count_attachments(body) and not has_images(body)):
         picked = await capacity.claude_kimi_target(db, settings, model, tools=bool(body.get("tools")),
-                                                  affinity=affinity, available=available)
+                                                  affinity=affinity, available=available,
+                                                  healthy=lambda row: capacity.route_ready(state, row))
         if picked:
             kimi, reason = picked
             source = price_source or model
