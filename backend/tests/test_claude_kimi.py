@@ -300,3 +300,24 @@ def test_explicit_session_leaves_a_failed_alternate(env):
     assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
     assert len(calls["models"]) == 3 and calls["models"][1] == calls["models"][2]
     assert calls["models"][0].startswith("kimi-coding/")
+
+
+def test_a_real_claude_row_answers_long_outputs_and_the_stand_in_keeps_the_cap(env):
+    # 2026-12-04: Claude Desktop wrote one HTML file with the Write tool, hit 16384 output tokens
+    # after 175 s and got a cut-off call. Real Claude rows take up to claude_max_tokens.
+    seen = []
+    calls, key = _env(env, share="0", cap="0")
+    original = env.app.state.ext_http
+
+    async def capture(request):
+        seen.append(json.loads(request.content))
+        return await original._transport.handle_async_request(request)
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(capture), base_url="http://ext")
+    env.db.set_setting("claude_max_tokens", "32000")
+    body = {"model": "claude-sonnet-5-5", "max_tokens": 30000, "messages": [{"role": "user", "content": "write a long page"}]}
+    assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
+    assert seen[-1]["max_tokens"] == 30000
+    env.db.set_setting("claude_kimi_share", "100")
+    assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
+    assert seen[-1]["model"] == "kimi-coding/k3.1-pro" and seen[-1]["max_tokens"] == 16384

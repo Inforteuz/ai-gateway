@@ -103,6 +103,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "status_public_since": "2026-10-20",
     "default_max_tokens": "4096",   # when max_tokens is not given
     "max_max_tokens": "16384",      # upper bound for max_tokens
+    # Real Claude rows (not the -zaxira stand-ins) answer up to this many tokens (2026-12-04: Claude
+    # Desktop writing one HTML file with the Write tool hit 16384 after 175 s and got a cut-off call).
+    "claude_max_tokens": "32000",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.

@@ -866,6 +866,11 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if quota is not None and quota.exhausted:
             raise free_limit_error(quota)
     default_max, hard_max = int(settings["default_max_tokens"]), int(settings["max_max_tokens"])
+    if capacity.claude_family(model):
+        try:
+            hard_max = max(hard_max, int(settings.get("claude_max_tokens") or 0))
+        except ValueError:
+            pass
     requested = body.get("max_tokens", body.get("max_completion_tokens"))
     # The Responses API's own default for an omitted max_output_tokens is "up to the model's limit";
     # Codex never sends it. With the generic 4096 default a thinking model spent the whole budget on
