@@ -18,7 +18,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
+from . import admission, capacity, identity_guard, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -169,6 +169,7 @@ class Ticket:
     # output is the moment it arrived, so first_output_ms = ttfb_ms (2026-12-05: only 113 of 1 439
     # requests had a first-output figure; the rest never streamed one).
     whole_answer: bool = False
+    shown_name: str = ""         # the model name the user sees; answers never name what serves them
 
     def release_ext(self) -> None:
         if self.ext_held:
@@ -1222,6 +1223,16 @@ def _scrub(obj: dict, public_model: str) -> dict:
     return obj
 
 
+def _guard_answer(data, ticket: Ticket) -> None:
+    """A whole chat answer: its text never names the model, maker or service behind it."""
+    if not ticket.shown_name or not isinstance(data, dict):
+        return
+    guard = identity_guard.Guard(ticket.shown_name)
+    for ch in data.get("choices") or []:
+        if isinstance(ch, dict) and isinstance(ch.get("message"), dict):
+            identity_guard.mask_message(ch["message"], guard)
+
+
 async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, model, max_out: int, stream: bool):
     state = request.app.state
     request_id = ticket.request_id
@@ -1236,6 +1247,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         pinned_variant = catalog.forced_variant(model["id"])
         catalog_name = model.get("catalog_name") or (model["display_name"] if pinned_variant else None)
         identity = branding.catalog_identity_note(catalog_name) if catalog_name else None
+        if endpoint == "chat/completions":
+            ticket.shown_name = identity_guard.visible_name(model)
         fast = (endpoint == "chat/completions"
                 and not pinned_variant
                 and not (identity and fastpath.is_identity(body))
@@ -1280,7 +1293,13 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
                 model["provider"] in ("local", "pool", "omni")
                 or (model["provider"] == "external" and not model.get("listed"))
                 or (identity and model["provider"] != "cluster")):
-            payload["messages"] = branding.with_identity(payload.get("messages"), identity or branding.own_identity_note(model))
+            note = identity or branding.own_identity_note(model) or branding.IDENTITY_NOTE
+            payload["messages"] = branding.with_identity(payload.get("messages"), note)
+            # A question about the model itself also gets the note in front of it: persona-bearing
+            # upstreams weigh that turn over a system message. Agents and tool turns are left alone,
+            # their cached prefix must not change from one turn to the next.
+            if not payload.get("tools") and ticket.attribution.get("client") not in prompt_cache.AGENT_CLIENTS:
+                payload["messages"] = identity_guard.remind_in_turn(payload["messages"], note)
         if endpoint == "chat/completions" and has_images(payload):
             payload["messages"] = image_types.fix_messages(payload.get("messages"))
         payload["model"] = model["upstream_name"]
@@ -1432,6 +1451,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
         await _apply_fallback_price(state, ticket, model)
 
     settled = await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1], estimated=estimated)
+    _guard_answer(data, ticket)
     _scrub(data, _public_id(model))
     data["gateway"] = {"verified": verified}
     out_headers = {"X-Request-Id": ticket.request_id, "X-SF-Verified": "true" if verified else "false"}
@@ -1484,24 +1504,35 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
     cfg = ticket.state.config
     error: str | None = None
     started = time.monotonic()
+    masker = identity_guard.Masker(identity_guard.Guard(ticket.shown_name)) if ticket.shown_name else None
     try:
         yield sse({**meta, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
         async for piece in cand.pieces():
-            yield sse({**meta, "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]})
+            piece = masker.feed(piece) if masker else piece
+            if piece:
+                yield sse({**meta, "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}]})
             if time.monotonic() - started > cfg.max_stream_seconds:
                 error = "stream_too_long"
+                if masker and masker.held:
+                    yield sse({**meta, "choices": [{"index": 0, "delta": {"content": masker.flush()}, "finish_reason": None}]})
                 yield _stream_fault("The response ran too long and was stopped.", "stream_too_long")
                 break
         if error is None:
-            yield sse({**meta, "choices": [{"index": 0, "delta": {}, "finish_reason": cand.finish_reason or "stop"}]})
+            rest = masker.flush() if masker else ""
+            yield sse({**meta, "choices": [{"index": 0, "delta": {"content": rest} if rest else {},
+                                            "finish_reason": cand.finish_reason or "stop"}]})
             if wants_usage:
                 yield sse({**meta, "choices": [], "usage": _replay_usage(data, usage)})
             yield b"data: [DONE]\n\n"
     except httpx.TimeoutException:
         error = "stream_stalled"
+        if masker and masker.held:
+            yield sse({**meta, "choices": [{"index": 0, "delta": {"content": masker.flush()}, "finish_reason": None}]})
         yield _stream_fault("The verifying model went silent; the answer is incomplete.", "stream_stalled")
     except (httpx.HTTPError, OSError) as e:
         error = f"stream_interrupted: {type(e).__name__}"
+        if masker and masker.held:
+            yield sse({**meta, "choices": [{"index": 0, "delta": {"content": masker.flush()}, "finish_reason": None}]})
         yield _stream_fault("The connection to the verifying model was lost; the answer is incomplete.", "stream_interrupted")
     except BaseException:
         error = "client_disconnected"
@@ -1619,6 +1650,7 @@ async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str)
     fallback = bool((data.get("gateway") or {}).get("fallback_model")) if isinstance(data, dict) else False
     settled = await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1], estimated=estimated,
                                   error="fallback_model" if fallback else None)
+    _guard_answer(data, ticket)
     _scrub(data, public_model)
     headers = {"X-Request-Id": ticket.request_id}
     if fallback:
@@ -1634,6 +1666,17 @@ async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str)
 # The cluster sends this as reasoning_content during a long silence (cluster/server.py,
 # _stream_with_keepalive) so the client does not take the stream for dead.
 GATEWAY_PLACEHOLDER = "[gateway]"
+
+
+def _held_text(shield, meta: dict, public_model: str) -> list[bytes]:
+    """Text the identity guard still holds when a stream ends without a finish_reason."""
+    if not shield:
+        return []
+    return [("data: " + json.dumps({"id": meta.get("id") or "chatcmpl-sf", "object": "chat.completion.chunk",
+                                    "created": meta.get("created") or int(time.time()), "model": public_model,
+                                    "choices": [{"index": idx, "delta": delta, "finish_reason": None}]},
+                                   ensure_ascii=False) + "\n\n").encode()
+            for idx, delta in shield.pending().items()]
 
 
 async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, public_model: str):
@@ -1652,6 +1695,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
     seen_choices = set()
     local = ticket.attribution.get("provider") == "local"
     budget = local_guard.Budget(ticket.state.config.local_reasoning_seconds) if local else None
+    shield = identity_guard.StreamGuard(ticket.shown_name) if ticket.shown_name else None
     seconds = min(ticket.state.config.max_stream_seconds, ticket.state.config.local_generation_seconds) if local else ticket.state.config.max_stream_seconds
     try:
         async for line in local_guard.bounded_lines(resp, seconds, budget):
@@ -1662,6 +1706,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                 payload = line[5:].strip()
                 if payload == "[DONE]":
                     saw_done = True
+                    for held in _held_text(shield, meta, public_model):
+                        yield held
                     if error in (None, "fallback_model") and (not seen_choices or not seen_choices.issubset(finished_choices)):
                         error = "stream_incomplete"
                         yield b'data: {"error":{"message":"The model stream ended before its answer completed.","type":"server_error","code":"stream_incomplete"}}\n\n'
@@ -1725,6 +1771,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                         if not wants_usage and not obj.get("choices") and obj.get("usage"):
                             skip_blank = True
                             continue
+                        if shield:
+                            shield.chunk(obj)
                         line = "data: " + json.dumps(_scrub(obj, public_model), ensure_ascii=False)
                     else:
                         continue
@@ -1741,6 +1789,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                 if any(loops.is_looping(t) for t in tails.values()):
                     # The model is stuck repeating itself: stop generation (frees the GPU) and end the stream cleanly for the client.
                     looped, error = True, "repetition_loop"
+                    for held in _held_text(shield, meta, public_model):
+                        yield held
                     done_chunk = {"id": meta.get("id") or "chatcmpl-sf", "object": "chat.completion.chunk", "created": meta.get("created") or int(time.time()),
                                   "model": public_model, "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
                     yield f"\ndata: {json.dumps(done_chunk, ensure_ascii=False)}\n\n".encode()
@@ -1753,10 +1803,14 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                     break
             if time.monotonic() - started > ticket.state.config.max_stream_seconds:
                 error = "stream_too_long"
+                for held in _held_text(shield, meta, public_model):
+                    yield held
                 err = {"error": {"message": "The response ran too long and was stopped.", "type": "server_error", "code": "stream_too_long"}}
                 yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode()
                 break
         if not saw_done and error in (None, "fallback_model") and not looped:
+            for held in _held_text(shield, meta, public_model):
+                yield held
             if chars and seen_choices and seen_choices.issubset(finished_choices):
                 yield b"data: [DONE]\n\n"
             else:
@@ -1765,18 +1819,26 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                 yield b"data: [DONE]\n\n"
     except local_guard.GuardStopped as exc:
         error = str(exc)
+        for held in _held_text(shield, meta, public_model):
+            yield held
         yield ("data: " + json.dumps({"error": {"message": "Generation stopped to prevent a reasoning loop.", "type": "server_error", "code": error}}) + "\n\n").encode()
         yield b"data: [DONE]\n\n"
     except TimeoutError:
         error = "generation_budget_exceeded"
+        for held in _held_text(shield, meta, public_model):
+            yield held
         yield ("data: " + json.dumps({"error": {"message": "Generation time budget exceeded.", "type": "server_error", "code": error}}) + "\n\n").encode()
         yield b"data: [DONE]\n\n"
     except httpx.TimeoutException:
         error = "stream_stalled"
+        for held in _held_text(shield, meta, public_model):
+            yield held
         err = {"error": {"message": f"The model sent nothing for {ticket.state.config.stream_idle_timeout} s; the request was stopped.", "type": "server_error", "code": "stream_stalled"}}
         yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode()
     except (httpx.HTTPError, OSError) as e:
         error = f"stream_interrupted: {type(e).__name__}"
+        for held in _held_text(shield, meta, public_model):
+            yield held
         err = {"error": {"message": "The connection to the model was lost.", "type": "server_error", "code": "stream_interrupted"}}
         yield f"data: {json.dumps(err, ensure_ascii=False)}\n\n".encode()
     except BaseException:
