@@ -41,7 +41,8 @@ def _trim(c, user_id: int) -> None:
 
 
 def record_image(db: Database, user_id: int, *, model: str, prompt: str, size: str | None, edited: bool,
-                 response_body: bytes, cost: int = 0, media_id: str | None = None) -> str | None:
+                 response_body: bytes, cost: int = 0, media_id: str | None = None,
+                 job_id: str | None = None) -> str | None:
     """Saves the picture from a successful image response. None when the body holds no picture."""
     try:
         data = json.loads(response_body)
@@ -62,6 +63,10 @@ def record_image(db: Database, user_id: int, *, model: str, prompt: str, size: s
         mime = "image/png"
     media_id = media_id or "img_" + uuid.uuid4().hex[:24]
     with db.tx() as c:
+        if job_id is not None and not c.execute(
+                "SELECT 1 FROM playground_image_jobs WHERE id=? AND user_id=? AND status='running'",
+                (job_id, user_id)).fetchone():
+            return None
         c.execute(
             """INSERT INTO playground_media(id, user_id, kind, model, prompt, size, edited, mime, data, url, cost, created_at)
                VALUES (?,?, 'image', ?,?,?,?,?,?,?,?,?)""",

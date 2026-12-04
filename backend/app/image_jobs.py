@@ -56,11 +56,6 @@ def enqueue(db, user_id, key_id, payload, operation_id, client_ip):
     return job_id
 
 
-def _cost(db_or_conn, job_id):
-    return db_or_conn.execute("""SELECT COALESCE(SUM(cost),0) FROM usage_logs WHERE request_id IN (?,?,?)""",
-                              (job_id, job_id + FALLBACK_SUFFIX, job_id + FALLBACK_SUFFIX * 2)).fetchone()[0]
-
-
 def _out(db, row):
     item = {key: row[key] for key in ("id", "operation_id", "model", "prompt", "edited", "status", "created_at", "started_at",
                                       "status_code", "cost")}
@@ -104,7 +99,7 @@ def claim(db, owner, limit):
         if count >= limit:
             return None
         return c.execute(
-            """UPDATE playground_image_jobs SET status='running',owner=?,started_at=?
+            """UPDATE playground_image_jobs SET status='running',owner=?,started_at=?,refund_managed=TRUE
                WHERE id=(SELECT id FROM playground_image_jobs WHERE status='queued' AND created_at>=?
                          ORDER BY seq LIMIT 1)
                RETURNING id,user_id,key_id,payload,client_ip""", (owner, now(), now() - QUEUE_LIMIT)).fetchone()
@@ -112,28 +107,45 @@ def claim(db, owner, limit):
 
 def finish(db, job_id, status_code, error=None):
     with db.tx() as c:
+        job = c.execute("""SELECT user_id,refund_managed FROM playground_image_jobs
+                           WHERE id=? AND status IN ('queued','running')""", (job_id,)).fetchone()
+        if job is None:
+            return
+        if error is not None and c.execute("SELECT 1 FROM playground_media WHERE id=? AND user_id=?",
+                                           (_result_id(job_id), job["user_id"])).fetchone():
+            status_code, error = 200, None
+        charges = c.execute("""SELECT id,cost FROM usage_logs
+                               WHERE user_id=? AND request_id IN (?,?,?) AND cost>0""",
+                            (job["user_id"], job_id, job_id + FALLBACK_SUFFIX, job_id + FALLBACK_SUFFIX * 2)).fetchall()
+        cost = sum(charge["cost"] for charge in charges)
+        # Legacy workers issued unlinked credits. Their interrupted jobs cannot be
+        # reconciled automatically without risking a second refund.
+        if error is not None and job["refund_managed"]:
+            for charge in charges:
+                billing.credit_tx(c, user_id=job["user_id"], usage_id=charge["id"],
+                                  amount=charge["cost"], kind="refund", note="Rasm saqlanmadi: pul qaytarildi")
+                # The original charge remains in the ledger. Usage and limits use the net cost.
+                c.execute("UPDATE usage_logs SET cost=0 WHERE id=?", (charge["id"],))
+            cost = 0
         c.execute("""UPDATE playground_image_jobs SET status=?,finished_at=?,payload=NULL,owner=NULL,status_code=?,
-                        error=?,cost=? WHERE id=? AND status IN ('queued','running')""",
+                        error=?,cost=? WHERE id=?""",
                   ("completed" if error is None else "failed", now(), status_code,
-                   json.dumps(error) if error is not None else None, _cost(c, job_id), job_id))
+                   json.dumps(error) if error is not None else None, cost, job_id))
 
 
-def recover(db):
+def recover(db, owner=None, active_ids=()):
     t = now()
     with db.tx() as c:
         # Take the same lock as claim() before deciding a pending row is abandoned.
-        rows = c.execute("""SELECT id,user_id,status FROM playground_image_jobs j
+        rows = c.execute("""SELECT id,status FROM playground_image_jobs j
                     WHERE (status='queued' AND created_at<?)
-                       OR (status='running' AND NOT EXISTS
-                           (SELECT 1 FROM app_instances i WHERE i.owner=j.owner AND i.last_seen>=?))""",
-                         (t - QUEUE_LIMIT, t - billing.LEASE_STALE_SECONDS)).fetchall()
+                       OR (status='running' AND CASE
+                           WHEN j.owner=? THEN NOT (j.id=ANY(CAST(? AS TEXT[])))
+                           ELSE NOT EXISTS
+                               (SELECT 1 FROM app_instances i WHERE i.owner=j.owner AND i.last_seen>=?)
+                           END)""", (t - QUEUE_LIMIT, owner, list(active_ids), t - billing.LEASE_STALE_SECONDS)).fetchall()
         for row in rows:
-            saved = c.execute("SELECT 1 FROM playground_media WHERE id=? AND user_id=?",
-                              (_result_id(row["id"]), row["user_id"])).fetchone()
-            if saved:
-                finish(db, row["id"], 200)
-            else:
-                finish(db, row["id"], 503, _interrupted(row["status"] == "queued"))
+            finish(db, row["id"], 503, _interrupted(row["status"] == "queued"))
         c.execute("DELETE FROM playground_image_jobs WHERE finished_at<?", (t - KEEP_SECONDS,))
 
 
@@ -142,7 +154,7 @@ def _interrupted(queued=False):
             {"code": "image_interrupted", "message": "Rasm tayyorlash to‘xtadi."})
 
 
-async def render(request, payload, user_id, *, media_id=None):
+async def render(request, payload, user_id, *, job_id=None):
     request.state.translated_body = json.dumps(payload, ensure_ascii=False).encode()
     edited = "image" in payload
     response = await gateway.proxy(request, "images/edits" if edited else "images/generations")
@@ -156,17 +168,13 @@ async def render(request, payload, user_id, *, media_id=None):
         stored = await run_in_threadpool(
             playground_media.record_image, request.app.state.db, user_id,
             model=payload["model"], prompt=payload["prompt"], size=payload.get("size"),
-            edited=edited, response_body=response.body, cost=cost, media_id=media_id)
+            edited=edited, response_body=response.body, cost=cost,
+            media_id=_result_id(job_id) if job_id else None, job_id=job_id)
     except Exception:
         log.exception("playground history: picture not recorded")
         stored = None
     if stored:
         response.headers["X-SF-Media-Id"] = stored
-    elif cost > 0 and media_id is not None:
-        # A queued job has no open page to hand the bytes to: when the picture was drawn and paid
-        # for but could not be saved, it is lost, so the charge goes back.
-        await run_in_threadpool(billing.credit, request.app.state.db, user_id=user_id, amount=cost, kind="refund",
-                                note="Rasm saqlanmadi: pul qaytarildi")
     return response
 
 
@@ -175,9 +183,10 @@ async def process(app, job):
                        "path": "/portal/playground/images/jobs", "client": (job["client_ip"], 0)})
     request.state.playground_key_id = job["key_id"]
     request.state.operation_request_id = job["id"]
+    request.state.image_job_id = job["id"]
     status, error = 503, _interrupted()
     try:
-        response = await render(request, json.loads(job["payload"]), job["user_id"], media_id=_result_id(job["id"]))
+        response = await render(request, json.loads(job["payload"]), job["user_id"], job_id=job["id"])
         if response.status_code == 200 and "X-SF-Media-Id" in response.headers:
             status, error = 200, None
         else:
@@ -194,23 +203,25 @@ async def process(app, job):
 async def worker(app):
     state = app.state
     limit = state.config.playground_image_workers
-    running = set()
+    running = {}
     next_recover = 0.
     try:
         while True:
             state.image_wakeup.clear()
             try:
                 if time.monotonic() >= next_recover:
-                    await run_in_threadpool(recover, state.db)
+                    # A failed finalization can leave a job owned by this live process
+                    # even after its task exits. Recover it without waiting for a restart.
+                    await run_in_threadpool(recover, state.db, state.instance_id, tuple(running))
                     next_recover = time.monotonic() + 30
                 while len(running) < limit:
                     job = await run_in_threadpool(claim, state.db, state.instance_id, limit)
                     if not job:
                         break
                     task = asyncio.create_task(process(app, job))
-                    running.add(task)
-                    def done(t):
-                        running.discard(t)
+                    running[job["id"]] = task
+                    def done(t, job_id=job["id"]):
+                        running.pop(job_id, None)
                         state.image_wakeup.set()
                         if not t.cancelled() and t.exception():
                             log.warning("image worker could not save job outcome: %s", type(t.exception()).__name__)
@@ -222,6 +233,6 @@ async def worker(app):
             except TimeoutError:
                 pass
     finally:
-        for task in running:
+        for task in running.values():
             task.cancel()
-        await asyncio.gather(*running, return_exceptions=True)
+        await asyncio.gather(*running.values(), return_exceptions=True)

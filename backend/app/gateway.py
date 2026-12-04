@@ -164,6 +164,7 @@ class Ticket:
     refine_ms: int | None = None
     ext_held: bool = False        # external provider slot (held during streaming verification)
     attribution: dict = field(default_factory=dict)
+    image_job_id: str | None = None
 
     def release_ext(self) -> None:
         if self.ext_held:
@@ -201,6 +202,7 @@ class Ticket:
                     stream=self.stream, estimated=estimated, latency_ms=int((time.monotonic() - self.t0) * 1000),
                     ttfb_ms=self.ttfb_ms, error=error or ("auto_retry_no_thinking" if self.retried and status_code == 200 else None), ip=self.ip, reasoning=self.reasoning,
                     refined=self.refined, refine_ms=self.refine_ms, attribution=attribution.persisted(self.attribution),
+                    image_job_id=self.image_job_id,
                 )
         finally:
             self._cleanup()
@@ -997,6 +999,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                     stream=stream, ip=client_ip(request), t0=t0, est_prompt=est_prompt, reasoning=ctx["reasoning"],
                     free_mode=free_mode, reasoning_auto=ctx["reasoning_auto"])
     ticket.key_slot = True
+    ticket.image_job_id = getattr(request.state, "image_job_id", None)
     ticket.attribution = attribution.request_meta(request.headers, body)
     ticket.attribution.update(route_meta)
     if price_source is not None:

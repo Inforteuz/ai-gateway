@@ -2,11 +2,14 @@
 the display currency is an account setting picked at sign-up."""
 import base64
 import time
+import uuid
+from threading import Event
 
 import httpx
 from fastapi import FastAPI, Request
 
-from app import playground_media
+from app import billing, image_jobs, playground_media
+from app.db import now
 
 from .conftest import CSRF, add_key, add_model, add_user, bearer
 
@@ -133,8 +136,6 @@ def test_the_display_currency_is_picked_at_sign_up_and_kept(env):
 
 
 def test_background_image_survives_retry_and_uses_one_charge(env):
-    import uuid
-
     _cluster(env)
     uid = _login(env)
     operation = str(uuid.uuid4())
@@ -162,11 +163,6 @@ def test_background_image_survives_retry_and_uses_one_charge(env):
 
 
 def test_background_image_recovers_saved_result_without_running_again(env):
-    import uuid
-
-    from app import image_jobs
-    from .conftest import add_key
-
     uid = add_user(env)
     _, key_id = add_key(env, uid)
     job = image_jobs.enqueue(env.db, uid, key_id, {"model": "fixture", "prompt": "recovery"}, str(uuid.uuid4()), "-")
@@ -200,9 +196,6 @@ def test_background_image_edit_uses_the_edit_endpoint(env):
 def test_a_queued_picture_that_cannot_be_saved_is_refunded(env, monkeypatch):
     # A background job has no open page to hand the bytes to: drawn and paid for but not saved
     # means the picture is lost, so the charge must come back.
-    import uuid
-    from app import playground_media
-
     _cluster(env)
     uid = _login(env)
     before = env.db.scalar("SELECT balance FROM wallets WHERE user_id=?", (uid,))
@@ -215,6 +208,74 @@ def test_a_queued_picture_that_cannot_be_saved_is_refunded(env, monkeypatch):
         if result["status"] in ("completed", "failed"):
             break
         time.sleep(0.05)
-    assert result["status"] == "failed", result
+    assert result["status"] == "failed" and result["cost"] == 0, result
     assert env.db.scalar("SELECT balance FROM wallets WHERE user_id=?", (uid,)) == before
     assert env.db.scalar("SELECT COUNT(*) FROM ledger WHERE user_id=? AND kind='refund'", (uid,)) == 1
+
+
+def test_recover_retries_failed_image_refund_and_restores_key_limit(env, monkeypatch):
+    _cluster(env)
+    uid = _login(env)
+    balance = "SELECT balance FROM wallets WHERE user_id=?"
+    before = env.db.scalar(balance, (uid,))
+    failed = Event()
+    credit = billing.credit_tx
+
+    def fail_once(c, **fields):
+        result = credit(c, **fields)
+        if fields["kind"] == "refund" and not failed.is_set():
+            failed.set()
+            raise RuntimeError("refund transaction interrupted")
+        return result
+
+    monkeypatch.setattr(billing, "credit_tx", fail_once)
+    monkeypatch.setattr(playground_media, "record_image", lambda *args, **kwargs: None)
+    path = "/portal/playground/images/jobs"
+    response = env.client.post(path, headers=CSRF, json={
+        "model": "img-1", "prompt": "recover the image charge", "operation_id": str(uuid.uuid4()),
+    })
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+    assert failed.wait(timeout=5)
+    owner = env.app.state.instance_id
+    # The live task owns the job while it finalizes. Once it exits, the same
+    # application can recover the job even though its lease is still healthy.
+    image_jobs.recover(env.db, owner, (job_id,))
+    assert image_jobs.get(env.db, uid, job_id)["status"] == "running"
+    charge = env.db.one("SELECT id,key_id,cost FROM usage_logs WHERE request_id=?", (job_id,))
+    limit = 2 * charge["cost"]
+    assert charge["cost"] > 0
+    assert env.db.scalar(balance, (uid,)) == before - charge["cost"]
+    assert billing._key_headroom(env.db.conn(), charge["key_id"], limit, now()) == charge["cost"]
+
+    image_jobs.recover(env.db, owner)
+    image_jobs.recover(env.db, owner)
+    image_jobs.finish(env.db, job_id, 503, {"code": "image_interrupted"})
+    job = env.client.get(f"{path}/{job_id}").json()
+    assert job["status"] == "failed" and job["cost"] == 0
+    assert env.client.get(path).json()["items"][0]["cost"] == 0
+    assert env.db.scalar(balance, (uid,)) == before
+    assert billing._key_headroom(env.db.conn(), charge["key_id"], limit, now()) == limit
+    assert env.db.scalar("SELECT cost FROM usage_logs WHERE id=?", (charge["id"],)) == 0
+    refunds = env.db.all("SELECT amount,usage_id FROM ledger WHERE user_id=? AND kind='refund'", (uid,))
+    assert [(refund["amount"], refund["usage_id"]) for refund in refunds] == [(charge["cost"], charge["id"])]
+
+
+def test_recovered_image_job_cannot_be_charged_or_saved_by_a_late_worker(env):
+    uid = add_user(env, balance_som=100)
+    _, key_id = add_key(env, uid)
+    balance = "SELECT balance FROM wallets WHERE user_id=?"
+    before = env.db.scalar(balance, (uid,))
+    job = image_jobs.enqueue(env.db, uid, key_id, {"model": "fixture", "prompt": "late result"}, str(uuid.uuid4()), "-")
+    assert image_jobs.claim(env.db, "worker-no-longer-running", 1)["id"] == job
+    image_jobs.recover(env.db)
+    assert image_jobs.get(env.db, uid, job)["status"] == "failed"
+
+    charge = billing.settle(env.db, request_id=job, user_id=uid, key_id=key_id, model="fixture",
+                            endpoint="images/generations", reserved=before, free=False, price_in=before,
+                            price_out=before, prompt_tokens=100, completion_tokens=100, status_code=200,
+                            stream=False, image_job_id=job)
+    assert charge.cost == 0 and env.db.scalar(balance, (uid,)) == before
+    body = b'{"data":[{"b64_json":"' + base64.b64encode(PNG) + b'"}]}'
+    assert playground_media.record_image(env.db, uid, model="fixture", prompt="late result", size=None,
+                                         edited=False, response_body=body, job_id=job) is None

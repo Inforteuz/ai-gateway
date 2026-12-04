@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS ledger (
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_user ON ledger(user_id, id);
 CREATE INDEX IF NOT EXISTS idx_ledger_user_kind ON ledger(user_id, kind);  -- the "has deposited?" check
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_usage_refund ON ledger(usage_id)
+  WHERE kind='refund' AND usage_id IS NOT NULL;
 
 -- Referral: who invited whom. Written once, at signup only
 -- (the app role gets no UPDATE/DELETE — it cannot be re-linked later).
@@ -538,6 +540,7 @@ CREATE TABLE IF NOT EXISTS playground_image_jobs (
     status_code BIGINT,
     error TEXT,
     cost BIGINT NOT NULL DEFAULT 0,
+    refund_managed BOOLEAN NOT NULL DEFAULT FALSE,
     dismissed BIGINT NOT NULL DEFAULT 0,
     UNIQUE (user_id, operation_id)
 );

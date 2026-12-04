@@ -293,6 +293,7 @@ def settle(
     refined: str | None = None,
     refine_ms: int | None = None,
     attribution: dict | None = None,
+    image_job_id: str | None = None,
 ) -> Settled:
     """Settle actual usage up to the admitted hold, releasing the stored reservation once."""
     # Only successful (2xx) responses are charged. Even with `error` set (e.g. the client dropped the stream),
@@ -304,6 +305,10 @@ def settle(
         ensure_wallet(c, user_id)
         released = _drop_reservation(c, request_id, user_id, ts)
         w = c.execute("SELECT balance, held FROM wallets WHERE user_id=?", (user_id,)).fetchone()
+        if measured_cost and image_job_id is not None and not c.execute(
+                "SELECT 1 FROM playground_image_jobs WHERE id=? AND user_id=? AND status='running'",
+                (image_job_id, user_id)).fetchone():
+            measured_cost = 0  # Recovery already closed this job; its late result cannot be delivered.
         # The wallet may have changed after a swept hold. Preserve money held for other requests.
         cost = min(measured_cost, max(0, reserved), max(0, w["balance"] - w["held"]))
         if cost and not released and endpoint != "videos" and key_id is not None:
@@ -336,7 +341,8 @@ def settle(
     return Settled(usage_id, cost, balance)
 
 
-def credit_tx(c, *, user_id: int, amount: int, kind: str, note: str = "", admin_id: int | None = None) -> int:
+def credit_tx(c, *, user_id: int, amount: int, kind: str, note: str = "", admin_id: int | None = None,
+              usage_id: int | None = None) -> int:
     """In-transaction variant of `credit` (the caller must already hold a write transaction)."""
     if kind not in {"topup", "adjustment", "refund", "bonus"}:
         raise ValueError("invalid kind")
@@ -348,9 +354,9 @@ def credit_tx(c, *, user_id: int, amount: int, kind: str, note: str = "", admin_
     balance = w["balance"] + amount
     c.execute("UPDATE wallets SET balance=?, updated_at=? WHERE user_id=?", (balance, ts, user_id))
     ledger_id = c.execute(
-        """INSERT INTO ledger(user_id, kind, amount, balance_after, note, admin_id, created_at)
-           VALUES (?,?,?,?,?,?,?)""",
-        (user_id, kind, amount, balance, note, admin_id, ts),
+        """INSERT INTO ledger(user_id, kind, amount, balance_after, note, admin_id, usage_id, created_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        (user_id, kind, amount, balance, note, admin_id, usage_id, ts),
     ).lastrowid
     if is_deposit(kind, amount):
         # Referrer reward — in the same transaction (together with the deposit or not at all).
