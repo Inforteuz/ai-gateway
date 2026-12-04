@@ -81,18 +81,27 @@ def test_an_account_refusal_is_drawn_by_the_next_account(queue_cfg):
     assert refuser.image_refusals == 1 and getattr(refuser, "image_parked_until", 0) == 0
 
 
+def test_second_attempt_skips_a_sibling_tab_on_the_refusing_port(queue_cfg):
+    refuser, sibling, drawer = _Refusing(9238), _Refusing(9238), _Drawing(9222)
+    refuser.total_requests, sibling.total_requests = -2, -1
+    _text, _model, worker, images = _edit(_bal(refuser, sibling, drawer))
+    assert worker is drawer and images
+    assert refuser.total_requests == sibling.total_requests == -1
+
+
 def test_an_account_that_keeps_refusing_is_parked_from_images_only(queue_cfg):
-    refuser, drawer = _Refusing(9238), _Drawing(9222)
-    bal = _bal(refuser, drawer)
+    refuser, sibling, drawer = _Refusing(9238), _Refusing(9238), _Drawing(9222)
+    bal = _bal(refuser, sibling, drawer)
     for _ in range(B.cfg.IMAGE_PARK_AFTER):
         refuser.total_requests = drawer.total_requests - 1   # keep it first in line
         _edit(bal)
     assert refuser.image_parked_until > time.time() + 3600
+    assert sibling.image_parked_until == refuser.image_parked_until
     refuser.total_requests = -100
     _edit(bal)
     assert refuser.total_requests == -100                    # parked: not asked for pictures
     assert refuser in bal.pick_candidates("gemini", ())      # chat still goes to it
-    assert bal.pick_candidates("gemini", ["image_gen"]) == [drawer]
+    assert bal.pick_candidates("gemini", ["image_gen"])[0] is drawer
 
 
 def test_a_parked_account_is_the_last_resort_when_alone(queue_cfg):
@@ -100,6 +109,29 @@ def test_a_parked_account_is_the_last_resort_when_alone(queue_cfg):
     lone.image_parked_until = time.time() + 3600
     _text, _model, worker, images = _edit(_bal(lone))
     assert worker is lone and images
+
+
+@pytest.mark.parametrize("regular_state", ["busy", "cooldown"])
+def test_ready_parked_account_answers_without_waiting_for_regular_account(queue_cfg, monkeypatch, regular_state):
+    monkeypatch.setattr(B.cfg, "QUEUE_MAX_WAITING", 0)
+    regular, parked = _Drawing(9222), _Drawing(9238)
+    parked.image_parked_until = time.time() + 3600
+    bal = _bal(regular, parked)
+
+    async def run():
+        if regular_state == "busy":
+            await regular.lock.acquire()
+        else:
+            regular.cooldown_until = time.time() + 600
+        try:
+            return await bal.execute("edit a picture", "gemini", timeout_per_worker=5, require=IMG,
+                                     images_only=True, want_images=True)
+        finally:
+            if regular.lock.locked():
+                regular.lock.release()
+
+    _text, _model, worker, images = asyncio.run(run())
+    assert worker is parked and images and regular.total_requests == 0
 
 
 def test_the_client_gets_400_image_refused_and_pays_nothing(env):

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from typing import List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from . import logs, metrics, runmeta
 from . import self_heal
@@ -153,14 +153,6 @@ class ClusterBalancer:
             target = [w for w in target
                       if all(getattr(w.adapter.caps, c, False) for c in require)]
 
-        # An account that keeps refusing pictures other accounts draw sits out image
-        # work for a while; it stays the last resort when it is the only one left.
-        if "image_gen" in require:
-            now = time.time()
-            drawing = [w for w in target if getattr(w, "image_parked_until", 0.0) <= now]
-            if drawing:
-                target = drawing
-
         # Sort by health score + request count
         def _key(w: WorkerTab) -> tuple:
             # A tab holding a ready clean chat first: it saves the whole new-chat
@@ -192,22 +184,36 @@ class ClusterBalancer:
             priority = {m: i for i, m in enumerate(order)}
             available.sort(key=lambda w: (priority.get(w.model_name, 999), *_key(w)))
 
+        if "image_gen" in require:
+            # Prefer regular accounts among ready tabs. An idle parked account
+            # can still answer immediately when the regular ones are busy or down.
+            now = time.time()
+            parked = {_circuit_key(w) for w in target if getattr(w, "image_parked_until", 0.0) > now}
+            available.sort(key=lambda w: _circuit_key(w) in parked)
+            busy_but_fresh.sort(key=lambda w: _circuit_key(w) in parked)
+
         return available + busy_but_fresh + backup
 
-    @staticmethod
-    def _note_drawn(worker: WorkerTab, refused_by: List[WorkerTab]) -> None:
+    def _account_tabs(self, worker: WorkerTab) -> list[WorkerTab]:
+        return [w for w in self.pool.workers_for_model(worker.model_name) if w.browser_port == worker.browser_port]
+
+    def _note_drawn(self, worker: WorkerTab, refused_by: Iterable[WorkerTab]) -> None:
         """A picture came back: the accounts that refused this same request refused it
         for themselves. Count that against them and park one that keeps doing it."""
-        worker.image_refusals = 0
+        for sibling in self._account_tabs(worker):
+            sibling.image_refusals = 0
         for w in refused_by:
-            if w is worker:
-                continue
-            w.image_refusals = getattr(w, "image_refusals", 0) + 1
-            if w.image_refusals >= max(1, cfg.IMAGE_PARK_AFTER):
-                w.image_parked_until = time.time() + cfg.IMAGE_PARK_SECONDS
-                w.image_refusals = 0
+            siblings = self._account_tabs(w) or [w]
+            refusals = max(getattr(tab, "image_refusals", 0) for tab in siblings) + 1
+            if refusals >= max(1, cfg.IMAGE_PARK_AFTER):
+                parked_until = time.time() + cfg.IMAGE_PARK_SECONDS
+                for tab in siblings:
+                    tab.image_parked_until = parked_until
+                refusals = 0
                 log.warning("%s (port %d) refuses pictures other accounts draw: out of image work for %ds",
                             w.model_name, w.browser_port, cfg.IMAGE_PARK_SECONDS)
+            for tab in siblings:
+                tab.image_refusals = refusals
 
     async def _wait_for_lock(self, worker: WorkerTab, max_wait: float) -> bool:
         """Wait up to `max_wait` seconds for a busy worker's lock. True if it was released."""
@@ -381,6 +387,7 @@ class ClusterBalancer:
         images_only: bool = False,
         want_images: bool = False,
         spill_to: Optional[str] = None,
+        refused_by: Optional[dict[int, WorkerTab]] = None,
     ) -> Tuple[str, str, WorkerTab, List[Tuple[str, str]]]:
         candidates = self.pick_candidates(requested_model, require)
 
@@ -398,18 +405,24 @@ class ClusterBalancer:
         tried = 0
         failed_ports: set[int] = set()
         gemini_timed_out = False
-        refused_by: List[WorkerTab] = []
+        if refused_by is None:
+            refused_by = {}
 
         waited_busy = False
         # One bounded queue slot per request, and reselect across ALL accounts on
         # every wakeup. Waiting on one tab's FIFO can strand idle sibling accounts.
         queue_deadline = time.monotonic() + min(cfg.QUEUE_WAIT_SECONDS, max(0, self._remaining(t0) - 1))
         attempted = set()
+
+        def untried(model):
+            now = time.time()
+            return [w for w in self.pick_candidates(model, require)
+                    if id(w) not in attempted and w.browser_port not in refused_by and now >= w.cooldown_until]
+
         while self._remaining(t0) > 0:
             if _stream_committed():
                 break
-            candidates = [w for w in self.pick_candidates(requested_model, require)
-                          if id(w) not in attempted and time.time() >= w.cooldown_until]
+            candidates = untried(requested_model)
             worker = next((w for w in candidates if not _is_busy(w)), None)
             failed_enough = (cfg.SPILL_AFTER_FAILURES > 0 and
                              (len(failed_ports) >= cfg.SPILL_AFTER_FAILURES or gemini_timed_out))
@@ -419,15 +432,14 @@ class ClusterBalancer:
                 # request queueing. Measured 2026-10-25: deepseek answered an 85k-char
                 # agent prompt (sent as context.txt) with a correct tool call in 5.6 s,
                 # while queued qwen requests waited up to 45 s and then took 10-110 s.
-                free = [w for w in self.pick_candidates(spill_to, require)
-                        if time.time() >= w.cooldown_until and not _is_busy(w)]
+                free = [w for w in untried(spill_to) if not _is_busy(w)]
                 if free:
                     log.info("%s unavailable (%d failed accounts, busy=%s), answering on %s",
                              requested_model, len(failed_ports), worker is None, spill_to)
                     result = await self._dispatch(
                         prompt_text, spill_to, timeout_per_worker, t0, retried=retried,
                         require=require, attachment_paths=attachment_paths,
-                        images_only=images_only, want_images=want_images)
+                        images_only=images_only, want_images=want_images, refused_by=refused_by)
                     # The worker sets its provider-variant flag while running;
                     # set cross-provider fallback after it returns.
                     runmeta.get()["fallback"] = True
@@ -439,9 +451,7 @@ class ClusterBalancer:
                 async with self._queue_slot(requested_model):
                     while time.monotonic() < queue_deadline:
                         await asyncio.sleep(min(0.05, max(0, queue_deadline - time.monotonic())))
-                        ready = [w for w in self.pick_candidates(requested_model, require)
-                                 if id(w) not in attempted and time.time() >= w.cooldown_until
-                                 and not _is_busy(w)]
+                        ready = [w for w in untried(requested_model) if not _is_busy(w)]
                         if ready:
                             worker = ready[0]
                             break
@@ -499,7 +509,7 @@ class ClusterBalancer:
                     )
                     if (ans and ans.strip()) or images:
                         if images:
-                            self._note_drawn(worker, refused_by)
+                            self._note_drawn(worker, refused_by.values())
                         latency = (time.monotonic() - t0) * 1000
                         self.circuits.record_success(_circuit_key(worker))
                         self.metrics.record_success(worker.model_name, latency)
@@ -526,7 +536,7 @@ class ClusterBalancer:
                     self.metrics.record_failure(worker.model_name)
                 except ImageRefused as e:
                     self.circuits.record_success(_circuit_key(worker))
-                    refused_by.append(worker)
+                    refused_by[worker.browser_port] = worker
                     if len(refused_by) >= max(1, cfg.IMAGE_REFUSAL_TRIES):
                         log.warning("image refused by %s (port %d), %d account(s) refused: final",
                                     worker.model_name, worker.browser_port, len(refused_by))
