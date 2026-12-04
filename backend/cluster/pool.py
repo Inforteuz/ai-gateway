@@ -973,6 +973,8 @@ class WorkerTab:
         stable = 0
         idle = 0
         urls: List[str] = []
+        # Polls a finished text answer must hold before it counts as a refusal (see settings)
+        settle = max(3, round(cfg.IMAGE_REFUSAL_SETTLE / max(cfg.IMAGE_POLL_INTERVAL, 0.05)))
         while time.monotonic() < deadline:
             await asyncio.sleep(cfg.IMAGE_POLL_INTERVAL)
             try:
@@ -981,9 +983,10 @@ class WorkerTab:
                 continue
             if not found:
                 # If the model finished with a text answer (a refusal), waiting is pointless
-                if time.monotonic() - start >= cfg.IMAGE_IDLE_GRACE:
+                elapsed = time.monotonic() - start
+                if elapsed >= min(cfg.IMAGE_REFUSAL_MIN, cfg.IMAGE_IDLE_GRACE):
                     idle = idle + 1 if await self.adapter.finished_without_image(ws) else 0
-                    if idle >= 3:
+                    if idle >= (3 if elapsed >= cfg.IMAGE_IDLE_GRACE else settle):
                         return []
                 continue
             urls = found

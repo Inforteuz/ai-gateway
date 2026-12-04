@@ -201,3 +201,46 @@ def test_model_without_image_gen_is_not_forced():
     assert not server._model_can(P(), "qwen", "image_gen")
     assert server._model_can(P(), "chatgpt", "image_gen")
     assert server._model_can(P(), "auto", "image_gen")
+
+
+def test_a_settled_text_answer_ends_the_wait_before_the_grace(monkeypatch):
+    # 2026-12-05: a refusal no longer waits out the 40 s grace; a text answer with no picture that
+    # holds for IMAGE_REFUSAL_SETTLE seconds from IMAGE_REFUSAL_MIN on is final.
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_IDLE_GRACE", 40)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_REFUSAL_MIN", 0)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_REFUSAL_SETTLE", 6)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_POLL_INTERVAL", 0.5)
+    sleeps = []
+
+    async def fake_sleep(sec):
+        sleeps.append(sec)
+
+    monkeypatch.setattr(pool_mod.asyncio, "sleep", fake_sleep)
+    got = asyncio.run(_tab(_Adapter(finished=True))._wait_for_images(None, timeout=180))
+    assert got == [] and len(sleeps) == 12      # 6 s of settled polls, not 40 s
+
+
+def test_a_flickering_answer_does_not_count_as_settled(monkeypatch):
+    # The answer that is still turning into a picture breaks the run of "finished, no image".
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_IDLE_GRACE", 40)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_REFUSAL_MIN", 0)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_REFUSAL_SETTLE", 6)
+    monkeypatch.setattr(pool_mod.cfg, "IMAGE_POLL_INTERVAL", 0.5)
+
+    class Flicker(_Adapter):
+        async def read_images(self, ws):
+            return ["final"] if self.calls >= 20 else []
+
+        async def finished_without_image(self, ws):
+            self.calls += 1
+            return self.calls % 5 != 0        # breaks every fifth poll: never 12 in a row
+
+        async def generation_done(self, ws):
+            return True
+
+    async def fake_sleep(sec):
+        pass
+
+    monkeypatch.setattr(pool_mod.asyncio, "sleep", fake_sleep)
+    assert asyncio.run(_tab(Flicker(finished=True))._wait_for_images(None, timeout=180)) == ["final"]
+

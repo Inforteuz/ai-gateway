@@ -404,6 +404,13 @@ IMAGE_TEXT_TIMEOUT = int(os.getenv("SF_CLUSTER_IMAGE_TEXT_TIMEOUT", "3"))
 # If the model finished with a text answer while an image was expected (a refusal),
 # stop waiting after this many seconds. Covers the pause before generation starts.
 IMAGE_IDLE_GRACE = int(os.getenv("SF_CLUSTER_IMAGE_IDLE_GRACE", "40"))
+# A refusal is caught before IMAGE_IDLE_GRACE when the finished, image-less text answer holds
+# for IMAGE_REFUSAL_SETTLE seconds, checked from IMAGE_REFUSAL_MIN on. MEASURED 2026-12-04: a
+# refused Gemini edit ended ~43 s after dispatch, most of it the 40 s grace; with two accounts
+# tried a refusal cost ~90 s. A picture that is coming shows its placeholder at once, so a text
+# answer with no placeholder for 6 s is final.
+IMAGE_REFUSAL_MIN = float(os.getenv("SF_CLUSTER_IMAGE_REFUSAL_MIN", "10"))
+IMAGE_REFUSAL_SETTLE = float(os.getenv("SF_CLUSTER_IMAGE_REFUSAL_SETTLE", "6"))
 # How many accounts may refuse one image request before the refusal is final.
 # MEASURED 2026-12-04: one Gemini account refused 12 of 12 photo edits in a day while
 # another drew 11 of 12; a refusal can belong to the account, not the request. A
