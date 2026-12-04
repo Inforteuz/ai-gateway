@@ -357,7 +357,33 @@ _EFFORT_RANK = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhig
 # Provider 400s that describe the provider's own setup or account, never the client's request.
 _PROVIDER_SIDE_400 = re.compile(
     r"authentication style is incompatible|long context beta|does not support disabled thinking"
-    r"|usage credits are required|credits? (are )?exhausted|subscription does not have access", re.I)
+    r"|usage credits are required|credits? (are )?exhausted|subscription does not have access"
+    # 2026-12-04: ChatGPT dropped gpt-5.6-terra; every request got 400 "Model 'gpt-5.6-terra' is not
+    # available in the active live catalog". The row's own stand-in can still answer it.
+    r"|not available in the active live catalog|add credits to continue", re.I)
+
+# Why the provider refused a request, for the usage log only (2026-12-05: 42 Sonnet 5 rejections
+# read as one code; 37 were an image labelled with the wrong type, 6 a picture it could not read).
+_UPSTREAM_REASONS = (
+    ("image", re.compile(r"image|media type|mime|base64", re.I)),
+    ("context", re.compile(r"context (length|window)|too many tokens|prompt is too long|maximum context", re.I)),
+    ("catalog", re.compile(r"not available in the active live catalog|model .{0,60}(not found|does not exist|not supported)"
+                           r"|unknown model|invalid model", re.I)),
+    ("provider", _PROVIDER_SIDE_400),
+    ("tools", re.compile(r"\btools?\b|function call|tool_use|tool_result", re.I)),
+    ("safety", re.compile(r"safety|content policy|content filter|flagged", re.I)),
+)
+
+
+def upstream_reason(body: bytes) -> str:
+    """A short tag for why the provider refused (image, context, catalog...); never the text itself."""
+    try:
+        payload = json.loads(body)
+        raw = payload.get("error")
+        message = str((raw.get("message") if isinstance(raw, dict) else raw) or payload.get("detail") or "")
+    except (AttributeError, ValueError):
+        return "other"
+    return next((tag for tag, pattern in _UPSTREAM_REASONS if pattern.search(message)), "other")
 
 
 def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, str, str, dict[str, str], str]:
@@ -1131,7 +1157,8 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
         err_body = await resp.aread()
         await resp.aclose()
         status, code, message, err_headers, message_en = upstream_error(resp, err_body, model)
-        await ticket.finish(status_code=status, error=f"upstream_{resp.status_code}:{code}")
+        reason = upstream_reason(err_body) if 400 <= resp.status_code < 500 else ""
+        await ticket.finish(status_code=status, error=f"upstream_{resp.status_code}:{code}" + (f":{reason}" if reason else ""))
         raise ApiError(status, code, message,
                        "invalid_request_error" if status == 400 else "server_error", err_headers,
                        en=message_en)
