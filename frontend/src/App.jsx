@@ -7,6 +7,7 @@ import { normalizeSite } from './site.js'
 import { LangProvider, setUsdRate } from './i18n/index.jsx'
 import { BrandLoader, ToastProvider } from './components/ui.jsx'
 import UpdateBanner from './components/UpdateBanner.jsx'
+import { TermsGate } from './components/TermsDialog.jsx'
 const AdminUsage = lazy(() => import('./pages/admin/Usage.jsx'))
 const Shell = lazy(() => import('./pages/Shell.jsx'))
 const Landing = lazy(() => import('./pages/Landing.jsx'))
@@ -52,7 +53,8 @@ function RequireAuth() {
   const loc = useLocation()
   if (loading) return null
   if (!user) return <Navigate to="/login" replace state={{ from: loc.pathname }} />
-  return <Outlet />
+  // An account that has not accepted the terms in force reads and accepts them first
+  return <>{user.terms_ok === false && <TermsGate />}<Outlet /></>
 }
 
 function RequireAdmin() {

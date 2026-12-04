@@ -2262,5 +2262,20 @@ export default {
   "Bu akkaunt allaqachon bloklangan.": "This account is already blocked.",
   "O'z akkauntingizni bloklab bo'lmaydi.": "You cannot block your own account.",
   "Oxirgi faol administratorni bloklab bo'lmaydi.": "The last active administrator cannot be blocked.",
-  "Bu akkaunt bloklanmagan.": "This account is not blocked."
+  "Bu akkaunt bloklanmagan.": "This account is not blocked.",
+  "Oxirgi yangilanish: {v0}": "Last updated: {v0}",
+  "Modellar mavjudligi": "Model availability",
+  "Tanlangan model vaqtincha ishlamay qolsa yoki javob bera olmasa, so'rovingiz to'xtab qolmasligi uchun u imkoniyatlari unga yaqin boshqa model orqali bajarilishi mumkin.": "If the model you chose is temporarily unavailable or cannot answer, your request may be completed by another model with similar capabilities so that it is not interrupted.",
+  "Bunday javobning uslubi va sifati tanlangan modelnikidan biroz farq qilishi mumkin.": "The style and quality of such an answer may differ slightly from the model you chose.",
+  "Narx tanlangan model narxidan oshmaydi.": "The price never exceeds that of the model you chose.",
+  "So'rov boshqa model orqali ham bajarilmasa, xato qaytadi va pul yechilmaydi.": "If the request cannot be completed by another model either, an error is returned and nothing is charged.",
+  "Bu shartlar buzilsa, hisob to'xtatilishi yoki bloklanishi mumkin. Jiddiy bo'lmagan hollarda avval ogohlantiramiz.": "If these terms are broken, the account may be suspended or blocked. In minor cases we warn you first.",
+  "Qabul qilaman": "I accept",
+  "Davom etish": "Continue",
+  "Xatolik yuz berdi.": "Something went wrong.",
+  "Davom etishdan oldin foydalanish shartlarini o'qib chiqing va qabul qiling.": "Before you continue, please read and accept the terms of use.",
+  "Shartlarni o'qib chiqdim va qabul qilaman": "I have read and accept the terms",
+  "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "Remove {v0} from the list? The account moves to the archive: it cannot sign in and every key is revoked. Its history is kept — you can bring it back from \"Archived\" if needed.",
+  "Ro'yxatdan o'chirildi": "Removed from the list",
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Accept the terms of use to sign up."
 }

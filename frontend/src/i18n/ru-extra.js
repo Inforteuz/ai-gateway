@@ -2262,5 +2262,20 @@ export default {
   "Bu akkaunt allaqachon bloklangan.": "Этот аккаунт уже заблокирован.",
   "O'z akkauntingizni bloklab bo'lmaydi.": "Нельзя заблокировать собственный аккаунт.",
   "Oxirgi faol administratorni bloklab bo'lmaydi.": "Нельзя заблокировать последнего активного администратора.",
-  "Bu akkaunt bloklanmagan.": "Этот аккаунт не заблокирован."
+  "Bu akkaunt bloklanmagan.": "Этот аккаунт не заблокирован.",
+  "Oxirgi yangilanish: {v0}": "Последнее обновление: {v0}",
+  "Modellar mavjudligi": "Доступность моделей",
+  "Tanlangan model vaqtincha ishlamay qolsa yoki javob bera olmasa, so'rovingiz to'xtab qolmasligi uchun u imkoniyatlari unga yaqin boshqa model orqali bajarilishi mumkin.": "Если выбранная модель временно недоступна или не может ответить, ваш запрос, чтобы не прерываться, может быть выполнен другой моделью с близкими возможностями.",
+  "Bunday javobning uslubi va sifati tanlangan modelnikidan biroz farq qilishi mumkin.": "Стиль и качество такого ответа могут немного отличаться от выбранной модели.",
+  "Narx tanlangan model narxidan oshmaydi.": "Цена не превышает цену выбранной модели.",
+  "So'rov boshqa model orqali ham bajarilmasa, xato qaytadi va pul yechilmaydi.": "Если запрос не удаётся выполнить и другой моделью, возвращается ошибка и деньги не списываются.",
+  "Bu shartlar buzilsa, hisob to'xtatilishi yoki bloklanishi mumkin. Jiddiy bo'lmagan hollarda avval ogohlantiramiz.": "При нарушении этих условий аккаунт может быть приостановлен или заблокирован. В несерьёзных случаях мы сначала предупреждаем.",
+  "Qabul qilaman": "Принимаю",
+  "Davom etish": "Продолжить",
+  "Xatolik yuz berdi.": "Произошла ошибка.",
+  "Davom etishdan oldin foydalanish shartlarini o'qib chiqing va qabul qiling.": "Прежде чем продолжить, прочитайте и примите условия использования.",
+  "Shartlarni o'qib chiqdim va qabul qilaman": "Я прочитал условия и принимаю их",
+  "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "Удалить {v0} из списка? Аккаунт перейдёт в архив: войти будет нельзя, все ключи будут отозваны. История сохранится — при необходимости его можно вернуть из раздела «Архивные».",
+  "Ro'yxatdan o'chirildi": "Удалён из списка",
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Чтобы зарегистрироваться, примите условия использования."
 }

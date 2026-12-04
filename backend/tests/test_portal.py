@@ -1,4 +1,5 @@
 import time
+from fastapi.testclient import TestClient
 from .conftest import CHAT, CSRF, SOM, add_key, add_user, bearer, wallet
 
 
@@ -41,8 +42,28 @@ def test_unknown_email_does_not_leak(env):
     assert r1.status_code == r2.status_code == 401 and r1.json() == r2.json()
 
 
+def test_sign_up_needs_the_terms_accepted_and_records_them(env):
+    """Owner's call 2026-12-05: the user reads and accepts the terms; Google and Telegram sign-ups
+    and older accounts accept them after signing in (the console shows the terms until then)."""
+    env.db.set_setting("registration_open", "1")
+    body = {"email": "terms@test.uz", "name": "T", "password": "yangi-parol-1"}
+    r = env.client.post("/portal/auth/register", json=body, headers=CSRF)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "terms_required"
+    r = env.client.post("/portal/auth/register", json={**body, "accept_terms": True}, headers=CSRF)
+    assert r.status_code == 200 and r.json()["user"]["terms_ok"] is True
+
+    add_user(env, email="old@test.uz")
+    other = TestClient(env.app)
+    assert other.post("/portal/auth/login", json={"email": "old@test.uz", "password": "parol-12345"}, headers=CSRF).status_code == 200
+    assert other.get("/portal/auth/me").json()["user"]["terms_ok"] is False
+    r = other.post("/portal/auth/accept-terms", headers=CSRF)
+    assert r.status_code == 200 and r.json()["user"]["terms_ok"] is True
+    assert other.get("/portal/auth/me").json()["user"]["terms_ok"] is True
+    assert TestClient(env.app).post("/portal/auth/accept-terms", headers=CSRF).status_code == 401
+
+
 def test_registration_closed_by_default_then_open(env):
-    body = {"email": "new@test.uz", "name": "Yangi", "password": "yangi-parol-1"}
+    body = {"email": "new@test.uz", "name": "Yangi", "password": "yangi-parol-1", "accept_terms": True}
     assert env.client.post("/portal/auth/register", json=body, headers=CSRF).status_code == 403
     env.db.set_setting("registration_open", "1")
     env.db.set_setting("signup_bonus_micro", str(5 * SOM))

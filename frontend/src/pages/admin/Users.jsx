@@ -6,6 +6,7 @@ import Tape from '../../components/Tape.jsx'
 import { CopyButton, Empty, ErrorNote, Loading, Modal, useLoad, useToast } from '../../components/ui.jsx'
 import { fmtAgo, fmtDateTime, fmtSom, somToMicro, ledgerNote } from '../../format.js'
 import { LevelSelect } from '../../reasoning.jsx'
+import { IconTrash } from '../../components/icons.jsx'
 
 const KINDS = [['topup', 'To\'ldirish (+)'], ['bonus', 'Sovg\'a (+)'], ['refund', 'Qaytarish (+)'], ['adjustment', 'Tuzatish (+ yoki -)']]
 const LEDGER_KIND = { topup: 'To\'ldirish', usage: 'So\'rov', adjustment: 'Tuzatish', refund: 'Qaytarish', bonus: 'Sovg\'a', referral: 'Taklif mukofoti' }
@@ -167,6 +168,14 @@ export default function Users() {
   const [adding, setAdding] = useState(false)
   const [open, setOpen] = useState(null)
   const [secret, setSecret] = useState(null)
+  const { user: me } = useAuth()
+  const toast = useToast()
+  // "Delete" from the list: the account is archived, never removed — its ledger has to stay
+  const remove = async (e, u) => {
+    e.stopPropagation()
+    if (!window.confirm(tr("{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.", { v0: u.email }))) return
+    try { await api.post(`/portal/admin/users/${u.id}/archive`); toast(tr("Ro'yxatdan o'chirildi")); reload() } catch (err) { toast(err, 'error') }
+  }
   return (
     <>
       <div className="page-head">
@@ -184,7 +193,7 @@ export default function Users() {
       {data && data.items.length === 0 && <Empty title={tr("Hech kim topilmadi")}>{tr("Boshqa so'z bilan qidirib ko'ring yoki yangi foydalanuvchi qo'shing.")}</Empty>}
       {data && data.items.length > 0 && (
         <div className="panel table-wrap"><table className="table">
-          <thead><tr><th>{tr("Foydalanuvchi")}</th><th className="num">{tr("Hisob")}</th><th className="num">{tr("Shu oy")}</th><th className="num">{tr("Kalit")}</th><th>{tr("Oxirgi so'rov")}</th></tr></thead>
+          <thead><tr><th>{tr("Foydalanuvchi")}</th><th className="num">{tr("Hisob")}</th><th className="num">{tr("Shu oy")}</th><th className="num">{tr("Kalit")}</th><th>{tr("Oxirgi so'rov")}</th><th aria-label={tr("Amal")} /></tr></thead>
           <tbody>
             {data.items.map((u) => (
               <tr key={u.id} className="is-click" onClick={() => setOpen(u.id)} tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && setOpen(u.id)}>
@@ -193,6 +202,11 @@ export default function Users() {
                 <td className="num muted">{fmtSom(u.month_cost)}</td>
                 <td className="num muted">{tr(u.active_keys)}</td>
                 <td className="muted nowrap" style={{ paddingLeft: 18 }}>{fmtAgo(u.last_request_at)}</td>
+                <td className="num nowrap" style={{ width: 1, paddingLeft: 4 }}>
+                  {u.status !== 'archived' && u.id !== me?.id && u.role !== 'admin' && (
+                    <button type="button" className="icon-btn icon-btn--sm icon-btn--danger" title={tr("O'chirish")} aria-label={tr("O'chirish")} onClick={(e) => remove(e, u)} onKeyDown={(e) => e.stopPropagation()}><IconTrash /></button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

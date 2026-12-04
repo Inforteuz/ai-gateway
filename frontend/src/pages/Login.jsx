@@ -7,6 +7,7 @@ import { LangSwitch, Logo, PasswordInput, useChooseCurrency } from '../component
 import { useT } from '../i18n/index.jsx'
 import AuthArt from '../components/AuthArt.jsx'
 import SocialLogin, { oauthErrorText } from '../components/SocialLogin.jsx'
+import { TermsDialog } from '../components/TermsDialog.jsx'
 import { CaptchaNotice, useCaptcha } from '../components/Captcha.jsx'
 import { IconArrowRight, IconCheck, IconLock, IconMail, IconUser } from '../components/icons.jsx'
 
@@ -46,6 +47,7 @@ export default function Login() {
   const [form, setForm] = useState({ email: '', password: '', name: '', again: '' })
   const [remember, setRemember] = useState(true)
   const [agree, setAgree] = useState(false)
+  const [showTerms, setShowTerms] = useState(false)
   // If the Google/Telegram flow fails, the server redirects back here with a
   // code (the message text lives in the frontend, see SocialLogin.jsx).
   const [oauthCode, setOauthCode] = useState(() => params.get('oauth_error'))
@@ -72,7 +74,7 @@ export default function Login() {
       const token = await captcha.getToken(register ? 'register' : 'login')
       const extra = token ? { captcha_token: token } : {}
       const body = register
-        ? { email: form.email, name: form.name, password: form.password, currency, ...extra }
+        ? { email: form.email, name: form.name, password: form.password, currency, accept_terms: agree, ...extra }
         // `remember` is not read by the server yet: session lifetime comes from
         // settings. It is sent ahead of time so the frontend needs no change
         // once the backend supports it.
@@ -174,7 +176,7 @@ export default function Login() {
               <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} required />
               <span>
                 {t('login.agree', {
-                  terms: <Link to="/terms">{t('login.terms')}</Link>,
+                  terms: <a href="/terms" onClick={(e) => { e.preventDefault(); setShowTerms(true) }}>{t('login.terms')}</a>,
                   privacy: <Link to="/privacy">{t('login.privacy')}</Link>,
                 })}
               </span>
@@ -210,6 +212,7 @@ export default function Login() {
             </p>
           )}
         </form>
+        {showTerms && <TermsDialog onClose={() => setShowTerms(false)} onAccept={() => { setAgree(true); setShowTerms(false) }} />}
       </div>
     </div>
   )

@@ -54,7 +54,10 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
                        # are re-seeded. The UZS columns billing charges from are exported.
                        ("models", "family"), ("models", "ref_price_in_usd"), ("models", "ref_price_out_usd"),
                        # v20: only the display currency the console opens in (money stays in so'm)
-                       ("users", "currency")}
+                       ("users", "currency"),
+                       # v27: which terms a user accepted; the old code never asks, so it only
+                       # means the terms are shown again after the next upgrade
+                       ("users", "terms_version"), ("users", "terms_accepted_at")}
 # Whole tables dropped in an export when the old schema lacks them.
 # Video jobs and clips (v12): what a finished clip cost is already in usage_logs and the
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:

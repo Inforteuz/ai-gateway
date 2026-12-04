@@ -110,7 +110,7 @@ def optional_user(request: Request, db: Database = Depends(get_db)):
     if not token:
         return None
     row = db.one(
-        """SELECT u.id, u.email, u.name, u.role, u.status, u.currency, s.expires_at
+        """SELECT u.id, u.email, u.name, u.role, u.status, u.currency, u.terms_version, s.expires_at
            FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?""",
         (security.sha256_hex(token),),
     )
@@ -163,9 +163,14 @@ def create_user(db: Database, *, email: str, name: str, password: str | None, ro
 
 
 CURRENCIES = ("uzs", "usd")
+# The terms of use in force (frontend/src/pages/Terms.jsx). A user who has not accepted this
+# version is shown the terms after signing in and cannot go on without accepting them.
+TERMS_VERSION = "2026-12-05"
 
 
 def public_user(row) -> dict:
     # `currency`: the display currency the console opens in (a view; money stays in so'm)
+    terms = dict(row).get("terms_version") or ""
     return {"id": row["id"], "email": row["email"], "name": row["name"], "role": row["role"],
-            "currency": row["currency"] if row["currency"] in CURRENCIES else "uzs"}
+            "currency": row["currency"] if row["currency"] in CURRENCIES else "uzs",
+            "terms_ok": terms == TERMS_VERSION}

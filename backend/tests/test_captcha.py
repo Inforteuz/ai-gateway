@@ -73,7 +73,7 @@ def _expect(env, action):
 def register(env, token=None, email="yangi@test.uz"):
     _expect(env, "register")
     env.db.set_setting("registration_open", "1")
-    body = {"email": email, "password": "parol-12345", "name": "Yangi"}
+    body = {"email": email, "password": "parol-12345", "name": "Yangi", "accept_terms": True}
     if token is not None:
         body["captcha_token"] = token
     return env.client.post("/portal/auth/register", json=body, headers=CSRF)
@@ -310,7 +310,7 @@ def test_register_provider_down(env, cf):
 
 def test_closed_registration_does_not_call_provider(env, cf):
     r = env.client.post("/portal/auth/register", headers=CSRF,
-                        json={"email": "x@test.uz", "password": "parol-12345", "captcha_token": GOOD})
+                        json={"email": "x@test.uz", "password": "parol-12345", "captcha_token": GOOD, "accept_terms": True})
     assert code(r) == "registration_closed"
     assert cf["calls"] == []
 

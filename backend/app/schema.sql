@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS users (
   signup_device   TEXT,                       -- the browser's `sf_dev` cookie: marks many accounts from one device
   -- Display currency the console opens in ('uzs' | 'usd'; db.MIGRATIONS[20]). A view only:
   -- balances, the ledger and every payment stay in so'm.
-  currency        TEXT NOT NULL DEFAULT 'uzs'
+  currency        TEXT NOT NULL DEFAULT 'uzs',
+  -- The terms of use the user read and accepted (common.TERMS_VERSION; db.MIGRATIONS[27]).
+  terms_version     TEXT NOT NULL DEFAULT '',
+  terms_accepted_at BIGINT NOT NULL DEFAULT 0
 );
 -- Partial index — many NULLs (users without external login).
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google ON users(google_sub) WHERE google_sub IS NOT NULL;

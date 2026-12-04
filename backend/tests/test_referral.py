@@ -39,7 +39,7 @@ def register(env, email, *, ref=None, cookie_ref=None, device=None):
         env.client.cookies.set(referral.REF_COOKIE, cookie_ref)
     if device:
         env.client.cookies.set(referral.DEVICE_COOKIE, device)
-    body = {"email": email, "password": "parol-12345", "name": "x"}
+    body = {"email": email, "password": "parol-12345", "name": "x", "accept_terms": True}
     if ref is not None:
         body["ref"] = ref
     r = env.client.post("/portal/auth/register", json=body, headers=CSRF)
@@ -120,6 +120,7 @@ def test_concurrent_signups_from_one_ip_award_one_bonus(env, monkeypatch):
     def create(index):
         return TestClient(env.app).post("/portal/auth/register", headers=CSRF, json={
             "email": f"signup-{index}" + "@example.com", "name": "Fixture", "password": "example-password",
+            "accept_terms": True,
         })
 
     with ThreadPoolExecutor(max_workers=2) as executor:

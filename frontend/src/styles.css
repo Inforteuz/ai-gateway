@@ -2059,6 +2059,8 @@ body {
 }
 .icon-btn:hover { background: var(--primary-wash); color: var(--primary); }
 .icon-btn svg { width: 16px; height: 16px; }
+.icon-btn--sm { width: 30px; height: 30px; border-radius: 8px; }
+.icon-btn--danger:hover, .icon-btn--danger:focus-visible { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
 
 /* ---------- progress ---------- */
 .meter { display: grid; gap: 7px; }

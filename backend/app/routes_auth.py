@@ -12,8 +12,8 @@ from pydantic import BaseModel, EmailStr, Field
 
 from . import branding
 from . import abuse, avatar, captcha, oauth, password_reset, referral, security
-from .common import (CURRENCIES, SESSION_COOKIE, ApiError, client_ip, create_user, csrf_guard, get_db, optional_user,
-                     public_user, require_user)
+from .common import (CURRENCIES, SESSION_COOKIE, TERMS_VERSION, ApiError, client_ip, create_user, csrf_guard, get_db,
+                     optional_user, public_user, require_user)
 from .db import Database, now
 
 log = logging.getLogger("auth")
@@ -47,6 +47,8 @@ class RegisterIn(BaseModel):
     ref: str = Field(default="", max_length=32)
     # Display currency picked on the sign-up form; changeable later in the profile
     currency: Literal["uzs", "usd"] = "uzs"
+    # The sign-up form's "I have read and accept the terms" box; no account is made without it
+    accept_terms: bool = False
 
 
 def _ref_code(request: Request, explicit: str = "") -> str | None:
@@ -193,9 +195,11 @@ def register(body: RegisterIn, request: Request, response: Response, db: Databas
     allowed, _ = request.app.state.signup_limiter.allow(ip, 5)
     if not allowed:
         raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.", "rate_limit_error")
+    if not body.accept_terms:
+        raise ApiError(400, "terms_required", "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.")
     captcha.verify(request, db, body.captcha_token, "register")
     password_hash = security.hash_password(body.password)
-    with db.tx():
+    with db.tx() as c:
         settings = db.get_settings()
         if settings.get("registration_open") != "1":
             raise ApiError(403, "registration_closed", "Ro'yxatdan o'tish hozircha yopiq. Administratordan taklif so'rang.",
@@ -205,11 +209,21 @@ def register(body: RegisterIn, request: Request, response: Response, db: Databas
         uid = create_user(db, email=body.email, name=body.name, password=None, password_hash=password_hash,
                           bonus_micro=bonus, signup_ip=ip, referral_code=_ref_code(request, body.ref),
                           signup_method="password", device=_device(request), currency=body.currency)
+        c.execute("UPDATE users SET terms_version=?, terms_accepted_at=? WHERE id=?", (TERMS_VERSION, now(), uid))
         _start_session(request, response, db, uid)
     response.delete_cookie(referral.REF_COOKIE, path="/")  # the code has been used
     row = db.one("SELECT * FROM users WHERE id=?", (uid,))
     return {"user": public_user(row), "bonus_micro": bonus,
             "bonus_limited": bonus_limited}
+
+
+@router.post("/accept-terms")
+def accept_terms(user=Depends(require_user), db: Database = Depends(get_db)):
+    """The signed-in user read the terms in force and accepted them (Google and Telegram sign-ups,
+    and everyone who signed up before the terms changed, pass through here)."""
+    with db.tx() as c:
+        c.execute("UPDATE users SET terms_version=?, terms_accepted_at=? WHERE id=?", (TERMS_VERSION, now(), user["id"]))
+    return {"user": public_user(db.one("SELECT * FROM users WHERE id=?", (user["id"],)))}
 
 
 @router.post("/password")

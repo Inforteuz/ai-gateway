@@ -2262,5 +2262,20 @@ export default {
   "Bu akkaunt allaqachon bloklangan.": "Bu akkaunt allaqachon bloklangan.",
   "O'z akkauntingizni bloklab bo'lmaydi.": "O'z akkauntingizni bloklab bo'lmaydi.",
   "Oxirgi faol administratorni bloklab bo'lmaydi.": "Oxirgi faol administratorni bloklab bo'lmaydi.",
-  "Bu akkaunt bloklanmagan.": "Bu akkaunt bloklanmagan."
+  "Bu akkaunt bloklanmagan.": "Bu akkaunt bloklanmagan.",
+  "Oxirgi yangilanish: {v0}": "Oxirgi yangilanish: {v0}",
+  "Modellar mavjudligi": "Modellar mavjudligi",
+  "Tanlangan model vaqtincha ishlamay qolsa yoki javob bera olmasa, so'rovingiz to'xtab qolmasligi uchun u imkoniyatlari unga yaqin boshqa model orqali bajarilishi mumkin.": "Tanlangan model vaqtincha ishlamay qolsa yoki javob bera olmasa, so'rovingiz to'xtab qolmasligi uchun u imkoniyatlari unga yaqin boshqa model orqali bajarilishi mumkin.",
+  "Bunday javobning uslubi va sifati tanlangan modelnikidan biroz farq qilishi mumkin.": "Bunday javobning uslubi va sifati tanlangan modelnikidan biroz farq qilishi mumkin.",
+  "Narx tanlangan model narxidan oshmaydi.": "Narx tanlangan model narxidan oshmaydi.",
+  "So'rov boshqa model orqali ham bajarilmasa, xato qaytadi va pul yechilmaydi.": "So'rov boshqa model orqali ham bajarilmasa, xato qaytadi va pul yechilmaydi.",
+  "Bu shartlar buzilsa, hisob to'xtatilishi yoki bloklanishi mumkin. Jiddiy bo'lmagan hollarda avval ogohlantiramiz.": "Bu shartlar buzilsa, hisob to'xtatilishi yoki bloklanishi mumkin. Jiddiy bo'lmagan hollarda avval ogohlantiramiz.",
+  "Qabul qilaman": "Qabul qilaman",
+  "Davom etish": "Davom etish",
+  "Xatolik yuz berdi.": "Xatolik yuz berdi.",
+  "Davom etishdan oldin foydalanish shartlarini o'qib chiqing va qabul qiling.": "Davom etishdan oldin foydalanish shartlarini o'qib chiqing va qabul qiling.",
+  "Shartlarni o'qib chiqdim va qabul qilaman": "Shartlarni o'qib chiqdim va qabul qilaman",
+  "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.",
+  "Ro'yxatdan o'chirildi": "Ro'yxatdan o'chirildi",
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling."
 }

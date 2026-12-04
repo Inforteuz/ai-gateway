@@ -122,7 +122,7 @@ def test_only_the_newest_rows_are_kept(env, monkeypatch):
 def test_the_display_currency_is_picked_at_sign_up_and_kept(env):
     env.db.set_setting("registration_open", "1")
     r = env.client.post("/portal/auth/register", headers=CSRF,
-                        json={"email": "c@test.uz", "password": "parol-12345", "currency": "usd"})
+                        json={"email": "c@test.uz", "password": "parol-12345", "currency": "usd", "accept_terms": True})
     assert r.status_code == 200, r.text
     assert r.json()["user"]["currency"] == "usd"
     assert env.client.get("/portal/auth/me").json()["user"]["currency"] == "usd"
