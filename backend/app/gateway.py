@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import base64
 import json
 import logging
@@ -1805,23 +1806,49 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
     conv = make_stream(model, extra)
 
     async def events():
+        # The upstream reader runs apart, so a keep-alive goes out every PING_EVERY seconds even
+        # while the provider sends nothing at all (a model thinking for minutes).
+        queue: asyncio.Queue = asyncio.Queue()
+        END = object()
+
+        async def pump():
+            try:
+                async for item in protocols.read_chat_sse(inner):
+                    await queue.put(item)
+            except Exception as exc:          # handed to the consumer, which re-raises it
+                await queue.put(exc)
+            finally:
+                await queue.put(END)
+
+        reader = asyncio.create_task(pump())
         last = time.monotonic()
         try:
-            async for kind, obj in protocols.read_chat_sse(inner):
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=max(0.1, PING_EVERY - (time.monotonic() - last)))
+                except asyncio.TimeoutError:
+                    last = time.monotonic()
+                    for ev in conv.ping():
+                        yield ev
+                    continue
+                if item is END:
+                    break
+                if isinstance(item, Exception):
+                    raise item
+                kind, obj = item
                 out = conv.feed(obj) if kind == "data" else []
                 if out:
                     last = time.monotonic()
                     for ev in out:
-                        yield ev
-                elif kind != "done" and time.monotonic() - last >= PING_EVERY:
-                    last = time.monotonic()
-                    for ev in conv.ping():
                         yield ev
                 if conv.done:
                     break
             for ev in conv.finish():
                 yield ev
         finally:
+            reader.cancel()
+            with contextlib.suppress(BaseException):
+                await reader
             aclose = getattr(inner, "aclose", None)
             if aclose:
                 await aclose()
@@ -1832,10 +1859,14 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
 
 @router.post("/messages")
 async def anthropic_messages(request: Request):
+    try:
+        thinking = protocols.anthropic_wants_thinking(_client_body(await request.body()))
+    except Exception:
+        thinking = False
     return await _translated(
         request, lambda b: (protocols.anthropic_to_chat(b), None),
         lambda data, model, _: protocols.chat_to_anthropic(data, model),
-        lambda model, _: protocols.AnthropicStream(model),
+        lambda model, _: protocols.AnthropicStream(model, show_thinking=thinking),
         lambda status, message, code: protocols.anthropic_error(status, message, code), anthropic=True)
 
 

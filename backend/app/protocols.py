@@ -257,11 +257,21 @@ def chat_to_anthropic(chat: dict, model: str) -> dict:
             "usage": _anthropic_usage(chat)}
 
 
+def anthropic_wants_thinking(body: dict) -> bool:
+    """The client turned thinking on (enabled or adaptive): it knows how to show thinking blocks."""
+    thinking = body.get("thinking") if isinstance(body, dict) else None
+    return isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive")
+
+
 class AnthropicStream:
     """Chat completion SSE data objects in, Anthropic Messages SSE events out."""
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, show_thinking: bool = False):
         self.model = model
+        # The provider does not stream the model's thinking: a long think left Claude Desktop on a
+        # blank screen for up to 165 s (2026-12-04). While nothing has arrived yet, the keep-alive
+        # opens a thinking block and adds a mark every few seconds, so the client shows it thinking.
+        self.show_thinking = show_thinking
         self.started = False
         self.open: tuple[str, Any] | None = None       # ("text", None) | ("tool", chat tool index)
         self.index = -1
@@ -280,11 +290,26 @@ class AnthropicStream:
     def _close(self) -> list[bytes]:
         if self.open is None:
             return []
-        self.open = None
-        return [_sse("content_block_stop", {"type": "content_block_stop", "index": self.index})]
+        kind, self.open = self.open[0], None
+        out = []
+        if kind == "thinking":
+            # A thinking block ends with its signature; this one is the gateway's own, so it has none
+            out.append(_sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
+                                                    "delta": {"type": "signature_delta", "signature": ""}}))
+        out.append(_sse("content_block_stop", {"type": "content_block_stop", "index": self.index}))
+        return out
 
     def ping(self) -> list[bytes]:
-        return self._start() + [_sse("ping", {"type": "ping"})]
+        out = self._start()
+        if self.show_thinking and (self.index == -1 or self.open == ("thinking", None)):
+            if self.open != ("thinking", None):
+                self.index += 1
+                self.open = ("thinking", None)
+                out.append(_sse("content_block_start", {"type": "content_block_start", "index": self.index,
+                                                        "content_block": {"type": "thinking", "thinking": "", "signature": ""}}))
+            out.append(_sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
+                                                    "delta": {"type": "thinking_delta", "thinking": "."}}))
+        return out + [_sse("ping", {"type": "ping"})]
 
     def feed(self, obj: dict) -> list[bytes]:
         if obj.get("usage"):

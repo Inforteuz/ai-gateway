@@ -4,6 +4,7 @@ Claude Code / Claude Desktop speak Messages, Codex speaks Responses (2026-11-12)
 payloads below follow what those clients send: big system prompts, tool definitions,
 tool results in the next turn, streaming always on for Codex.
 """
+import asyncio
 import json
 from dataclasses import replace
 
@@ -437,3 +438,50 @@ def test_chat_client_records_automatic_prefix_metrics_without_cache_hints(env):
 def test_legacy_answer_replay_is_not_counted_as_a_prompt_cache_hit():
     data = {"cached": True, "usage": _cache_report(120, 0)}
     assert protocols.chat_to_responses(data, "fixture", set())["usage"]["input_tokens_details"] == {"cached_tokens": 0}
+
+
+def _slow_upstream(env, stream, pause, monkeypatch):
+    # The test transport hands the whole body at once, so the silence goes between the first
+    # chunk and the rest, where the gateway reads the stream.
+    _, key = _upstream(env, stream=stream)
+    original = protocols.read_chat_sse
+
+    async def slow(chunks):
+        first = True
+        async for item in original(chunks):
+            yield item
+            if first:
+                first = False
+                await asyncio.sleep(pause)        # the provider thinks and sends nothing at all
+    monkeypatch.setattr(protocols, "read_chat_sse", slow)
+    return key
+
+
+def test_a_silent_think_shows_as_live_thinking_in_claude_clients(env, monkeypatch):
+    # 2026-12-04: the provider does not stream thinking; Claude Desktop sat on a blank screen for
+    # 165 s. While nothing arrives, the keep-alive opens a thinking block and adds a mark.
+    from app import gateway
+    monkeypatch.setattr(gateway, "PING_EVERY", 0.05)
+    key = _slow_upstream(env, _sse_chunks({"content": "Done."}), 0.3, monkeypatch)
+    r = env.client.post("/v1/messages", headers={"x-api-key": key}, json={
+        **CLAUDE_BODY, "stream": True, "thinking": {"type": "adaptive"}})
+    ev = _events(r.text)
+    starts = [e[1]["content_block"]["type"] for e in ev if e[0] == "content_block_start"]
+    assert starts == ["thinking", "text"]
+    marks = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "thinking_delta"]
+    assert len(marks) >= 2 and all(e[1]["index"] == 0 for e in marks)
+    sig = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "signature_delta"]
+    assert len(sig) == 1 and sig[0][1]["index"] == 0
+    text = "".join(e[1]["delta"]["text"] for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "text_delta")
+    assert text == "Done." and [e[0] for e in ev][-1] == "message_stop"
+
+
+def test_without_thinking_on_the_keep_alive_is_only_a_ping(env, monkeypatch):
+    from app import gateway
+    monkeypatch.setattr(gateway, "PING_EVERY", 0.05)
+    key = _slow_upstream(env, _sse_chunks({"content": "Done."}), 0.3, monkeypatch)
+    body = {k: v for k, v in CLAUDE_BODY.items() if k != "thinking"}
+    r = env.client.post("/v1/messages", headers={"x-api-key": key}, json={**body, "stream": True})
+    ev = _events(r.text)
+    assert [e[1]["content_block"]["type"] for e in ev if e[0] == "content_block_start"] == ["text"]
+    assert any(e[0] == "ping" for e in ev)
