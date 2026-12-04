@@ -303,14 +303,13 @@ class AnthropicStream:
         out = self._start()
         if self.show_thinking and (self.index == -1 or self.open == ("thinking", None)):
             if self.open != ("thinking", None):
-                # One line, once: the client counts the seconds itself. A mark per keep-alive showed
-                # as a growing row of dots in Claude Desktop (2026-12-04).
+                # An empty block, the way the API streams omitted thinking: the client shows its own
+                # "Thinking" and counts the seconds. A mark per keep-alive showed as a row of dots,
+                # and one "Thinking…" line as "Thinking Thinking…" (Claude Desktop, 2026-12-04).
                 self.index += 1
                 self.open = ("thinking", None)
                 out.append(_sse("content_block_start", {"type": "content_block_start", "index": self.index,
                                                         "content_block": {"type": "thinking", "thinking": "", "signature": ""}}))
-                out.append(_sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
-                                                        "delta": {"type": "thinking_delta", "thinking": "Thinking…"}}))
         return out + [_sse("ping", {"type": "ping"})]
 
     def feed(self, obj: dict) -> list[bytes]:

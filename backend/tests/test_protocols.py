@@ -459,7 +459,8 @@ def _slow_upstream(env, stream, pause, monkeypatch):
 
 def test_a_silent_think_shows_as_live_thinking_in_claude_clients(env, monkeypatch):
     # 2026-12-04: the provider does not stream thinking; Claude Desktop sat on a blank screen for
-    # 165 s. While nothing arrives, the keep-alive opens a thinking block and adds a mark.
+    # 165 s. While nothing arrives, the keep-alive opens an empty thinking block (no text: a line
+    # of its own showed twice, as "Thinking Thinking…").
     from app import gateway
     monkeypatch.setattr(gateway, "PING_EVERY", 0.05)
     key = _slow_upstream(env, _sse_chunks({"content": "Done."}), 0.3, monkeypatch)
@@ -469,7 +470,7 @@ def test_a_silent_think_shows_as_live_thinking_in_claude_clients(env, monkeypatc
     starts = [e[1]["content_block"]["type"] for e in ev if e[0] == "content_block_start"]
     assert starts == ["thinking", "text"]
     marks = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "thinking_delta"]
-    assert [e[1]["delta"]["thinking"] for e in marks] == ["Thinking…"] and marks[0][1]["index"] == 0
+    assert marks == []
     assert sum(1 for e in ev if e[0] == "ping") >= 2          # the connection is still kept alive
     sig = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "signature_delta"]
     assert len(sig) == 1 and sig[0][1]["index"] == 0
