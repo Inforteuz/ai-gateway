@@ -4,8 +4,13 @@ An edit of two photos of a real person got a text refusal from Gemini on every a
 waited ~42 s, the request moved on to the next tab and ended as a 502 after four tabs and 200 s.
 The refusal is now final: no other tab is tried, the tab stays healthy and the client gets 400
 image_refused with a message it can act on.
+
+2026-12-04: one Gemini account refused 12 of 12 photo edits in a day while another drew 11 of
+12. A refusal can belong to the account, so one other account is tried; two refusals are final.
+An account that refuses pictures another account then draws is parked out of image work.
 """
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -18,21 +23,83 @@ from .conftest import add_key, add_model, add_user, bearer
 from .test_audit_regressions import _Worker, _bal, queue_cfg  # noqa: F401  (fixture)
 
 
+class _Caps:
+    tool_calling, vision, files, image_gen, image_edit, temporary_chat = True, True, False, True, True, False
+
+
+class _Adapter:
+    caps = _Caps()
+
+    def clean_text(self, t):
+        return t
+
+
 class _Refusing(_Worker):
+    def __init__(self, port, **kw):
+        super().__init__(model="gemini", **kw)
+        self.browser_port, self.adapter = port, _Adapter()
+
     async def execute_prompt(self, prompt, timeout, **kw):
         self.total_requests += 1
         raise ImageRefused("gemini: the provider refused the image request")
 
 
-def test_a_refused_image_is_not_retried_on_other_tabs(queue_cfg):
-    first, second = _Refusing(model="gemini"), _Refusing(model="gemini")
-    second.browser_port = 9224
-    bal = _bal(first, second)
+class _Drawing(_Refusing):
+    async def execute_prompt(self, prompt, timeout, **kw):
+        self.total_requests += 1
+        return "", [("image/png", "aGk=")]
+
+
+IMG = ["image_gen", "vision", "image_edit"]
+
+
+def _edit(bal):
+    return asyncio.run(bal.execute("edit this photo", "gemini", timeout_per_worker=5,
+                                   require=IMG, images_only=True, want_images=True))
+
+
+def test_two_refusing_accounts_end_the_request_after_two_tries(queue_cfg):
+    tabs = [_Refusing(9222), _Refusing(9224), _Refusing(9226)]
     with pytest.raises(B.Refused) as err:
-        asyncio.run(bal.execute("edit this photo", "gemini", timeout_per_worker=5))
+        _edit(_bal(*tabs))
     assert err.value.status == 400 and err.value.code == "image_refused"
-    assert first.total_requests + second.total_requests == 1      # one tab, not every tab
-    assert first.cooldown_until == 0 and second.cooldown_until == 0  # the tab is not to blame
+    assert sum(t.total_requests for t in tabs) == 2                  # two accounts, not every one
+    assert all(t.cooldown_until == 0 for t in tabs)                   # no tab is to blame
+    assert all(getattr(t, "image_parked_until", 0) == 0 for t in tabs)
+
+
+def test_a_lone_refusing_account_still_answers_image_refused(queue_cfg):
+    with pytest.raises(B.Refused):
+        _edit(_bal(_Refusing(9238)))
+
+
+def test_an_account_refusal_is_drawn_by_the_next_account(queue_cfg):
+    refuser, drawer = _Refusing(9238), _Drawing(9222)
+    refuser.total_requests = -1     # picked first: fewest requests
+    _text, _model, worker, images = _edit(_bal(refuser, drawer))
+    assert worker is drawer and images
+    assert refuser.image_refusals == 1 and getattr(refuser, "image_parked_until", 0) == 0
+
+
+def test_an_account_that_keeps_refusing_is_parked_from_images_only(queue_cfg):
+    refuser, drawer = _Refusing(9238), _Drawing(9222)
+    bal = _bal(refuser, drawer)
+    for _ in range(B.cfg.IMAGE_PARK_AFTER):
+        refuser.total_requests = drawer.total_requests - 1   # keep it first in line
+        _edit(bal)
+    assert refuser.image_parked_until > time.time() + 3600
+    refuser.total_requests = -100
+    _edit(bal)
+    assert refuser.total_requests == -100                    # parked: not asked for pictures
+    assert refuser in bal.pick_candidates("gemini", ())      # chat still goes to it
+    assert bal.pick_candidates("gemini", ["image_gen"]) == [drawer]
+
+
+def test_a_parked_account_is_the_last_resort_when_alone(queue_cfg):
+    lone = _Drawing(9238)
+    lone.image_parked_until = time.time() + 3600
+    _text, _model, worker, images = _edit(_bal(lone))
+    assert worker is lone and images
 
 
 def test_the_client_gets_400_image_refused_and_pays_nothing(env):

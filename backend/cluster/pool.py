@@ -213,6 +213,10 @@ class WorkerTab:
         self.needs_attention: Optional[str] = None
         # Provider-side fallback model: until this time requests go to the fallback (if runmeta allows)
         self.prefer_fallback_until = 0.0
+        # Image requests this account refused that another account then drew, and the time
+        # until which it is kept out of image work (see ClusterBalancer._note_drawn)
+        self.image_refusals = 0
+        self.image_parked_until = 0.0
         self.warm_since = 0.0   # when a pre-opened clean chat was prepared (0 = none)
         self._last_variant: Optional[str] = None
         # Anti-bot: when the last request finished. The hourly count is kept
@@ -900,6 +904,9 @@ class WorkerTab:
                     said = await self.adapter.read_response(ws, timeout=cfg.IMAGE_TEXT_TIMEOUT) or ""
                     if (classify_response(said, prompt_text)[0] == CLASS_OK
                             and not await self._quota_now(prompt_text)):
+                        # The words tell a request refusal from an account one (age check, region)
+                        log.warning("%s (port %d) answered the image request with text: %r",
+                                    self.model_name, self.browser_port, " ".join(said.split())[:200])
                         raise ImageRefused(f"{self.model_name}: the provider refused the image request")
                 # Image endpoints discard the text, so waiting for it is wasted time
                 text = "" if meta.get("image_only") else await self.adapter.read_response(
@@ -1392,8 +1399,8 @@ class DeepSeekDirectWorker(WorkerTab):
 
 class ImageRefused(RuntimeError):
     """The provider finished an image-only request with a text answer and no image: it refused it
-    (for example, editing photos of real people). Every tab of the provider refuses it the same
-    way, so the request is not retried; the tab itself is healthy."""
+    (for example, editing photos of real people). The tab itself is healthy. One other account
+    gets the request, since an account can refuse for itself (see ClusterBalancer._note_drawn)."""
 
 
 class ChallengeDetected(RuntimeError):

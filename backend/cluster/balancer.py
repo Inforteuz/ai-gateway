@@ -66,6 +66,9 @@ class Refused(DispatchError):
     status, code, retry_after = 400, "image_refused", None
 
 
+REFUSED_MESSAGE = "The model refused this image request. Change the request or the picture."
+
+
 class UpstreamFailed(DispatchError):
     """The worker took the request but could not answer (timeout, disconnect, empty answer)."""
     status, code, retry_after = 502, "upstream_failed", 10
@@ -150,6 +153,14 @@ class ClusterBalancer:
             target = [w for w in target
                       if all(getattr(w.adapter.caps, c, False) for c in require)]
 
+        # An account that keeps refusing pictures other accounts draw sits out image
+        # work for a while; it stays the last resort when it is the only one left.
+        if "image_gen" in require:
+            now = time.time()
+            drawing = [w for w in target if getattr(w, "image_parked_until", 0.0) <= now]
+            if drawing:
+                target = drawing
+
         # Sort by health score + request count
         def _key(w: WorkerTab) -> tuple:
             # A tab holding a ready clean chat first: it saves the whole new-chat
@@ -182,6 +193,21 @@ class ClusterBalancer:
             available.sort(key=lambda w: (priority.get(w.model_name, 999), *_key(w)))
 
         return available + busy_but_fresh + backup
+
+    @staticmethod
+    def _note_drawn(worker: WorkerTab, refused_by: List[WorkerTab]) -> None:
+        """A picture came back: the accounts that refused this same request refused it
+        for themselves. Count that against them and park one that keeps doing it."""
+        worker.image_refusals = 0
+        for w in refused_by:
+            if w is worker:
+                continue
+            w.image_refusals = getattr(w, "image_refusals", 0) + 1
+            if w.image_refusals >= max(1, cfg.IMAGE_PARK_AFTER):
+                w.image_parked_until = time.time() + cfg.IMAGE_PARK_SECONDS
+                w.image_refusals = 0
+                log.warning("%s (port %d) refuses pictures other accounts draw: out of image work for %ds",
+                            w.model_name, w.browser_port, cfg.IMAGE_PARK_SECONDS)
 
     async def _wait_for_lock(self, worker: WorkerTab, max_wait: float) -> bool:
         """Wait up to `max_wait` seconds for a busy worker's lock. True if it was released."""
@@ -372,6 +398,7 @@ class ClusterBalancer:
         tried = 0
         failed_ports: set[int] = set()
         gemini_timed_out = False
+        refused_by: List[WorkerTab] = []
 
         waited_busy = False
         # One bounded queue slot per request, and reselect across ALL accounts on
@@ -471,6 +498,8 @@ class ClusterBalancer:
                                                self._remaining(t0))),
                     )
                     if (ans and ans.strip()) or images:
+                        if images:
+                            self._note_drawn(worker, refused_by)
                         latency = (time.monotonic() - t0) * 1000
                         self.circuits.record_success(_circuit_key(worker))
                         self.metrics.record_success(worker.model_name, latency)
@@ -497,9 +526,13 @@ class ClusterBalancer:
                     self.metrics.record_failure(worker.model_name)
                 except ImageRefused as e:
                     self.circuits.record_success(_circuit_key(worker))
-                    log.warning("image refused by %s (port %d): not retried on other tabs",
+                    refused_by.append(worker)
+                    if len(refused_by) >= max(1, cfg.IMAGE_REFUSAL_TRIES):
+                        log.warning("image refused by %s (port %d), %d account(s) refused: final",
+                                    worker.model_name, worker.browser_port, len(refused_by))
+                        raise Refused(REFUSED_MESSAGE) from e
+                    log.warning("image refused by %s (port %d): trying another account",
                                 worker.model_name, worker.browser_port)
-                    raise Refused("The model refused this image request. Change the request or the picture.") from e
                 except Exception as e:
                     failed_ports.add(worker.browser_port)
                     last_error = f"{worker.model_name}: {e}"
@@ -514,6 +547,12 @@ class ClusterBalancer:
                 # SPEED: prepare a clean chat in the background for the next request (skipped if queued)
                 if cfg.PREWARM_ENABLED and hasattr(worker, "prewarm"):
                     asyncio.get_event_loop().create_task(worker.prewarm())
+
+        if refused_by:
+            # An account refused and no other account could take it (none left, or the
+            # rest failed): the refusal is the answer the client can act on.
+            log.warning("image refused by %d account(s), no other account drew it", len(refused_by))
+            raise Refused(REFUSED_MESSAGE)
 
         if _stream_committed():
             log.warning("dispatch stopped: answer already partly streamed, last=%s", last_error or "-")

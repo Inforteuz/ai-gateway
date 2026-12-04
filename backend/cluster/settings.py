@@ -404,6 +404,15 @@ IMAGE_TEXT_TIMEOUT = int(os.getenv("SF_CLUSTER_IMAGE_TEXT_TIMEOUT", "3"))
 # If the model finished with a text answer while an image was expected (a refusal),
 # stop waiting after this many seconds. Covers the pause before generation starts.
 IMAGE_IDLE_GRACE = int(os.getenv("SF_CLUSTER_IMAGE_IDLE_GRACE", "40"))
+# How many accounts may refuse one image request before the refusal is final.
+# MEASURED 2026-12-04: one Gemini account refused 12 of 12 photo edits in a day while
+# another drew 11 of 12; a refusal can belong to the account, not the request. A
+# second account is tried once; two refusals mean the request itself is refused.
+IMAGE_REFUSAL_TRIES = int(os.getenv("SF_CLUSTER_IMAGE_REFUSAL_TRIES", "2"))
+# An account that refused this many requests that another account then drew is kept
+# out of image work for IMAGE_PARK_SECONDS (it still answers chat).
+IMAGE_PARK_AFTER = int(os.getenv("SF_CLUSTER_IMAGE_PARK_AFTER", "2"))
+IMAGE_PARK_SECONDS = int(os.getenv("SF_CLUSTER_IMAGE_PARK_SECONDS", "21600"))
 # Cost of one generated/edited image in output tokens (a medium-quality 1024x1024 image
 # is ~1000 tokens at OpenAI). The base64 length is not billed.
 IMAGE_OUTPUT_TOKENS = int(os.getenv("SF_CLUSTER_IMAGE_OUTPUT_TOKENS", "1000"))
