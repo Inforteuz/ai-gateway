@@ -469,7 +469,8 @@ def test_a_silent_think_shows_as_live_thinking_in_claude_clients(env, monkeypatc
     starts = [e[1]["content_block"]["type"] for e in ev if e[0] == "content_block_start"]
     assert starts == ["thinking", "text"]
     marks = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "thinking_delta"]
-    assert len(marks) >= 2 and all(e[1]["index"] == 0 for e in marks)
+    assert [e[1]["delta"]["thinking"] for e in marks] == ["Thinking…"] and marks[0][1]["index"] == 0
+    assert sum(1 for e in ev if e[0] == "ping") >= 2          # the connection is still kept alive
     sig = [e for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "signature_delta"]
     assert len(sig) == 1 and sig[0][1]["index"] == 0
     text = "".join(e[1]["delta"]["text"] for e in ev if e[0] == "content_block_delta" and e[1]["delta"]["type"] == "text_delta")
