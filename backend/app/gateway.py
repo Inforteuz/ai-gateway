@@ -165,6 +165,10 @@ class Ticket:
     ext_held: bool = False        # external provider slot (held during streaming verification)
     attribution: dict = field(default_factory=dict)
     image_job_id: str | None = None
+    # The answer came whole (a JSON body, or a buffered one replayed as a stream): its first
+    # output is the moment it arrived, so first_output_ms = ttfb_ms (2026-12-05: only 113 of 1 439
+    # requests had a first-output figure; the rest never streamed one).
+    whole_answer: bool = False
 
     def release_ext(self) -> None:
         if self.ext_held:
@@ -191,6 +195,9 @@ class Ticket:
         if self.done:
             return None
         self.done = True
+        if (self.whole_answer and status_code == 200 and completion_tokens and self.ttfb_ms is not None
+                and "first_output_ms" not in self.attribution):
+            self.attribution["first_output_ms"] = self.ttfb_ms
         try:
             with anyio.CancelScope(shield=True):
                 return await run_in_threadpool(
@@ -1376,6 +1383,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
     resp = await _send(state, ticket, client, f"{base}/chat/completions", headers, payload, False, model)
     resp = await _retry_if_starved(state, ticket, client, f"{base}/chat/completions", headers, payload, model, resp)
     ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+    ticket.whole_answer = True
     data = await _read_completion(resp, ticket)
     await run_in_threadpool(admission.release, state.db, ticket.request_id, "primary")
     ticket.release_sem()   # the GPU is free now: verification runs externally
@@ -1412,6 +1420,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
     ticket.refine_ms = ms if ok else None   # only when verification was actually attempted (streaming: up to the first chunk)
     if cand is not None:
         ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+        ticket.whole_answer = True
         ticket.resp = cand.resp
         return StreamingResponse(
             _refined_stream_body(cand, ticket, data, usage, estimated, wants_usage, _public_id(model)), media_type="text/event-stream",
@@ -1584,6 +1593,7 @@ async def _read_completion(resp: httpx.Response, ticket: Ticket) -> dict:
 
 async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str) -> JSONResponse:
     ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
+    ticket.whole_answer = True
     data = await _read_completion(resp, ticket)
     attribution.observe(ticket.attribution, data)
     if ticket.attribution.get("provider") == "local":

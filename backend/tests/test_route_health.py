@@ -70,3 +70,56 @@ def test_a_resting_kimi_web_turn_goes_to_kimi_code(monkeypatch):
     assert row["id"] == "claude-kimi-zaxira" and reason == "kimi_share"
     st.route_backoff["claude-kimi-zaxira"] = time.monotonic() + 300
     assert asyncio.run(capacity.claude_kimi_target(DB(), settings, model, healthy=healthy)) is None  # Claude answers
+
+
+# --- First output of a whole answer (2026-12-05: 113 of 1 439 requests had the figure) -------------
+
+def _omni_env(env, answer_status=200):
+    import httpx
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    from .conftest import add_key, add_model, add_user
+
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        if answer_status != 200:
+            return JSONResponse({"error": {"message": "Could not process image"}}, status_code=answer_status)
+        return {"model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                                           "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_share": "0", "claude_real_hourly_cap": "0"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "gpt-x", upstream="chatgpt/gpt-x", provider="omni")
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    return uid, key
+
+
+def _attribution(env, uid):
+    from app import attribution
+    row = env.db.one("SELECT status_code, ttfb_ms, attribution FROM usage_logs WHERE user_id=? ORDER BY id DESC LIMIT 1", (uid,))
+    return row, attribution.unpack(row["attribution"])
+
+
+def test_a_whole_answer_records_its_first_output(env):
+    from .conftest import bearer
+    uid, key = _omni_env(env)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    row, attr = _attribution(env, uid)
+    assert attr["first_output_ms"] == row["ttfb_ms"]
+
+
+def test_a_refused_request_has_no_first_output(env):
+    from .conftest import bearer
+    uid, key = _omni_env(env, answer_status=400)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 400
+    row, attr = _attribution(env, uid)
+    assert "first_output_ms" not in attr
