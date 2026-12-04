@@ -1764,6 +1764,7 @@ async def chat_completions(request: Request):
 # --- Anthropic Messages and OpenAI Responses (Claude apps, Codex) ------------------------------------------------
 # Translated to chat completions at the edge (app/protocols.py) so keys, billing, routing and fallbacks stay one path.
 PING_EVERY = 5.0          # seconds between keep-alives while the model thinks or waits for a tab
+TRANSLATED_STREAM_BUFFER = 32
 _PASS_HEADERS = ("location", "x-request-id", "x-sf-cost", "x-sf-balance", "x-sf-cache", "x-sf-fallback-model", "x-fallback-model",
                  "x-sf-routed-model", "x-sf-route-reason", "deprecation", "sunset", "link")
 
@@ -1811,7 +1812,7 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
     async def events():
         # The upstream reader runs apart, so a keep-alive goes out every PING_EVERY seconds even
         # while the provider sends nothing at all (a model thinking for minutes).
-        queue: asyncio.Queue = asyncio.Queue()
+        queue: asyncio.Queue = asyncio.Queue(maxsize=TRANSLATED_STREAM_BUFFER)
         END = object()
 
         async def pump():
@@ -1820,7 +1821,8 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
                     await queue.put(item)
             except Exception as exc:          # handed to the consumer, which re-raises it
                 await queue.put(exc)
-            finally:
+            else:
+                # A cancelled reader must not wait for room in a full queue.
                 await queue.put(END)
 
         reader = asyncio.create_task(pump())

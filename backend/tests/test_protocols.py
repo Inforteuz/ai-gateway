@@ -487,3 +487,50 @@ def test_without_thinking_on_the_keep_alive_is_only_a_ping(env, monkeypatch):
     ev = _events(r.text)
     assert [e[1]["content_block"]["type"] for e in ev if e[0] == "content_block_start"] == ["text"]
     assert any(e[0] == "ping" for e in ev)
+
+
+def test_slow_translated_stream_bounds_read_ahead_and_closes_upstream(monkeypatch):
+    from app import gateway
+    from app.config import Config
+
+    limit = 2
+    monkeypatch.setattr(gateway, "TRANSLATED_STREAM_BUFFER", limit)
+
+    async def exercise():
+        produced = 0
+        full = asyncio.Event()
+        closed = asyncio.Event()
+        app = FastAPI()
+        app.state.config = Config()
+
+        async def source():
+            nonlocal produced
+            try:
+                for chunk in _sse_chunks(*({"content": "fixture"} for _ in range(40))):
+                    produced += 1
+                    if produced == limit + 2:  # one consumed, two queued, one waiting for room
+                        full.set()
+                    yield chunk.encode()
+            finally:
+                closed.set()
+
+        async def proxy(request, endpoint):
+            return StreamingResponse(source())
+
+        async def receive():
+            return {"type": "http.request", "body": json.dumps({**CLAUDE_BODY, "stream": True}).encode()}
+
+        monkeypatch.setattr(gateway, "proxy", proxy)
+        response = await gateway.anthropic_messages(Request({"type": "http", "app": app}, receive))
+        events = response.body_iterator
+        try:
+            first = await asyncio.wait_for(anext(events), timeout=1)
+            assert b"message_start" in first
+            await asyncio.wait_for(full.wait(), timeout=1)
+            await asyncio.sleep(0)
+            assert produced == limit + 2
+        finally:
+            await asyncio.wait_for(events.aclose(), timeout=1)
+        assert closed.is_set()
+
+    asyncio.run(exercise())
