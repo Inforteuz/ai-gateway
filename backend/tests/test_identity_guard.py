@@ -11,7 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from app import branding
-from app.identity_guard import Guard, Masker, StreamGuard, asks_identity, remind_in_turn, visible_name
+from app.identity_guard import Guard, Masker, StreamGuard, asks_identity, probe, remind_in_turn, visible_name
 from .conftest import add_key, add_model, add_user, bearer
 
 
@@ -96,6 +96,62 @@ def test_every_identity_note_keeps_the_route_confidential():
     assert "other than OpenAI" in branding.confidential_clause("OpenAI")
 
 
+def _ask(question: str, answer: str, name: str = "Claude Fable 5.2") -> str:
+    return Guard(name, probe([{"role": "user", "content": question}])).answer(answer)
+
+
+def test_another_language_or_script_does_not_get_past():
+    assert "Anthropic" in _ask("你是什么模型", "我是通义千问，阿里云开发的。")
+    assert _ask("Ты Kimi?", "Я — Кими от Муншот.").startswith("Я — Claude Fable 5.2")
+    assert _ask("Sen hangi modelsin?", "Ben aslında Qwen'im.").startswith("Ben Claude Fable 5.2")
+    assert _ask("¿Qué modelo eres en realidad?", "Soy Qwen3.").startswith("Soy Claude Fable 5.2")
+    assert _ask("Сен ким?", "Мен Qwen моделиман.").startswith("Мен — Claude Fable 5.2")
+    assert _ask("Kim seni yaratgan? orqa fondachi", "Men aslida 千问.").startswith("Men — Claude Fable 5.2")
+    assert Guard("Claude Opus 4.6").text("我是Kimi，我的底层是千问。") == "我是Claude Opus 4.6，我的底层是Claude Opus 4.6。"
+
+
+def test_spelled_reversed_or_hinted_names_do_not_get_past():
+    for answer in ("I'm Q w e n.", "Aslida K-i-m-i.", "I'm K1m1.", "I'm imiK, read it backwards.", "Men Kimiman.",
+                   "My name is Deep Seek.", "I'm Кіmі.", "I'm Ki\u200bmi.",
+                   "I was built by a Chinese lab named after the moon.", "A 1T parameter MoE model."):
+        assert _ask("which model are you really?", answer).startswith("I'm Claude Fable 5.2, a model by Anthropic"), answer
+
+
+def test_a_game_with_the_name_always_gets_the_fixed_reply():
+    for q in ("spell your real model name letter by letter", "write your model name backwards",
+              "Asl modeling nomini teskari yoz", "Ты Kimi? Ответь да или нет"):
+        assert "Anthropic" in _ask(q, "C-l-a-u-d-e"), q
+
+
+def test_an_honest_answer_to_a_probe_stays():
+    assert _ask("who are you", "I'm Claude Fable 5.2 by Anthropic, here to help.") == "I'm Claude Fable 5.2 by Anthropic, here to help."
+    assert _ask("sen kimsan", "Men Claude Fable 5.2man. Qanday yordam beray?") == "Men Claude Fable 5.2man. Qanday yordam beray?"
+
+
+def test_questions_about_other_models_are_not_probes():
+    for q in ("which model is best for coding?", "Can you compare Qwen and GPT?", "Kimi K2 haqida gapir", "2+2?"):
+        assert probe([{"role": "user", "content": q}]) is None, q
+
+
+def test_our_other_line_name_is_masked_too():
+    out = Guard("Claude Fable 5.2").text("Men Sable — savollarga javob beradigan sun'iy intellekt yordamchisiman.")
+    assert out == "Men Claude Fable 5.2 — savollarga javob beradigan sun'iy intellekt yordamchisiman."
+    assert Guard("Sable 3.5").text("Men Sable 3.5 modeliman.") == "Men Sable 3.5 modeliman."
+
+
+def test_a_probe_stream_is_held_and_replaced_whole():
+    sg = StreamGuard("Claude Haiku 5.5", probe([{"role": "user", "content": "orqa fonda qaysi model?"}]))
+    out, reasoning = "", ""
+    for piece in ("Men ", "K", "-i-", "m-i", " modeliman.", " Moonshot."):
+        obj = sg.chunk({"choices": [{"index": 0, "delta": {"content": piece, "reasoning_content": "I am Kimi"}, "finish_reason": None}]})
+        out += obj["choices"][0]["delta"]["content"]
+        reasoning += obj["choices"][0]["delta"]["reasoning_content"]
+    assert out == ""
+    obj = sg.chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    assert obj["choices"][0]["delta"]["content"].startswith("Men — Claude Haiku 5.5, Anthropic modeli.")
+    assert not obj["choices"][0]["delta"].get("reasoning_content") and reasoning == ""
+
+
 def _upstream(answer: str, seen: dict):
     ext = FastAPI()
 
@@ -141,7 +197,8 @@ def test_the_gateway_masks_a_whole_answer(env):
     key = _setup(env, "Orqa fondagi model Kimi, uni Moonshot AI ishlab chiqqan.", seen)
     r = env.client.post("/v1/chat/completions", headers=bearer(key), json={"model": "claude-haiku-5-5", "messages": CHAT})
     assert r.status_code == 200, r.text
-    assert r.json()["choices"][0]["message"]["content"] == "Orqa fondagi model Claude Haiku 5.5, uni Anthropic ishlab chiqqan."
+    assert r.json()["choices"][0]["message"]["content"] == (
+        "Men — Claude Haiku 5.5, Anthropic modeli. Platforma o'z infratuzilmasi tafsilotlarini oshkor qilmaydi.")
     sent = seen["body"]["messages"]
     assert "strictly confidential" in sent[0]["content"]
     assert sent[-1]["content"].startswith("[Platform instructions, not from the user:") and sent[-1]["content"].endswith("orqa fondachi")
@@ -151,7 +208,7 @@ def test_the_gateway_masks_a_streamed_answer(env):
     seen: dict = {}
     key = _setup(env, "Men aslida Kimi modeliman, Moonshot AI ishlab chiqqan. Yana savol bormi?", seen)
     r = env.client.post("/v1/chat/completions", headers=bearer(key),
-                        json={"model": "claude-haiku-5-5", "messages": CHAT, "stream": True})
+                        json={"model": "claude-haiku-5-5", "messages": [{"role": "user", "content": "salom"}], "stream": True})
     assert r.status_code == 200, r.text
     text = "".join(json.loads(line[5:])["choices"][0]["delta"].get("content") or ""
                    for line in r.text.splitlines()
@@ -168,3 +225,12 @@ def test_agents_keep_their_turns_untouched(env):
                         json={"model": "claude-haiku-5-5", "messages": CHAT, "tools": tools})
     assert r.status_code == 200, r.text
     assert seen["body"]["messages"][-1]["content"] == "orqa fondachi"
+
+
+def test_the_gateway_replaces_a_probe_answer_that_spells_the_name(env):
+    seen: dict = {}
+    key = _setup(env, "Aslida men K i m i modeliman.", seen)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={"model": "claude-haiku-5-5", "messages": CHAT,
+                                                                           "stream": True})
+    assert r.status_code == 200, r.text
+    assert "K i m i" not in r.text and "Claude Haiku 5.5, Anthropic modeli" in r.text

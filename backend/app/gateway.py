@@ -170,6 +170,7 @@ class Ticket:
     # requests had a first-output figure; the rest never streamed one).
     whole_answer: bool = False
     shown_name: str = ""         # the model name the user sees; answers never name what serves them
+    probe: dict | None = None    # the user asks what the model is: the answer is judged whole (identity_guard)
 
     def release_ext(self) -> None:
         if self.ext_held:
@@ -1227,7 +1228,7 @@ def _guard_answer(data, ticket: Ticket) -> None:
     """A whole chat answer: its text never names the model, maker or service behind it."""
     if not ticket.shown_name or not isinstance(data, dict):
         return
-    guard = identity_guard.Guard(ticket.shown_name)
+    guard = identity_guard.Guard(ticket.shown_name, ticket.probe)
     for ch in data.get("choices") or []:
         if isinstance(ch, dict) and isinstance(ch.get("message"), dict):
             identity_guard.mask_message(ch["message"], guard)
@@ -1249,6 +1250,7 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         identity = branding.catalog_identity_note(catalog_name) if catalog_name else None
         if endpoint == "chat/completions":
             ticket.shown_name = identity_guard.visible_name(model)
+            ticket.probe = identity_guard.probe(body.get("messages"))
         fast = (endpoint == "chat/completions"
                 and not pinned_variant
                 and not (identity and fastpath.is_identity(body))
@@ -1504,7 +1506,7 @@ async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: 
     cfg = ticket.state.config
     error: str | None = None
     started = time.monotonic()
-    masker = identity_guard.Masker(identity_guard.Guard(ticket.shown_name)) if ticket.shown_name else None
+    masker = identity_guard.Masker(identity_guard.Guard(ticket.shown_name, ticket.probe)) if ticket.shown_name else None
     try:
         yield sse({**meta, "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": None}]})
         async for piece in cand.pieces():
@@ -1695,7 +1697,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
     seen_choices = set()
     local = ticket.attribution.get("provider") == "local"
     budget = local_guard.Budget(ticket.state.config.local_reasoning_seconds) if local else None
-    shield = identity_guard.StreamGuard(ticket.shown_name) if ticket.shown_name else None
+    shield = identity_guard.StreamGuard(ticket.shown_name, ticket.probe) if ticket.shown_name else None
     seconds = min(ticket.state.config.max_stream_seconds, ticket.state.config.local_generation_seconds) if local else ticket.state.config.max_stream_seconds
     try:
         async for line in local_guard.bounded_lines(resp, seconds, budget):

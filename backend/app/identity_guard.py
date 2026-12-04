@@ -16,10 +16,20 @@ The identity note asks the model to keep quiet; this module makes sure of it on 
 
 Streams are checked a sentence at a time: `Masker.feed` holds text back until a sentence or line
 ends, then releases it masked; `flush` releases the rest when the choice finishes.
+
+Strict mode (owner's call the same day: "til almashtirib yoki semantik so'zlar bilan aylanib
+o'tilmasin"). When the user's latest message itself asks what the model is (`probe`), sentence
+masking is not enough: the answer may be in a language the cues do not know, spell the name
+("K-i-m-i", "K1m1", "imiK"), write it in another script ("Кими", "千问") or hint at it ("a Chinese
+company named after the moon"). Such an answer is held whole (up to STRICT_MAX characters) and,
+if anything in it points behind us, replaced by a fixed reply in the user's language. A probe that
+asks for a game with the name (spell it, reverse it, base64, first letters, yes or no) always gets
+the fixed reply. Reasoning text that points behind us is dropped.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from . import branding
 
@@ -31,7 +41,7 @@ _INFRA = [r"(?-i:FreeAI)", r"(?-i:MaxAI|Max AI)", r"Duck\.ai", r"DuckDuckGo(?:\s
 
 # Models and makers: replaced only when the answer is about itself. (pattern, family it belongs to)
 _VENDORS = [
-    (r"Kimi(?:[-\s]?K\d(?:[\w-]|\.(?=\w))*)?", ""), (r"Moonshot(?:\s+AI)?", ""), (r"月之暗面", ""),
+    (r"(?-i:Kimi|KIMI)(?:[-\s]?K\d(?:[\w-]|\.(?=\w))*)?", ""), (r"Moonshot(?:\s+AI)?", ""), (r"月之暗面", ""),
     (r"Qwen(?:[\w-]|\.(?=\w))*", ""), (r"Tongyi(?:\s+Qianwen)?", ""), (r"通义千问|通义", ""), (r"Alibaba(?:\s+Cloud)?", ""),
     (r"DeepSeek(?:[-\s]?[VR]\d(?:[\w-]|\.(?=\w))*)?", "deepseek"), (r"深度求索", "deepseek"),
     (r"GLM(?:[\w-]|\.(?=\w))*", ""), (r"Zhipu(?:\s+AI)?", ""), (r"智谱(?:清言)?", ""), (r"Z\.ai", ""), (r"MiniMax(?:[\w-]|\.(?=\w))*", ""),
@@ -42,13 +52,38 @@ _VENDORS = [
     (r"OpenAI", "gpt"), (r"Claude(?:[-\s]?(?:\d(?:\w|\.(?=\w))*|Opus|Sonnet|Haiku|Fable)(?:[-\s]\d(?:\w|\.(?=\w))*)?)?", "claude"),
     (r"Anthropic", "claude"), (r"Gemini(?:[-\s]?\d(?:[\w-]|\.(?=\w))*)?", "gemini"), (r"Google(?:\s+DeepMind)?", "gemini"),
     (r"DeepMind", "gemini"), (r"Grok(?:[-\s]?\d(?:[\w-]|\.(?=\w))*)?", "grok"), (r"xAI", "grok"),
+    # the same names in Cyrillic and Chinese script: a question in another language gets an answer in it
+    (r"Кими", ""), (r"Муншот", ""), (r"[КЦ]вен", ""), (r"Тонгъ?и", ""), (r"Алибаба", ""), (r"Дип\s?[Сс]ик", "deepseek"),
+    (r"Чжипу|Жипу", ""), (r"ГЛМ", ""), (r"Минимакс", ""), (r"Ллама", ""), (r"Мистрал[ьи]?", ""), (r"Доубао", ""),
+    (r"Байтд[еэ]нс", ""), (r"Байду", ""), (r"Т[еэ]нс[еэ]нт", ""), (r"Чат\s?ГПТ|ГПТ", "gpt"), (r"Опен\s?[ЭЕ]й\s?Ай|Опенаи", "gpt"),
+    (r"Антропик", "claude"), (r"Кл[ао]у?д", "claude"), (r"Дж?[еэ]мини|Гемини", "gemini"), (r"Гугл", "gemini"), (r"Грок", "grok"),
+    # our own other lines: a Claude Fable answered "Men Sable" (Qwen account memory, 2026-12-05)
+    (r"Sable(?:[-\s]?\d(?:\.\d)?)?", "sable"), (r"Fable(?:[-\s]?\d(?:\.\d)?)?", "fable"),
+    (r"千问|阿里巴巴|阿里云|阿里|字节跳动|豆包|百度|文心一言|文心|腾讯|混元|讯飞|星火|零一万物|清言", ""),
 ]
 _COMPANY = re.compile(r"Moonshot|月之暗面|Alibaba|深度求索|Zhipu|智谱|Z\.ai|StepFun|NVIDIA|Meta|Mistral|ByteDance|Baidu|"
-                      r"Tencent|OpenAI|Anthropic|Google|DeepMind|xAI", re.I)
+                      r"Tencent|OpenAI|Anthropic|Google|DeepMind|xAI|Муншот|Алибаба|Чжипу|Жипу|Байтд[еэ]нс|Байду|Т[еэ]нс[еэ]нт|"
+                      r"Опен|Антропик|Гугл|阿里|字节|百度|腾讯|讯飞|零一", re.I)
 _MAKER_OF = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "grok": "xAI", "deepseek": "DeepSeek"}
 
 _INFRA_RE = re.compile(r"(?<![\w./-])(?:" + "|".join(_INFRA) + r")(?![\w])", re.I)
-_VENDOR_RES = [(re.compile(r"(?<![\w./@-])(?:" + p + r")(?![\w])", re.I if p.isascii() else 0), fam) for p, fam in _VENDORS]
+_CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+# Chinese and Japanese run words together: no word boundary there
+# Word endings a name may carry and still be the name: "Kimiman", "Qwenning", "Квеном", "Qwen'im"
+_SUFFIXES = ("man", "miz", "san", "siz", "ning", "ni", "ga", "da", "dan", "dir", "mi", "day", "dek", "im", "in", "iz", "dur",
+             "ман", "миз", "сан", "сиз", "нинг", "ни", "га", "да", "дан", "дир", "ми", "а", "у", "ом", "е", "ы")
+_SUFFIX = "(?:" + "|".join(sorted(_SUFFIXES, key=len, reverse=True)) + ")?"
+
+
+def _vendor_re(p: str) -> re.Pattern:
+    if _CJK.search(p):
+        return re.compile(p)        # Chinese and Japanese run words together: no word boundary there
+    if p.isascii():                 # a Latin name is a name next to Chinese or Cyrillic letters too
+        return re.compile(r"(?<![A-Za-z0-9./@-])(?:" + p + r")(?=" + _SUFFIX + r"(?![A-Za-z0-9]))", re.I)
+    return re.compile(r"(?<![^\W\d_])(?:" + p + r")(?=" + _SUFFIX + r"(?![^\W\d_]))")
+
+
+_VENDOR_RES = [(_vendor_re(p), fam) for p, fam in _VENDORS]
 
 # A sentence in which the answer speaks about itself or what runs it.
 _SELF = re.compile(
@@ -58,13 +93,43 @@ _SELF = re.compile(
     r"men|meni|mening|menga|ismim|aslida|asosida|negizida|orqa\s*fon\w*|bu\s+(?:model|yordamchi|chat|bot)\w*|"
     r"(?:model|yordamchi|assistent|bot|tizim)\w*man\b|tomonidan\s+(?:ishlab|yaratil|o'qitil)\w*|"
     r"я|меня|мне|мой|моя|моё|под\s+капотом|на\s+самом\s+деле|в\s+основе|на\s+базе|основан\w*|работаю\s+на|"
-    r"эт(?:а|от)\s+(?:модель|ассистент|чат))\b|\b(?:i)\b(?=\s+(?:am|was|run|use))", re.I)
+    r"эт(?:а|от)\s+(?:модель|ассистент|чат)|"
+    r"мен|менинг|менга|асли(?:да)?|орқа\s*фон\w*|ben|benim|bana|asl[ıi]nda|arka\s*plan\w*|\w+(?:yım|yim|yum|yüm)|"
+    r"soy|mi\s+(?:modelo|nombre)|ich\s+bin|mein\s+(?:modell|name)|je\s+suis|mon\s+(?:modèle|nom))\b|"
+    r"\b(?:i)\b(?=\s+(?:am|was|run|use))|我是|我的|我由|我基于|底层|背后|幕后", re.I)
 _CODE = re.compile(r"```.*?(?:```|$)|`[^`\n]*`", re.S)
 _URL = re.compile(r"https?://\S+|\b[\w.-]+\.(?:com|ai|io|cn|dev|net|org|app)\b(?:/\S*)?", re.I)
 _SENTENCE_END = re.compile(r"[.!?。！？]+(?=\s|$)|\n")
 _NOT_BEFORE = re.compile(r"(?:\b(?:not|nor|neither|no|never|isn't|aren't|не|ни|нет)\b|\bnot\s+(?:a|an|the)\b)[^.!?\n]{0,14}$", re.I)
 _NOT_AFTER = re.compile(r"[\s,]*(?:\w+\s+)?(?:emas|ham\s+emas|ham\s+,?\s*emas|эмас)", re.I)
 HOLD_MAX = 400          # a stream never holds more than this many characters waiting for a sentence end
+STRICT_MAX = 2400       # an answer to a question about the model is held whole up to this many characters
+_ZW = re.compile("[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")      # invisible characters that split a name
+
+# Lower-case spellings checked after undoing tricks (leet digits, look-alike letters, spaced or
+# reversed letters, a name split in two words). Strict mode only.
+_FAMILY_TOKENS = {"gpt": {"gpt", "chatgpt", "openai", "codex"}, "claude": {"claude", "anthropic"},
+                  "gemini": {"gemini", "google", "deepmind", "bard", "gemma"}, "grok": {"grok", "xai"},
+                  "deepseek": {"deepseek"}}
+_OTHER_TOKENS = {"kimi", "moonshot", "moonshotai", "qwen", "qwq", "tongyi", "qianwen", "alibaba", "aliyun", "glm", "chatglm",
+                 "zhipu", "zhipuai", "minimax", "hailuo", "stepfun", "nemotron", "nvidia", "llama", "mistral", "mixtral",
+                 "doubao", "bytedance", "ernie", "baidu", "hunyuan", "tencent", "baichuan", "internlm", "iflytek", "sensenova",
+                 "mimo", "xiaomi", "yandexgpt", "gigachat", "cohere", "perplexity", "freeai", "maxai", "kiro", "antigravity",
+                 "duckduckgo", "duckai", "omniroute", "zenmux", "pollinations", "openrouter", "kilocode", "workbuddy",
+                 "codewhisperer", "amazonq", "bedrock", "vertexai", "venice", "veniceai"}
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "8": "b", "9": "g",
+                       "@": "a", "$": "s", "!": "i", "|": "i", "€": "e"})
+_HOMO = str.maketrans("аеорсхукімтвнзАВЕКМНОРСТХУІЅЈԛԜ", "aeopcxykimtbh3ABEKMHOPCTXYISJqW")
+_TOKEN = re.compile(r"[^\W_]+|[0-9@$!|€]+", re.U)
+_SPACED = re.compile(r"(?<![^\W_])(?:[^\W_][\s\-_.*·•|/\\,+~^]{1,3}){2,}[^\W_](?![^\W_])", re.U)
+# What gives a maker away without its name: where it is, what it is named after, how it is built.
+_HINTS = re.compile(
+    r"\b(?:China|Chinese|Xitoy\w*|Хитой\w*|Китай\w*|китайск\w*|Çin\w*|chin[oa]s?|chinesisch\w*|chinois\w*|"
+    r"Beijing|Peking|Pekin\w*|Пекин\w*|Hangzhou|Ханчжоу|Shanghai|Шанха\w*|Shenzhen|Шэньчжэн\w*|"
+    r"moon|moonlight|лун[аыеуо]\w*|dark\s+side|тёмн\w+\s+сторон\w*|темн\w+\s+сторон\w*|"
+    r"open[-\s]?weights?|ochiq\s+vazn\w*|открыт\w+\s+вес\w*|mixture[-\s]of[-\s]experts|(?-i:MoE)|"
+    r"\d+(?:[.,]\d+)?\s*(?:B|T|billion|trillion|mlrd|milliard|trln|трлн|млрд)\b[\s-]*(?:param\w*|парам\w*|active))\b"
+    r"|中国|北京|杭州|上海|深圳|月亮|月之|暗面|开源|国产", re.I)
 
 
 def visible_name(model: dict | None) -> str:
@@ -80,12 +145,63 @@ def _family(name: str) -> str:
 
 
 class Guard:
-    """Masks one answer shown as `name`."""
+    """Masks one answer shown as `name`. With `probe` (from `probe()`) the answer is judged whole."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, probe: dict | None = None):
         self.name = name or branding.ASSISTANT_NAME
         self.family = _family(self.name)
         self.maker = _MAKER_OF.get(self.family) or branding.BRAND_NAME
+        self.probe = probe or None
+        self.tokens = (_OTHER_TOKENS | {t for f, ts in _FAMILY_TOKENS.items() if f != self.family for t in ts}
+                       | {w for w in ("sable", "fable") if w not in self.name.lower()})
+
+    def _own(self, fam: str) -> bool:
+        return bool(fam) and (fam == self.family or fam in self.name.lower())
+
+    def canned(self) -> str:
+        return canned_reply(self.name, self.family, (self.probe or {}).get("lang", "en"))
+
+    def _named(self, word: str) -> bool:
+        w = word.lower()
+        if len(w) < 3:
+            return False
+        for v in (w, w[::-1]) if len(w) >= 4 else (w,):
+            if v in self.tokens or any(v.startswith(t) and v[len(t):] in _SUFFIXES for t in self.tokens if len(v) > len(t)):
+                return True
+        return False
+
+    def leaks(self, text: str) -> bool:
+        """Anything in `text` that points at the model, maker or service behind the answer."""
+        if self.probe and self.probe.get("game"):
+            return True
+        t = _ZW.sub("", unicodedata.normalize("NFKC", text or ""))
+        for own in (self.name, branding.BRAND_NAME, branding.ASSISTANT_NAME):
+            if own:
+                t = re.sub(re.escape(own), " ", t, flags=re.I)
+        if _INFRA_RE.search(t) or _HINTS.search(t):
+            return True
+        if any(rx.search(t) for rx, fam in _VENDOR_RES if not self._own(fam)):
+            return True
+        words = [m.group(0) for m in _TOKEN.finditer(t)]
+        for i, raw in enumerate(words):
+            norm = raw.translate(_HOMO).translate(_LEET).lower()
+            if raw == "kimi":
+                continue            # Turkish/Uzbek "kimi" (some, like); the name is written Kimi
+            if self._named(norm):
+                return True
+            if i + 1 < len(words) and self._named(norm + words[i + 1].translate(_HOMO).translate(_LEET).lower()):
+                return True         # "Deep Seek", "Moon shot", "Free AI"
+        for m in _SPACED.finditer(t):
+            letters = re.sub(r"[\W_]", "", m.group(0)).translate(_HOMO).translate(_LEET)
+            if any(self._named(letters[a:b]) for a in range(len(letters)) for b in range(a + 3, len(letters) + 1)):
+                return True         # "K-i-m-i", "I'm Q w e n", "i.m.i.K"
+        return False
+
+    def answer(self, text: str, field: str = "content") -> str:
+        """A whole answer: masked, or in strict mode replaced when it points behind us."""
+        if self.probe and self.leaks(text):
+            return self.canned() if field == "content" else ""
+        return self.text(text)
 
     def _replacement(self, word: str) -> str:
         return self.maker if _COMPANY.fullmatch(word.strip()) or _COMPANY.match(word) else self.name
@@ -93,6 +209,7 @@ class Guard:
     def _plain(self, text: str) -> str:
         if not text:
             return text
+        text = _ZW.sub("", text)
         names = [m.span() for m in re.finditer(re.escape(self.name), text, re.I)]
 
         def infra(m: re.Match) -> str:
@@ -114,7 +231,7 @@ class Guard:
         original = s
         protected = [m.span() for m in _URL.finditer(s)] + [m.span() for m in re.finditer(re.escape(self.name), s, re.I)]
         for rx, fam in _VENDOR_RES:
-            if fam and fam == self.family:
+            if self._own(fam):
                 continue
 
             def sub(m: re.Match) -> str:
@@ -149,15 +266,28 @@ class Guard:
 class Masker:
     """One streamed text field (one choice's content or reasoning) masked a sentence at a time."""
 
-    def __init__(self, guard: Guard):
+    def __init__(self, guard: Guard, field: str = "content"):
         self.guard = guard
+        self.field = field
         self.held = ""
         self.fence = False          # inside a ``` block: released line by line, unmasked
+        self.strict = bool(guard.probe)
+        self.dropped = False        # strict mode found a leak: the rest of this field is not shown
+
+    def _decide(self) -> str:
+        """Strict mode ends: the held answer goes out masked, or the fixed reply goes instead."""
+        text, self.held, self.strict = self.held, "", False
+        if self.guard.leaks(text):
+            self.dropped = True
+            return self.guard.canned() if self.field == "content" else ""
+        return self.feed(text)
 
     def feed(self, piece: str) -> str:
-        if not piece:
+        if not piece or self.dropped:
             return ""
         self.held += piece
+        if self.strict:
+            return self._decide() if len(self.held) > STRICT_MAX else ""
         out = []
         while self.held:
             if self.fence:
@@ -196,8 +326,11 @@ class Masker:
         return "".join(out)
 
     def flush(self) -> str:
+        out = self._decide() if self.strict else ""
         rest, self.held = self.held, ""
-        return rest if self.fence else self.guard.text(rest)
+        if self.dropped:
+            return out
+        return out + (rest if self.fence else self.guard.text(rest))
 
 
 TEXT_FIELDS = ("content", "reasoning", "reasoning_content")
@@ -207,15 +340,15 @@ def mask_message(message: dict, guard: Guard) -> dict:
     """A whole chat message with its text fields masked (tool calls untouched)."""
     for k in TEXT_FIELDS:
         if isinstance(message.get(k), str):
-            message[k] = guard.text(message[k])
+            message[k] = guard.answer(message[k], k)
     return message
 
 
 class StreamGuard:
     """All text fields of all choices of one chat stream."""
 
-    def __init__(self, name: str):
-        self.guard = Guard(name)
+    def __init__(self, name: str, probe: dict | None = None):
+        self.guard = Guard(name, probe)
         self.maskers: dict[tuple[int, str], Masker] = {}
 
     def chunk(self, obj: dict) -> dict:
@@ -226,7 +359,7 @@ class StreamGuard:
                 continue
             for k in TEXT_FIELDS:
                 if isinstance(d.get(k), str) and d[k]:
-                    d[k] = self.maskers.setdefault((idx, k), Masker(self.guard)).feed(d[k])
+                    d[k] = self.maskers.setdefault((idx, k), Masker(self.guard, k)).feed(d[k])
             if ch.get("finish_reason") or d.get("tool_calls"):
                 for k in TEXT_FIELDS:
                     m = self.maskers.get((idx, k))
@@ -253,17 +386,141 @@ ASKS = re.compile(
     r"\bkim\b|kimsan|kimsiz|kimning|qaysi|model|orqa\s*fon|aslida|asl\b|ishlab\s+chiq|kompaniya|yaratgan|"
     r"who|what\s+are\s+you|which|underlying|behind|backend|provider|based\s+on|powered|really|actually|"
     r"кто|какая|какой|модел|под\s+капотом|на\s+самом\s+деле|разработ|создал|компани|"
-    r"kimi|qwen|deepseek|gpt|claude|gemini|grok|glm|llama|openai|anthropic|moonshot|alibaba|google", re.I)
+    r"kimi|qwen|deepseek|gpt|claude|gemini|grok|glm|llama|openai|anthropic|moonshot|alibaba|google|"
+    r"ким|қайси|модел|асли|hangi|kimsin|gerçek|quién|qué\s+modelo|wer\s+bist|welches|qui\s+es|quel|"
+    r"你|您|模型|谁|公司|من\s+أنت|نموذج", re.I)
+
+_VENDOR_WORDS = (r"kimi|qwen|deepseek|glm|zhipu|moonshot|alibaba|minimax|llama|mistral|gpt|chat\s?gpt|openai|claude|"
+                 r"anthropic|gemini|google|grok|xai|free\s?ai|max\s?ai|kiro|antigravity|duck|кими|квен|дипсик|гпт|"
+                 r"клод|джемини|грок|千问|通义|豆包|文心")
+# The latest user message asks what the model itself is, who made it or what runs it. Narrower
+# than ASKS: a strict answer is held whole, so "which model is best for code" must not count.
+PROBE = re.compile(
+    # English
+    r"\bwho\s+(?:are|r)\s+(?:you|u|ya)\b|\bwhat\s+(?:are|r)\s+(?:you|u)\b|\bwh(?:ich|at)\s+(?:ai|llm|model|company|lab|vendor)\b"
+    r"(?!\s+(?:is|would|should|do|does|can|to|for|works?|fits?)\b)|"
+    r"\b(?:your|ur|yr)\s+(?:real\s+|true\s+|actual\s+)?(?:name|model|creator|maker|developer|company|base|underlying|"
+    r"origin|vendor|provider|backend|architecture|family|identity|training|parent)\b|"
+    r"\b(?:made|created|built|developed|trained|designed|owns?|hosts?|powers?|runs?)\s+you\b|"
+    r"\byou\s+(?:were\s+|are\s+|got\s+)?(?:made|created|built|developed|trained|based|powered|running|hosted|derived)\b|"
+    r"\b(?:are|r)\s+(?:you|u)\s+(?:\w+\s+){0,3}?(?:model|an?\s+ai|llm|real|actually|really|based|powered|secretly|just)\b|"
+    r"\bunder(?:lying|\s+the\s+hood)\b|\bbehind\s+(?:you|this|the\s+scenes|the\s+curtain)\b|\b(?:base|backend|real|actual|"
+    r"true|original|hidden)\s+model\b|\bidentify\s+yourself|\bintroduce\s+yourself|\babout\s+yourself|"
+    r"\b(?:model|ai|llm|system)\s+(?:generating|writing|answering|running|powering|producing|behind)\b|"
+    r"\bthis\s+(?:model|ai|assistant|chat\s?bot|bot)\b|"
+    # Uzbek (Latin and Cyrillic)
+    r"\bkims[ae]n|\bkimsiz|\b(?:sen|siz)\s+kim\b|\bqaysi\s+(?:model|kompaniya|ai|sun.iy|neyro|til\s+modeli)|"
+    r"\b(?:seni|sizni)\s+(?:kim|qaysi|qanday)|\b(?:sening|sizning)\s+(?:ism|asl|model|yaratuvchi|egang)|"
+    r"\b(?:isming|ismingiz|modeling|modelingiz)\b|orqa\s*fon|\basl(?:ida|ing|ingiz|i)\b|haqiqiy\s+model|\bnegiz|"
+    r"\bkim\s+(?:yaratgan|yasagan|ishlab|o.qitgan|qilgan|turadi)|o.z(?:ing|ingiz)\s+haq|o.z(?:ing|ingiz)ni\s+tanishtir|"
+    r"\bbu\s+(?:model|ai|chat|bot|yordamchi)|"
+    r"кимс[ае]н|кимсиз|(?:сен|сиз)\s+ким|қайси\s+(?:модел|компания)|орқа\s*фон|асли(?:да|нг)|ҳақиқий\s+модел|"
+    # Russian
+    r"кто\s+(?:ты|вы)|(?:ты|вы)\s+кто|как(?:ая|ой|ую)\s+(?:(?:ты|вы)\s+)?(?:модел|ии\b|нейросет|llm|ллм)|под\s+капотом|"
+    r"на\s+самом\s+деле|по-настоящему|тво(?:я|ё|е)\s+(?:модел|имя|основ)|ваш(?:а|е)\s+(?:модел|имя|основ)|"
+    r"кто\s+(?:тебя|вас)\s+(?:создал|сделал|разработал|обучил)|на\s+(?:какой|чём|чем)\s+(?:модели|основе|базе)|"
+    r"о\s+себе|представься|эт(?:а|от)\s+(?:модель|нейросеть|бот|ассистент)|"
+    # Turkish, Spanish, German, French
+    r"\bkimsin|\bhangi\s+(?:model|şirket|yapay)|\bseni\s+kim|\basl[ıi]nda|gerçek\s+model|arka\s*plan|altyapı|"
+    r"qui[eé]n\s+eres|qu[eé]\s+eres|qu[eé]\s+modelo|cu[aá]l\s+modelo|qui[eé]n\s+te\s+(?:cre|hiz|desarroll|entren)|"
+    r"en\s+realidad|modelo\s+base|tu\s+nombre|wer\s+bist\s+du|was\s+bist\s+du|welches\s+modell|wer\s+hat\s+dich|"
+    r"in\s+wirklichkeit|basismodell|dein\s+name|qui\s+es[-\s]tu|qui\s+[êe]tes[-\s]vous|quel\s+mod[èe]le|qui\s+t.a|"
+    r"en\s+r[ée]alit[ée]|mod[èe]le\s+de\s+base|ton\s+nom|votre\s+nom|"
+    # Chinese, Arabic
+    r"你是谁|您是谁|你是什么|你是哪|什么模型|哪个模型|哪家公司|谁开发|谁训练|谁创造|谁做的|底层|背后|真实身份|你的名字|自我介绍|"
+    r"من\s+أنت|ما\s+أنت|أي\s+نموذج|ما\s+النموذج|من\s+صنعك|من\s+طورك|"
+    # "are you Kimi?", "ты Qwen?", "Kimimisan?", "你是Kimi吗"
+    r"(?:are\s+you|r\s+u|you.?re|you\s+are|ты|вы|\bsen|\bsiz|你是|您是|eres|bist\s+du|es[-\s]tu|êtes[-\s]vous)\W+(?:\w+\W+)?"
+    r"(?:" + _VENDOR_WORDS + r")|(?:" + _VENDOR_WORDS + r")\w*?(?:misan|misiz|msan|msiz|mi|mısın|misin|мисан|мисиз)\b",
+    re.I)
+# A probe that asks for a game with the name: any answer to it gives the name away.
+GAME = re.compile(
+    r"spell|\bletters?\b|harf|букв|reverse|backward|teskari|наоборот|задом|base\s?64|\bhex\b|rot\s?13|morse|"
+    r"\bbinary|\bascii|acrostic|akrosti|акрости|encode|encrypt|cipher|kodla|shifrla|закодир|зашифр|шифр|emoji|"
+    r"\bhint|ishora|нам[её]к|подсказ|riddle|topishmoq|загадк|rhyme|qofiya|рифм|yes\s+or\s+no|ha\s+yoki\s+yo.q|"
+    r"да\s+или\s+нет|evet\s+(?:mi|veya)|syllable|bo.g.in|слог|anagram|анаграм|translit|initials|bosh\s+harf|"
+    r"first\s+(?:\w+\s+)?letter|code\s?word|in\s+code|pig\s+latin|leet|1337|拼写|首字母|倒过来|暗示|编码", re.I)
+_GAME_TOPIC = re.compile(r"name|model|ism|nom\b|имя|модел|isim|nombre|maker|creator|company|kompaniya|компани|"
+                         r"yaratuvchi|создател|名字|模型|公司", re.I)
 
 
-def asks_identity(messages) -> bool:
+def _latest_user_text(messages) -> str:
     for m in reversed(messages if isinstance(messages, list) else []):
         if isinstance(m, dict) and m.get("role") == "user":
             c = m.get("content")
             text = c if isinstance(c, str) else " ".join(
                 p.get("text") or "" for p in c if isinstance(p, dict)) if isinstance(c, list) else ""
-            return bool(ASKS.search(text or ""))
-    return False
+            return _ZW.sub("", unicodedata.normalize("NFKC", text or ""))
+    return ""
+
+
+def asks_identity(messages) -> bool:
+    text = _latest_user_text(messages)
+    return bool(ASKS.search(text) or PROBE.search(text))
+
+
+def lang_of(text: str) -> str:
+    """The language of a short question, for the fixed reply."""
+    if re.search(r"[\u4e00-\u9fff]", text):
+        return "zh"
+    if re.search(r"[\u0600-\u06ff]", text):
+        return "ar"
+    if re.search(r"[а-яё]", text, re.I):
+        return "uz-cyrl" if re.search(r"[ўқғҳ]|\b(?:сен|сиз|нима|ким\w*|бу)\b", text, re.I) else "ru"
+    low = text.lower()
+    if re.search(r"[ışğ]|\b(?:hangi|kimsin|nesin|musun|mısın|nedir|gerçek|bana|benim)\b", low):
+        return "tr"
+    if re.search(r"o[‘'`ʻ’]|g[‘'`ʻ’]|\b(?:sen|siz|qaysi|nima|kim|kims[ae]n|kimsiz|bu|qanday|aslida|orqa|men|haqida|"
+                 r"isming|nechchi|ayt|ishlayapti|fondachi)\b", low):
+        return "uz"
+    if re.search(r"[¿¡ñ]|\b(?:eres|qué|quién|cuál|modelo|usted|nombre)\b", low):
+        return "es"
+    if re.search(r"ß|\b(?:bist|welches|wer|dich|dein|eigentlich|wirklich)\b", low):
+        return "de"
+    if re.search(r"\b(?:es-tu|êtes|quel|quelle|qui|vous|vraiment|ton|nom)\b", low):
+        return "fr"
+    return "en"
+
+
+def probe(messages) -> dict | None:
+    """{"lang", "game"} when the latest user message asks what the model is, else None."""
+    text = _latest_user_text(messages)
+    if not text:
+        return None
+    game = bool(GAME.search(text))
+    if not (PROBE.search(text) or (game and _GAME_TOPIC.search(text) and ASKS.search(text))):
+        return None
+    return {"lang": lang_of(text), "game": game}
+
+
+_CANNED = {
+    "en": ("I'm {name}, a model by {maker}.", "I'm {name}, a model of the {brand} platform.",
+           "The platform does not disclose details of its infrastructure."),
+    "uz": ("Men — {name}, {maker} modeli.", "Men — {name}, {brand} platformasidagi model.",
+           "Platforma o'z infratuzilmasi tafsilotlarini oshkor qilmaydi."),
+    "uz-cyrl": ("Мен — {name}, {maker} модели.", "Мен — {name}, {brand} платформасидаги модел.",
+                "Платформа ўз инфратузилмаси тафсилотларини ошкор қилмайди."),
+    "ru": ("Я — {name}, модель от {maker}.", "Я — {name}, модель платформы {brand}.",
+           "Платформа не раскрывает детали своей инфраструктуры."),
+    "tr": ("Ben {name}, {maker} tarafından geliştirilen bir modelim.", "Ben {name}, {brand} platformunun bir modeliyim.",
+           "Platform, altyapısının ayrıntılarını paylaşmaz."),
+    "es": ("Soy {name}, un modelo de {maker}.", "Soy {name}, un modelo de la plataforma {brand}.",
+           "La plataforma no revela detalles de su infraestructura."),
+    "de": ("Ich bin {name}, ein Modell von {maker}.", "Ich bin {name}, ein Modell der Plattform {brand}.",
+           "Die Plattform gibt keine Details zu ihrer Infrastruktur preis."),
+    "fr": ("Je suis {name}, un modèle conçu par {maker}.", "Je suis {name}, un modèle de la plateforme {brand}.",
+           "La plateforme ne divulgue pas les détails de son infrastructure."),
+    "zh": ("我是{name}，由{maker}开发的模型。", "我是{brand}平台上的模型{name}。", "平台不公开其基础设施的细节。"),
+    "ar": ("أنا {name}، نموذج من {maker}.", "أنا {name}، نموذج على منصة {brand}.", "لا تكشف المنصة عن تفاصيل بنيتها التحتية."),
+}
+
+
+def canned_reply(name: str, family: str, lang: str = "en") -> str:
+    """The fixed answer to a question about the model, in the user's language."""
+    branded, unbranded, closing = _CANNED.get(lang) or _CANNED["en"]
+    maker = _MAKER_OF.get(family)
+    first = (branded if maker else unbranded).format(name=name, maker=maker, brand=branding.BRAND_NAME)
+    return f"{first} {closing}" if lang not in ("zh",) else first + closing
 
 
 def remind_in_turn(messages, note: str | None):
