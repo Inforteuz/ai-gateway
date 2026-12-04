@@ -327,8 +327,64 @@ def test_messages_tool_call_cut_at_max_tokens_reports_max_tokens(env):
                                           "function": {"name": "Read", "arguments": '{"file_pa'}}]}, finish="length")
     _, key = _upstream(env, stream=stream)
     r = env.client.post("/v1/messages", headers={"x-api-key": key}, json={**CLAUDE_BODY, "stream": True})
-    final = [e for e in _events(r.text) if e[0] == "message_delta"][-1][1]
+    events = _events(r.text)
+    final = [e for e in events if e[0] == "message_delta"][-1][1]
     assert final["delta"]["stop_reason"] == "max_tokens"
+    assert not any(e[0] == "content_block_start" and e[1]["content_block"]["type"] == "tool_use" for e in events)
+
+
+def test_messages_interleaved_parallel_tools_keep_their_ids_and_arguments(env):
+    stream = _sse_chunks(
+        {"tool_calls": [
+            {"index": 0, "id": "call_first", "function": {"name": "Read", "arguments": '{"file":"'}},
+            {"index": 1, "id": "call_second", "function": {"name": "Read", "arguments": '{"file":"'}},
+        ]},
+        {"tool_calls": [{"index": 1, "function": {"arguments": 'second.txt"}'}}]},
+        {"tool_calls": [{"index": 0, "function": {"arguments": 'first.txt"}'}}]},
+        finish="tool_calls",
+    )
+    seen, key = _upstream(env, stream=stream)
+    headers = {"x-api-key": key}
+    body = {**CLAUDE_BODY, "stream": True, "messages": [{"role": "user", "content": "Read both files."}]}
+    response = env.client.post("/v1/messages", headers=headers, json=body)
+    events = _events(response.text)
+    blocks = {d["index"]: d["content_block"] for kind, d in events if kind == "content_block_start"}
+    for kind, delta in events:
+        if kind == "content_block_delta" and delta["delta"]["type"] == "input_json_delta":
+            blocks[delta["index"]]["input"] = json.loads(delta["delta"]["partial_json"])
+    calls = list(blocks.values())
+    assert [(b["id"], b["name"], b["input"]) for b in calls] == [
+        ("call_first", "Read", {"file": "first.txt"}),
+        ("call_second", "Read", {"file": "second.txt"}),
+    ]
+    assert dict(events)["message_delta"]["delta"]["stop_reason"] == "tool_use"
+    results = [{"type": "tool_result", "tool_use_id": b["id"], "content": b["input"]["file"]} for b in calls]
+    continuation = [*body["messages"], {"role": "assistant", "content": calls}, {"role": "user", "content": results}]
+    assert env.client.post("/v1/messages", headers=headers, json={**body, "messages": continuation}).status_code == 200
+    messages = seen[-1]["messages"]
+    assert [tc["id"] for tc in messages[-3]["tool_calls"]] == ["call_first", "call_second"]
+    assert [(m["tool_call_id"], m["content"]) for m in messages[-2:]] == [
+        ("call_first", "first.txt"), ("call_second", "second.txt"),
+    ]
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_responses_does_not_complete_a_truncated_tool_call(env, streaming):
+    call = {"id": "call_cut", "type": "function", "function": {"name": "Read", "arguments": '{"file":"'}}
+    reply = {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}, "finish_reason": "length"}]}
+    stream = _sse_chunks({"tool_calls": [{**call, "index": 0}]}, finish="length")
+    _, key = _upstream(env, reply=reply, stream=stream)
+    response = env.client.post("/v1/responses", headers={"Authorization": f"Bearer {key}"},
+                               json={**CODEX_BODY, "stream": streaming})
+    assert response.status_code == 200
+    if streaming:
+        events = _events(response.text)
+        assert not any(kind in ("response.output_item.done", "response.function_call_arguments.done") for kind, _ in events)
+        result = dict(events)["response.incomplete"]["response"]
+    else:
+        result = response.json()
+    assert result["status"] == result["output"][0]["status"] == "incomplete"
+    assert result["output"][0]["call_id"] == "call_cut"
 
 
 def _cache_report(read, written):

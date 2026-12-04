@@ -242,14 +242,14 @@ def chat_to_anthropic(chat: dict, model: str) -> dict:
     content: list[dict] = []
     if msg.get("content"):
         content.append({"type": "text", "text": msg["content"]})
-    for call in msg.get("tool_calls") or []:
+    stop = _STOP_TO_ANTHROPIC.get(choice.get("finish_reason") or "stop", "end_turn")
+    for call in (msg.get("tool_calls") or []) if stop != "max_tokens" else []:
         fn = call.get("function") or {}
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except ValueError:
             args = {"_raw": fn.get("arguments")}
         content.append({"type": "tool_use", "id": call.get("id") or _id("toolu"), "name": fn.get("name") or "", "input": args})
-    stop = _STOP_TO_ANTHROPIC.get(choice.get("finish_reason") or "stop", "end_turn")
     if any(b["type"] == "tool_use" for b in content) and stop != "max_tokens":
         stop = "tool_use"
     return {"id": "msg_" + str(chat.get("id") or uuid.uuid4().hex)[-24:], "type": "message", "role": "assistant",
@@ -273,7 +273,8 @@ class AnthropicStream:
         # opens a thinking block and adds a mark every few seconds, so the client shows it thinking.
         self.show_thinking = show_thinking
         self.started = False
-        self.open: tuple[str, Any] | None = None       # ("text", None) | ("tool", chat tool index)
+        self.open: tuple[str, Any] | None = None
+        self.tools: dict[int, dict] = {}
         self.index = -1
         self.stop = "end_turn"
         self.usage = {"input_tokens": 0, "output_tokens": 0}
@@ -334,19 +335,17 @@ class AnthropicStream:
                                                             "content_block": {"type": "text", "text": ""}}))
                 out.append(_sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
                                                         "delta": {"type": "text_delta", "text": d["content"]}}))
-            for tc in d.get("tool_calls") or []:
-                key = ("tool", tc.get("index", 0))
+            for position, tc in enumerate(d.get("tool_calls") or []):
                 fn = tc.get("function") or {}
-                if self.open != key:
-                    out += self._close()
-                    self.index += 1
-                    self.open = key
-                    out.append(_sse("content_block_start", {"type": "content_block_start", "index": self.index,
-                                                            "content_block": {"type": "tool_use", "id": tc.get("id") or _id("toolu"),
-                                                                              "name": fn.get("name") or "", "input": {}}}))
+                # Chat providers can interleave arguments of different calls. A
+                # Messages client needs one contiguous, complete block per call.
+                call = self.tools.setdefault(tc.get("index", position), {"id": None, "name": "", "args": []})
+                if tc.get("id"):
+                    call["id"] = tc["id"]
+                if fn.get("name") and fn["name"] != call["name"]:
+                    call["name"] += fn["name"]
                 if fn.get("arguments"):
-                    out.append(_sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
-                                                            "delta": {"type": "input_json_delta", "partial_json": fn["arguments"]}}))
+                    call["args"].append(fn["arguments"])
                 self.stop = "tool_use"
             if ch.get("finish_reason"):
                 mapped = _STOP_TO_ANTHROPIC.get(ch["finish_reason"], "end_turn")
@@ -359,6 +358,25 @@ class AnthropicStream:
             return []
         self.done = True
         out = self._start() + self._close()
+        if self.stop != "max_tokens":
+            calls = [(c["id"] or _id("toolu"), c["name"], "".join(c["args"]) or "{}") for c in self.tools.values()]
+            for _, name, args in calls:
+                try:
+                    valid = name and isinstance(json.loads(args), dict)
+                except ValueError:
+                    valid = False
+                if not valid:
+                    return out + [_sse("error", {"type": "error", "error": {
+                        "type": "api_error", "message": "The model returned incomplete tool arguments."}})]
+            for ident, name, args in calls:
+                self.index += 1
+                out.extend([
+                    _sse("content_block_start", {"type": "content_block_start", "index": self.index,
+                                                 "content_block": {"type": "tool_use", "id": ident, "name": name, "input": {}}}),
+                    _sse("content_block_delta", {"type": "content_block_delta", "index": self.index,
+                                                 "delta": {"type": "input_json_delta", "partial_json": args}}),
+                    _sse("content_block_stop", {"type": "content_block_stop", "index": self.index}),
+                ])
         out.append(_sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": self.stop, "stop_sequence": None},
                                           "usage": self.usage}))
         out.append(_sse("message_stop", {"type": "message_stop"}))
@@ -501,15 +519,17 @@ def _response_shell(resp_id: str, model: str, status: str, output: list, usage: 
 
 
 def chat_to_responses(chat: dict, model: str, custom: set[str]) -> dict:
-    msg = ((chat.get("choices") or [{}])[0]).get("message") or {}
+    choice = (chat.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    cut = choice.get("finish_reason") == "length"
     output: list[dict] = []
     if msg.get("content"):
         output.append({"type": "message", "id": _id("msg"), "status": "completed", "role": "assistant",
                        "content": [{"type": "output_text", "text": msg["content"], "annotations": []}]})
     for call in msg.get("tool_calls") or []:
         fn = call.get("function") or {}
-        output.append(_call_item(call.get("id") or _id("call"), fn.get("name") or "", fn.get("arguments") or "{}", custom))
-    cut = ((chat.get("choices") or [{}])[0]).get("finish_reason") == "length"
+        output.append(_call_item(call.get("id") or _id("call"), fn.get("name") or "", fn.get("arguments") or "{}", custom,
+                                 status="incomplete" if cut else "completed"))
     shell = _response_shell("resp_" + str(chat.get("id") or uuid.uuid4().hex)[-24:], model,
                             "incomplete" if cut else "completed", output, _usage(chat), int(chat.get("created") or time.time()),
                             prompt_cache.usage_metrics(chat))
@@ -613,9 +633,12 @@ class ResponsesStream:
         self.done = True
         out = self._start() + self._close_text()
         for c in self.calls.values():
-            done = _call_item(c["item"]["call_id"], c["item"]["name"], c["args"], self.custom)
+            done = _call_item(c["item"]["call_id"], c["item"]["name"], c["args"], self.custom,
+                              status="incomplete" if self.cut else "completed")
             done["id"] = c["item"]["id"]
             self.output[c["output_index"]] = done
+            if self.cut:
+                continue
             if done["type"] == "function_call":
                 out.append(self._ev("response.function_call_arguments.done", item_id=done["id"],
                                     output_index=c["output_index"], arguments=done["arguments"]))
