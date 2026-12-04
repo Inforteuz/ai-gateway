@@ -630,6 +630,16 @@ async def _log_rejection(state, key: dict, request_id: str, endpoint: str, ctx: 
         pass  # the client must get a proper response even if reporting fails
 
 
+def _max_output_tokens(model, settings) -> int:
+    hard_max = int(settings["max_max_tokens"])
+    if capacity.claude_family(model):
+        try:
+            return max(hard_max, int(settings.get("claude_max_tokens") or 0))
+        except ValueError:
+            pass
+    return hard_max
+
+
 async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, t0: float, ctx: dict,
                    force_model: str | None = None, price_source=None, route_reason=None):
     """Validation and the funds hold. Raises ApiError on rejection (which gets logged).
@@ -871,12 +881,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         quota = await run_in_threadpool(billing.free_quota, db, user_id=key["user_id"], settings=settings)
         if quota is not None and quota.exhausted:
             raise free_limit_error(quota)
-    default_max, hard_max = int(settings["default_max_tokens"]), int(settings["max_max_tokens"])
-    if capacity.claude_family(model):
-        try:
-            hard_max = max(hard_max, int(settings.get("claude_max_tokens") or 0))
-        except ValueError:
-            pass
+    default_max = int(settings["default_max_tokens"])
+    hard_max = _max_output_tokens(model, settings)
     requested = body.get("max_tokens", body.get("max_completion_tokens"))
     # The Responses API's own default for an omitted max_output_tokens is "up to the model's limit";
     # Codex never sends it. With the generic 4096 default a thinking model spent the whole budget on
@@ -1933,10 +1939,9 @@ async def list_models(request: Request):
     db: Database = request.app.state.db
     key = await run_in_threadpool(lookup_key, db, request)
     await check_rate(request, key)
-    rows = [r for r in await run_in_threadpool(db.all, "SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
+    rows = [dict(r) for r in await run_in_threadpool(db.all, "SELECT * FROM models WHERE enabled=1 AND listed=1 ORDER BY id")
             if not catalog.internal_reserve(r)]
     s = await run_in_threadpool(db.get_settings)
-    hard_max = int(s["max_max_tokens"])
     free = s.get("free_mode") == "1"
     local_outage_cover = capacity.cover_state(s)["local"]
     maintenance = frozenset(x.strip() for x in (s.get("maintenance_models") or "").split(",") if x.strip())
@@ -1949,13 +1954,14 @@ async def list_models(request: Request):
     # Directions (model-free/core/code/pro): with the primary row's price, capabilities and privacy terms
     for d in directions.DIRECTIONS.values():
         if d.primary in by_id:
-            m = catalog.openai_model(by_id[d.primary], hard_max, free=free, maintenance=maintenance, health=health,
+            row = by_id[d.primary]
+            m = catalog.openai_model(row, _max_output_tokens(row, s), free=free, maintenance=maintenance, health=health,
                                      local_outage_cover=local_outage_cover, unavailable=unavailable)
             m.update(id=d.id, display_name=d.title, description=d.summary, replaces=list(d.replaces))
             m["maintenance"] = d.id in maintenance or m["maintenance"]
             data.append(m)
     for r in rows:
-        m = catalog.openai_model(r, hard_max, free=free, maintenance=maintenance, health=health,
+        m = catalog.openai_model(r, _max_output_tokens(r, s), free=free, maintenance=maintenance, health=health,
                                      local_outage_cover=local_outage_cover, unavailable=unavailable)
         rep = directions.replacement(r["id"])
         if rep:

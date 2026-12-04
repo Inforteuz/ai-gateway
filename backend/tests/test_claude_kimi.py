@@ -328,6 +328,19 @@ def test_a_real_claude_row_answers_long_outputs_and_the_stand_in_keeps_the_cap(e
     assert seen[-1]["model"] == "kimi-coding/k3.1-pro" and seen[-1]["max_tokens"] == 16384
 
 
+@pytest.mark.parametrize(("setting", "expected"), [("32000", 32000), ("invalid", 16384), ("12000", 16384)])
+def test_models_advertises_the_effective_claude_output_cap(env, setting, expected):
+    _, key = _env(env, share="0", cap="0")
+    add_model(env, "general-fixture")
+    env.db.set_setting("claude_max_tokens", setting)
+    env.db.set_setting("max_max_tokens", "16384")
+    response = env.client.get("/v1/models", headers=bearer(key))
+    assert response.status_code == 200
+    advertised = {row["id"]: row["max_output_tokens"] for row in response.json()["data"]}
+    assert advertised["claude-sonnet-5-5"] == expected
+    assert advertised["general-fixture"] == 16384
+
+
 @pytest.mark.parametrize("asked, sent", [("high", "low"), ("medium", "low"), ("low", "low"), ("none", "none"), (None, "low")])
 def test_real_claude_thinks_at_most_at_the_cap(env, asked, sent):
     # 2026-12-04: a "medium" Opus turn from Claude Desktop thought 14 862 tokens (165 s) before its
