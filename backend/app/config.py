@@ -106,6 +106,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Real Claude rows (not the -zaxira stand-ins) answer up to this many tokens (2026-12-04: Claude
     # Desktop writing one HTML file with the Write tool hit 16384 after 175 s and got a cut-off call).
     "claude_max_tokens": "32000",
+    # Highest thinking level a real Claude row is sent ("" = the client's choice). "low" keeps agent
+    # turns fast: a "medium" Opus turn thought for 165 s before its first word (2026-12-04).
+    "claude_effort_cap": "low",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.

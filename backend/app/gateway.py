@@ -348,6 +348,9 @@ def usage_of(obj: dict | None) -> tuple[int, int] | None:
     return None
 
 
+_EFFORT_RANK = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5}
+
+
 # Provider 400s that describe the provider's own setup or account, never the client's request.
 _PROVIDER_SIDE_400 = re.compile(
     r"authentication style is incompatible|long context beta|does not support disabled thinking"
@@ -914,6 +917,16 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                 and str(model.get("upstream_name") or "").startswith("kimi-coding/")):
             body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "low"}
             reasoning = "low"
+        # Real Claude rows think at most at `claude_effort_cap` (owner's call 2026-12-04). A Claude
+        # Desktop turn at "medium" spent 14 862 of 16 384 output tokens thinking: 165 s before the
+        # first visible word. A lower level the client asked for is kept.
+        cap = (settings.get("claude_effort_cap") or "").strip().lower()
+        if cap in _EFFORT_RANK and capacity.claude_family(model):
+            asked = {"think": "medium", "model": "", "": ""}.get(reasoning, reasoning)
+            if not asked or _EFFORT_RANK.get(asked, 99) > _EFFORT_RANK[cap]:
+                body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": cap}
+                ctx["reasoning_requested"] = reasoning or "default"
+                reasoning = cap
     ctx["reasoning"] = reasoning
 
     stream = bool(body.get("stream"))

@@ -131,10 +131,15 @@ def test_kimi_thinks_low_unless_the_client_chose_a_level(env):
     assert env.db.one("SELECT reasoning FROM usage_logs ORDER BY id LIMIT 1")["reasoning"] == "low"
 
 
-def test_the_real_claude_turn_keeps_its_own_thinking(env):
+def test_the_real_claude_turn_thinks_at_the_cap(env):
+    # Owner's call 2026-12-04: real Claude is sent claude_effort_cap ("low") even when the client
+    # names no level; with the cap off it keeps the provider's own default.
     calls, key = _env(env, share="0", cap="0")
     assert _answers(env, key, 1) == ["from-claude"]
-    assert calls["effort"] == [None]
+    assert calls["effort"] == ["low"]
+    env.db.set_setting("claude_effort_cap", "")
+    assert _answers(env, key, 1) == ["from-claude"]
+    assert calls["effort"] == ["low", None]
 
 
 def test_kimi_reasoning_setting_off_leaves_kimi_default(env):
@@ -321,3 +326,40 @@ def test_a_real_claude_row_answers_long_outputs_and_the_stand_in_keeps_the_cap(e
     env.db.set_setting("claude_kimi_share", "100")
     assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
     assert seen[-1]["model"] == "kimi-coding/k3.1-pro" and seen[-1]["max_tokens"] == 16384
+
+
+@pytest.mark.parametrize("asked, sent", [("high", "low"), ("medium", "low"), ("low", "low"), ("none", "none"), (None, "low")])
+def test_real_claude_thinks_at_most_at_the_cap(env, asked, sent):
+    # 2026-12-04: a "medium" Opus turn from Claude Desktop thought 14 862 tokens (165 s) before its
+    # first visible word. Real Claude rows are sent claude_effort_cap at most.
+    seen = []
+    calls, key = _env(env, share="0", cap="0")
+    original = env.app.state.ext_http
+
+    async def capture(request):
+        seen.append(json.loads(request.content))
+        return await original._transport.handle_async_request(request)
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(capture), base_url="http://ext")
+    env.db.set_setting("claude_effort_cap", "low")
+    body = {"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "hi"}]}
+    if asked:
+        body["reasoning_effort"] = asked
+    assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
+    assert seen[-1].get("reasoning_effort") == sent
+
+
+def test_an_empty_cap_keeps_the_clients_level(env):
+    seen = []
+    calls, key = _env(env, share="0", cap="0")
+    original = env.app.state.ext_http
+
+    async def capture(request):
+        seen.append(json.loads(request.content))
+        return await original._transport.handle_async_request(request)
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(capture), base_url="http://ext")
+    env.db.set_setting("claude_effort_cap", "")
+    body = {"model": "claude-sonnet-5-5", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]}
+    assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
+    assert seen[-1]["reasoning_effort"] == "high"
