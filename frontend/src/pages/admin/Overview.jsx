@@ -5,6 +5,7 @@ import { api } from '../../api.js'
 import BarChart from '../../components/BarChart.jsx'
 import DonutShare from '../../components/DonutShare.jsx'
 import TokenTrend from '../../components/TokenTrend.jsx'
+import TodayTokens from '../../components/TodayTokens.jsx'
 import { ErrorNote, Loading, Status, TierStatus, useLoad } from '../../components/ui.jsx'
 import { fmtInt, fmtSom, moneyUnit } from '../../format.js'
 
@@ -32,6 +33,7 @@ export default function Overview() {
             <div className="metric"><span className="label">{tr("Xatolar")}</span><b className={d.totals.errors > 0 ? 'is-bad' : ''}>{fmtInt(d.totals.errors)}</b></div>
             <div className="metric"><span className="label">{tr("O'rtacha javob")}</span><b>{(d.totals.avg_latency_ms / 1000).toFixed(1)}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr("s")}</small></b></div>
           </div>
+          <TodayTokens day={d.daily.at(-1)} />
           <div className="cols block">
             <section className="panel">
               <div className="panel-head">

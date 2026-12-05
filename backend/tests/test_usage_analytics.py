@@ -98,3 +98,25 @@ def test_prompt_cache_counters_are_scoped_by_key_and_account(env):
     assert sum(r["prompt_cache_read_tokens"] for r in data["daily"]) == 60
     assert {r["id"]: r["prompt_cache_read_tokens"] for r in data["keys"]}[b] == 40
     assert foreign not in {r["id"] for r in data["keys"]}
+
+
+def test_dashboards_count_todays_scoped_cache_and_handle_missing_measurements(env):
+    _, a, b, _, revoked, foreign = seed(env)
+    for key, read, write in [(a, 60, 10), (b, 250, 0), (foreign, 9000, 500)]:
+        env.db.conn().execute("UPDATE usage_logs SET attribution=? WHERE key_id=?",
+                              (json.dumps({"prompt_cache_read_tokens": read, "prompt_cache_write_tokens": write}), key))
+    env.db.conn().execute("UPDATE usage_logs SET created_at=created_at-86400 WHERE key_id=?", (revoked,))
+    login(env)
+    user = env.client.get("/portal/usage/daily?days=2").json()["items"][-1]
+    assert (user["prompt_tokens"], user["completion_tokens"]) == (300, 120)
+    assert (user["prompt_cache_read_tokens"], user["prompt_cache_write_tokens"]) == (60, 10)
+    assert (user["prompt_cache_measured_input_tokens"], user["prompt_cache_write_reports"]) == (100, 1)
+    no_cache = env.client.get(f"/portal/usage/daily?days=1&key_id={b}").json()["items"][0]
+    assert no_cache["prompt_cache_measured_input_tokens"] == 0
+
+    admin_id = add_user(env, role="admin")
+    login(env, env.db.scalar("SELECT email FROM users WHERE id=?", (admin_id,)))
+    admin = env.client.get("/portal/admin/stats?days=2").json()["daily"][-1]
+    assert admin["prompt_tokens"] == 10299 and admin["prompt_cache_read_tokens"] == 9060
+    assert admin["prompt_cache_measured_input_tokens"] == 10099
+    assert admin["prompt_cache_write_reports"] == 2

@@ -6,6 +6,7 @@ import { useAuth, useSite } from '../auth.js'
 import BarChart from '../components/BarChart.jsx'
 import DonutShare from '../components/DonutShare.jsx'
 import TokenTrend from '../components/TokenTrend.jsx'
+import TodayTokens from '../components/TodayTokens.jsx'
 import RequestList from '../components/RequestList.jsx'
 import { useT } from '../i18n/index.jsx'
 import { ErrorNote, Loading, PageHead, StatCard, useLoad } from '../components/ui.jsx'
@@ -112,6 +113,8 @@ export default function Dashboard() {
           {low && !freeMode && <div className="alert alert--warn" style={{ marginTop: 18 }}><span>{t('dash.lowBalance', { link: <Link to="/app/billing">{t('dash.lowBalanceLink')}</Link> })}</span></div>}
         </>
       )}
+
+      <TodayTokens day={daily.data?.items.at(-1)} />
 
       {keys.data && keys.data.items.filter((k) => k.status === 'active').length === 0 && (
         <div className="alert alert--ok" style={{ marginTop: 20 }}>
