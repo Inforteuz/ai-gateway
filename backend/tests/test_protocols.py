@@ -15,7 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from app import protocols
-from .conftest import add_key, add_model, add_user
+from .conftest import add_key, add_model, add_user, bearer
 
 
 def _sse_chunks(*deltas, finish="stop", usage=(120, 30)):
@@ -423,6 +423,40 @@ def test_openai_hints_do_not_reach_unconfigured_routes(env):
     result = env.client.post("/v1/responses", headers={"Authorization": f"Bearer {key}"}, json=body)
     assert result.status_code == 200
     assert not any(field.startswith("prompt_cache_") for field in seen[0])
+
+
+def test_long_opencode_tool_continuation_reuses_a_scoped_cache_key(env):
+    seen, key = _upstream(env, reply=TOOL_REPLY)
+    _enable_cache_hints(env, "openai")
+    other_key, _ = add_key(env, env.db.scalar("SELECT id FROM users"))
+    tools = [{"type": "function", "function": {"name": "Read", "parameters": {"type": "object"}}}]
+    messages = [{"role": "system", "content": "Stable repository instructions. " * 250},
+                {"role": "user", "content": "Read the fixture."}]
+    continuation = [*messages, {"role": "assistant", "tool_calls": [
+        {"id": "call_read", "type": "function", "function": {"name": "Read", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_read", "content": "fixture result"}]
+    for auth, history in ((key, messages), (key, continuation), (other_key, continuation)):
+        response = env.client.post("/v1/chat/completions", headers={**bearer(auth), "User-Agent": "opencode-fixture"},
+                                   json={"model": "agent-model", "messages": history, "tools": tools})
+        assert response.status_code == 200
+    assert seen[0]["prompt_cache_key"] == seen[1]["prompt_cache_key"] != seen[2]["prompt_cache_key"]
+    assert seen[1]["messages"][-1] == continuation[-1]
+    assert len(seen[1]["prompt_cache_key"]) == 64
+    assert all("prompt_cache_retention" not in sent for sent in seen)
+
+
+def test_long_messages_marks_only_the_reusable_prefix_on_an_enabled_route(env):
+    seen, key = _upstream(env, reply=TOOL_REPLY)
+    system = "Stable repository instructions. " * 250
+    body = {**CLAUDE_BODY, "system": system}
+    assert env.client.post("/v1/messages", headers={"x-api-key": key}, json=body).status_code == 200
+    assert "cache_control" not in json.dumps(seen[0])
+    _enable_cache_hints(env, "anthropic")
+    assert env.client.post("/v1/messages", headers={"x-api-key": key}, json=body).status_code == 200
+    message = seen[1]["messages"][0]
+    assert message["role"] == "system"
+    assert message["content"][-1] == {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
+    assert "cache_control" not in json.dumps(seen[1]["messages"][1:])
 
 
 @pytest.mark.parametrize("wire", ["messages", "responses"])

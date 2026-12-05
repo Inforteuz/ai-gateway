@@ -4,8 +4,46 @@ from __future__ import annotations
 import hashlib
 import json
 
-AGENT_CLIENTS = frozenset({"opencode", "claude", "codex"})
+AGENT_CLIENTS = ("opencode", "claude", "codex", "qwen-code", "cursor", "continue", "aider", "goose")
+PREFIX_MIN_CHARS = 4096
 COUNT_LIMIT = 100_000_000
+
+
+def is_agent(client, body, translated=False):
+    return client in AGENT_CLIENTS or (translated and bool(body.get("tools")))
+
+
+def _session_value(value):
+    return value if isinstance(value, str) and 0 < len(value) <= 256 else None
+
+
+def session_hint(headers, body, *, agent=False):
+    """A stable per-conversation hint. Only its scoped hash goes to a provider."""
+    for value in (headers.get("x-sf-session"), body.get("prompt_cache_key")):
+        if valid := _session_value(value):
+            return valid
+    if not agent:
+        return None
+    for name in ("x-opencode-session", "x-opencode-session-id", "x-claude-code-session-id", "session_id", "session-id"):
+        if valid := _session_value(headers.get(name)):
+            return valid
+    # Tool continuations append turns. The leading instructions and first
+    # request remain stable even when a CLI supplies no session identifier.
+    prefix = []
+    for message in body.get("messages", []):
+        if not isinstance(message, dict) or message.get("role") not in ("system", "developer", "user"):
+            break
+        content = message.get("content")
+        if isinstance(content, str):
+            prefix.append(content[:PREFIX_MIN_CHARS])
+        elif isinstance(content, list):
+            prefix.extend(part["text"][:PREFIX_MIN_CHARS] for part in content[:8]
+                          if isinstance(part, dict) and isinstance(part.get("text"), str))
+        if message["role"] == "user" or len(prefix) >= 8:
+            break
+    if not any(prefix):
+        return None
+    return "prefix:" + hashlib.sha256(json.dumps(prefix, ensure_ascii=True).encode()).hexdigest()
 
 
 def cache_control(value):
@@ -38,13 +76,14 @@ def _control(obj, enabled):
     return clean
 
 
-def apply_hints(payload, mode, key_id, effective_route, client):
+def apply_hints(payload, mode, key_id, effective_route, client, *, session=None, automatic=False):
     """Only advertise supported hints and keep routing keys in a per-key namespace."""
     key = payload.pop("prompt_cache_key", None)
     retention = payload.pop("prompt_cache_retention", None)
     if mode == "openai":
-        if isinstance(key, str) and 0 < len(key) <= 256:
-            material = json.dumps([key_id, effective_route, client, key], ensure_ascii=True)
+        seed = _session_value(key) or (session if automatic else None)
+        if seed:
+            material = json.dumps([key_id, effective_route, client, seed], ensure_ascii=True)
             payload["prompt_cache_key"] = hashlib.sha256(material.encode()).hexdigest()
         if retention in ("in_memory", "24h"):
             payload["prompt_cache_retention"] = retention
@@ -69,6 +108,41 @@ def apply_hints(payload, mode, key_id, effective_route, client):
         payload["messages"] = messages
     if isinstance(payload.get("tools"), list):
         payload["tools"] = [_control(tool, anthropic) for tool in payload["tools"]]
+    if anthropic and automatic:
+        _mark_stable_prefix(payload)
+
+
+def _mark_stable_prefix(payload):
+    messages = payload.get("messages") or []
+    tools = payload.get("tools")
+    tools = tools if isinstance(tools, list) else []
+    if "cache_control" in payload or any(isinstance(tool, dict) and "cache_control" in tool for tool in tools):
+        return
+    system = None
+    chars = 0
+    for i, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        if "cache_control" in message or any(
+            isinstance(p, dict) and "cache_control" in p
+            for field in ("content", "tool_calls") if isinstance(message.get(field), list) for p in message[field]
+        ):
+            return
+        # Only the initial system prefix is eligible. Content added by tools
+        # on later turns should be cached only when the client requests it.
+        if i == 0 and message.get("role") in ("system", "developer") and isinstance(message.get("content"), str):
+            chars += len(message["content"])
+            system = message
+    if chars < PREFIX_MIN_CHARS and tools:
+        chars += len(json.dumps(tools, ensure_ascii=False))
+    if chars < PREFIX_MIN_CHARS:
+        return
+    hint = {"type": "ephemeral"}
+    if system is not None:
+        prefix = {**system, "content": [{"type": "text", "text": system["content"], "cache_control": hint}]}
+        payload["messages"] = [prefix, *messages[1:]]
+    elif tools and isinstance(tools[-1], dict):
+        payload["tools"] = [*tools[:-1], {**tools[-1], "cache_control": hint}]
 
 
 def _count(value):

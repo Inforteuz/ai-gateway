@@ -91,9 +91,8 @@ async def pool_spill_target(state, db, settings, model) -> dict | None:
 _balance = {"acc": 0}
 
 
-def session_affinity(headers, body, key_id: int, model_id: str):
-    session = headers.get("x-sf-session") or body.get("prompt_cache_key")
-    if not isinstance(session, str) or not 0 < len(session) <= 256:
+def session_affinity(session: str | None, key_id: int, model_id: str):
+    if session is None:
         return None
     return hashlib.sha256(json.dumps([key_id, model_id, session], ensure_ascii=True).encode()).digest()
 

@@ -17,9 +17,13 @@ def names(values):
     return sorted({v for v in values if isinstance(v, str) and _TOOL.fullmatch(v)})[:32]
 
 
-def request_meta(headers, body):
+def client_name(headers):
     ua = (headers.get("user-agent") or "").lower()
-    client = next((n for n in ("opencode", "claude", "codex", "cursor", "continue", "openai-python", "openai-node", "curl") if n in ua), "other")
+    return next((n for n in (*prompt_cache.AGENT_CLIENTS, "openai-python", "openai-node", "curl") if n in ua), "other")
+
+
+def request_meta(headers, body):
+    client = client_name(headers)
     return {"client": client, "project": label(headers.get("x-sf-project")),
             "purpose": label(headers.get("x-sf-purpose")),
             "requested_tools": names((t.get("function") or {}).get("name") for t in body.get("tools", []) if isinstance(t, dict)),

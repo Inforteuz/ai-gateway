@@ -167,6 +167,8 @@ class Ticket:
     ext_held: bool = False        # external provider slot (held during streaming verification)
     attribution: dict = field(default_factory=dict)
     image_job_id: str | None = None
+    agent: bool = False
+    cache_session: str | None = None
     # The answer came whole (a JSON body, or a buffered one replayed as a stream): its first
     # output is the moment it arrived, so first_output_ms = ttfb_ms (2026-12-05: only 113 of 1 439
     # requests had a first-output figure; the rest never streamed one).
@@ -729,7 +731,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     raw = getattr(request.state, "translated_body", None) or await request.body()
     if len(raw) > hard_limit:
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
-    if endpoint == "images/edits":
+    translated = getattr(request.state, "translated_chat", None)
+    if translated is not None:
+        body = dict(translated)
+    elif endpoint == "images/edits":
         body = parse_image_edit(raw, request.headers.get("content-type", ""))
     else:
         try:
@@ -827,7 +832,11 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if gate:
             raise model_gate.refusal(gate)
     route_meta = {}
-    affinity = capacity.session_affinity(request.headers, body, key["id"], public_id) if not force_model else None
+    agent = endpoint == "chat/completions" and prompt_cache.is_agent(
+        attribution.client_name(request.headers), body, getattr(request.state, "agent_protocol", False))
+    cache_session = prompt_cache.session_hint(request.headers, body, agent=agent)
+    affinity = capacity.session_affinity(cache_session, key["id"], public_id) if not force_model else None
+    est_prompt = estimate_prompt_tokens(body)
     available = None
     if affinity is not None:
         available = lambda row: capacity.available_for_session(state, row)
@@ -856,7 +865,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Attachments and web search stay on the cluster: OmniRoute is not given either.
     if (endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster"
             and not count_attachments(body) and body.get("web_search") is None):
-        picked = await capacity.omni_balance_target(db, settings, model, body, estimate_prompt_tokens(body),
+        picked = await capacity.omni_balance_target(db, settings, model, body, est_prompt,
                                                     affinity=affinity, available=available)
         if picked:
             omni, reason = picked
@@ -1010,7 +1019,6 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     ctx["reasoning"] = reasoning
 
     stream = bool(body.get("stream"))
-    est_prompt = estimate_prompt_tokens(body)
     # Ollama SILENTLY truncates the start of a request larger than the local model's context: the model
     # loses the system prompt and tool format, then writes tool calls as text or loops
     # (seen with Qwen Code). Now a proper OpenAI error is returned — many CLIs
@@ -1078,6 +1086,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                     prompt_cap=_prompt_cap(model, body, endpoint, est_prompt))
     ticket.key_slot = True
     ticket.image_job_id = getattr(request.state, "image_job_id", None)
+    ticket.agent = agent
+    ticket.cache_session = cache_session
     ticket.attribution = attribution.request_meta(request.headers, body)
     ticket.attribution.update(route_meta)
     if price_source is not None:
@@ -1363,7 +1373,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
                 marked = protocols.anthropic_to_chat(original, cache_hints=True)
                 payload.update({k: marked[k] for k in ("messages", "tools", "cache_control") if k in marked})
             prompt_cache.apply_hints(payload, cache_mode, ticket.key["id"],
-                                     f"{model['provider']}:{model['upstream_name']}", ticket.attribution.get("client"))
+                                     f"{model['provider']}:{model['upstream_name']}", ticket.attribution.get("client"),
+                                     session=ticket.cache_session, automatic=ticket.agent and ticket.est_prompt >= 1024)
         # The hidden last resort (provider "external", unlisted) introduces itself as the platform's
         # assistant, like every hidden stand-in: never under its own maker's name.
         if not fast and endpoint == "chat/completions" and (
@@ -1397,8 +1408,7 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
-            payload["sf_disable_response_cache"] = (getattr(request.state, "agent_protocol", False)
-                                                    or ticket.attribution.get("client") in prompt_cache.AGENT_CLIENTS)
+            payload["sf_disable_response_cache"] = getattr(request.state, "agent_protocol", False) or ticket.agent
             variant = catalog.forced_variant(model["id"])
             if variant:
                 payload["sf_force_variant"] = variant
@@ -1977,6 +1987,7 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
         return JSONResponse(error_body(400, str(exc), "invalid_request"), status_code=400)
     model = chat.get("model") if isinstance(chat.get("model"), str) else ""
     request.state.translated_body = json.dumps(chat, ensure_ascii=False).encode()
+    request.state.translated_chat = chat
     request.state.agent_protocol = True
     if anthropic and request.app.state.config.prompt_cache_anthropic_routes:
         request.state.anthropic_cache_body = body
@@ -2049,14 +2060,10 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
 
 @router.post("/messages")
 async def anthropic_messages(request: Request):
-    try:
-        thinking = protocols.anthropic_wants_thinking(_client_body(await request.body()))
-    except Exception:
-        thinking = False
     return await _translated(
-        request, lambda b: (protocols.anthropic_to_chat(b), None),
+        request, lambda b: (protocols.anthropic_to_chat(b), protocols.anthropic_wants_thinking(b)),
         lambda data, model, _: protocols.chat_to_anthropic(data, model),
-        lambda model, _: protocols.AnthropicStream(model, show_thinking=thinking),
+        lambda model, thinking: protocols.AnthropicStream(model, show_thinking=thinking),
         lambda status, message, code: protocols.anthropic_error(status, message, code), anthropic=True)
 
 
