@@ -350,8 +350,9 @@ def test_terminal_high_is_capped_but_uses_the_larger_advertised_cap(env):
             "messages": [{"role": "user", "content": "Review the tool result."}]}
 
     assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
-    # The owner's effort cap holds for agents too (2026-12-04); only the output size grows.
-    assert calls["effort"][-1] == "low" and calls["max_tokens"][-1] == 64000
+    # The owner's effort cap holds for agents too (2026-12-04): an explicit high is sent as
+    # claude_effort_high_cap (2026-12-05); only the output size grows.
+    assert calls["effort"][-1] == "medium" and calls["max_tokens"][-1] == 64000
     models = env.client.get("/v1/models", headers=headers).json()["data"]
     assert next(row["max_output_tokens"] for row in models if row["id"] == name) == 64000
 
@@ -376,11 +377,12 @@ def test_implicit_cli_limit_can_use_the_normal_ceiling_on_a_small_balance(env):
     body = {"model": "claude-sonnet-5-5", "reasoning": {"effort": "high"}, "input": "Review the result."}
     response = env.client.post("/v1/responses", headers=headers, json=body)
     assert response.status_code == 200
-    assert calls["max_tokens"] == [32000] and calls["effort"] == ["low"]
+    assert calls["max_tokens"] == [32000] and calls["effort"] == ["medium"]
     assert env.db.scalar("SELECT COUNT(*) FROM reservations") == 0
 
 
-@pytest.mark.parametrize("asked, sent", [("high", "low"), ("medium", "low"), ("low", "low"), ("none", "none"), (None, "low")])
+@pytest.mark.parametrize("asked, sent", [("high", "medium"), ("xhigh", "medium"), ("medium", "low"), ("low", "low"),
+                                         ("none", "none"), (None, "low")])
 def test_real_claude_thinks_at_most_at_the_cap(env, asked, sent):
     # 2026-12-04: a "medium" Opus turn from Claude Desktop thought 14 862 tokens (165 s) before its
     # first visible word. Real Claude rows are sent claude_effort_cap at most.
@@ -415,3 +417,16 @@ def test_an_empty_cap_keeps_the_clients_level(env):
     body = {"model": "claude-sonnet-5-5", "reasoning_effort": "high", "messages": [{"role": "user", "content": "hi"}]}
     assert env.client.post("/v1/chat/completions", headers=bearer(key), json=body).status_code == 200
     assert seen[-1]["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize("effort, sent", [("max", "medium"), ("xhigh", "medium"), ("high", "medium"), ("medium", "low")])
+def test_claude_desktop_extra_thinks_at_medium(env, effort, sent):
+    # 2026-12-05 (owner): Claude Desktop's "High"/"Extra" arrived as low; an explicit high or more
+    # is now sent as claude_effort_high_cap ("medium"), everything else stays at the low cap.
+    calls, key = _env(env, share="0", cap="0")
+    env.db.set_setting("claude_effort_cap", "low")
+    body = {"model": "claude-sonnet-5-5", "max_tokens": 1024, "thinking": {"type": "adaptive"},
+            "output_config": {"effort": effort}, "messages": [{"role": "user", "content": "hi"}]}
+    r = env.client.post("/v1/messages", headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, json=body)
+    assert r.status_code == 200, r.text
+    assert calls["effort"][-1] == sent

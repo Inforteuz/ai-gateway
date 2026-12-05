@@ -1045,9 +1045,15 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         # an explicit "high" included. A Claude Desktop turn at "medium" spent 14 862 of 16 384 output
         # tokens thinking: 165 s before the first visible word. A lower level the client asked for is
         # kept. 2026-12-05: an unrequested exception for agents asking "high" was taken out again.
+        # 2026-12-05 (owner): a client that explicitly asks for high or more (Claude Desktop's
+        # "Extra") gets `claude_effort_high_cap` ("medium") instead, so the answer is not too shallow.
         cap = (settings.get("claude_effort_cap") or "").strip().lower()
         if cap in _EFFORT_RANK and capacity.claude_family(model):
             asked = {"think": "medium", "model": "", "": ""}.get(reasoning, reasoning)
+            high_cap = (settings.get("claude_effort_high_cap") or "").strip().lower()
+            if (asked and _EFFORT_RANK.get(asked, 99) >= _EFFORT_RANK["high"] and high_cap in _EFFORT_RANK
+                    and _EFFORT_RANK[high_cap] > _EFFORT_RANK[cap]):
+                cap = high_cap
             if not asked or _EFFORT_RANK.get(asked, 99) > _EFFORT_RANK[cap]:
                 body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": cap}
                 ctx["reasoning_requested"] = reasoning or "default"

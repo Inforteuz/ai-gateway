@@ -111,6 +111,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Normal Claude effort ceiling ("" = the client's choice). A CLI that
     # expressly asks for high can use it.
     "claude_effort_cap": "low",
+    # An explicit high/xhigh/max (Claude Desktop "High"/"Extra") is sent at this level instead.
+    "claude_effort_high_cap": "medium",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.
