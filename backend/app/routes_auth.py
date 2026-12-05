@@ -110,17 +110,22 @@ def _start_session(request: Request, response: Response, db: Database, user_id: 
 def login(body: LoginIn, request: Request, response: Response, db: Database = Depends(get_db)):
     limiter = request.app.state.auth_limiter
     ip, email = client_ip(request), body.email.lower()
-    if limiter.count(("ip", ip)) >= MAX_FAILS_PER_IP or limiter.count(("email", email)) >= MAX_FAILS_PER_EMAIL:
-        raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. 15 daqiqadan keyin qayta urinib ko'ring.",
-                       "rate_limit_error", {"Retry-After": "900"})
-    _login_captcha(request, db, body.captcha_token, ip, email)
-    row = db.one("SELECT * FROM users WHERE email=?", (email,))
-    password_hash = row["password_hash"] if row else None
-    has_password = security.has_password(password_hash)
-    ok = security.verify_password(body.password, password_hash if has_password else security.DUMMY_HASH)
-    if not has_password or not ok:
-        limiter.hit(("ip", ip))
-        limiter.hit(("email", email))
+    limits = {("ip", ip): MAX_FAILS_PER_IP, ("email", email): MAX_FAILS_PER_EMAIL}
+    allowed, retry_after = limiter.reserve(limits)
+    if not allowed:
+        raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
+                       "rate_limit_error", {"Retry-After": str(retry_after)})
+    failed = False
+    try:
+        _login_captcha(request, db, body.captcha_token, ip, email)
+        row = db.one("SELECT * FROM users WHERE email=?", (email,))
+        password_hash = row["password_hash"] if row else None
+        has_password = security.has_password(password_hash)
+        ok = security.verify_password(body.password, password_hash if has_password else security.DUMMY_HASH)
+        failed = not has_password or not ok
+    finally:
+        limiter.finish(limits, failed=failed)
+    if failed:
         raise ApiError(401, "invalid_credentials", "Email yoki parol noto'g'ri.", "authentication_error")
     if row["status"] == "blocked":
         raise ApiError(403, "account_blocked", "Hisobingiz bloklangan. Administrator bilan bog'laning.",
@@ -128,8 +133,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Database = De
     if row["status"] != "active":
         raise ApiError(403, "account_suspended", "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.",
                        "permission_error")
-    limiter.reset(("email", email))
     _start_session(request, response, db, row["id"], remember=body.remember, password_hash=row["password_hash"])
+    limiter.reset(("email", email))
     return {"user": public_user(row)}
 
 

@@ -1,11 +1,13 @@
 """AG-11: role checks and object ownership (IDOR) across the portal API."""
 import re
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from app import cli, password_reset, security
+from app import cli, password_reset, routes_auth, security
 
 from .conftest import CHAT, CSRF, add_key, add_user, bearer
 
@@ -43,6 +45,40 @@ def test_password_change_invalidates_pending_reset_link(env, monkeypatch, method
     stored = env.db.scalar("SELECT password_hash FROM users WHERE id=?", (uid,))
     assert security.verify_password(new, stored)
     assert password_reset.check_token(env.db, pending_link) is None
+
+
+@pytest.mark.parametrize("bucket, limit_name", [("ip", "MAX_FAILS_PER_IP"), ("email", "MAX_FAILS_PER_EMAIL")])
+def test_pending_login_uses_the_failure_budget(env, monkeypatch, bucket, limit_name):
+    monkeypatch.setattr(routes_auth, limit_name, 1)
+    uid = add_user(env)
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    client = env.client
+    key = (bucket, "testclient" if bucket == "ip" else email)
+    limiter = env.app.state.auth_limiter
+    started, release = Event(), Event()
+
+    def verify_password(*args):
+        if not started.is_set():
+            started.set()
+            assert release.wait(5)
+        return False
+
+    monkeypatch.setattr(security, "verify_password", verify_password)
+    body = {"email": email, "password": security.new_temp_password()}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/portal/auth/login", headers=CSRF, json=body)
+        try:
+            assert started.wait(5)
+            assert limiter.count(key) == 0
+            busy = client.post("/portal/auth/login", headers=CSRF, json=body)
+            assert busy.status_code == 429 and busy.headers["Retry-After"] == "1"
+        finally:
+            release.set()
+        assert pending.result(timeout=5).status_code == 401
+
+    assert limiter.count(key) == 1
+    limited = client.post("/portal/auth/login", headers=CSRF, json=body)
+    assert limited.status_code == 429 and int(limited.headers["Retry-After"]) > 1
 
 
 def all_routes(routes):

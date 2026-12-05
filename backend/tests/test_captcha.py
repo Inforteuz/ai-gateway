@@ -9,7 +9,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 
-from app import captcha
+from app import captcha, routes_auth
 
 from .conftest import CSRF, add_user
 
@@ -264,6 +264,14 @@ def test_rate_limit_checked_before_captcha(env, cf):
         env.app.state.auth_limiter.hit(("email", "a@test.uz"))
     assert login(env, GOOD).status_code == 429
     assert cf["calls"] == []
+
+
+def test_unsuccessful_captcha_and_successful_login_release_the_attempt(env, cf, monkeypatch):
+    add_user(env)
+    monkeypatch.setattr(routes_auth, "MAX_FAILS_PER_EMAIL", 1)
+    assert code(login(env)) == "captcha_required"
+    assert login(env, GOOD).status_code == 200
+    assert login(env, GOOD).status_code == 200
 
 
 # --- login: after N failures ----------------------------------------------------
