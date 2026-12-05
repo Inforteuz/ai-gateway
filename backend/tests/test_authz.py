@@ -1,6 +1,7 @@
 """AG-11: role checks and object ownership (IDOR) across the portal API."""
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from threading import Event
 
 import pytest
@@ -16,15 +17,20 @@ def login(client, email, password="parol-12345"):
     assert client.post("/portal/auth/login", json={"email": email, "password": password}, headers=CSRF).status_code == 200
 
 
-@pytest.mark.parametrize("method", ["self", "admin", "cli"])
-def test_password_change_invalidates_pending_reset_link(env, monkeypatch, method):
-    current = security.new_temp_password()
-    uid = add_user(env, password=current)
+def issue_reset_link(env, uid):
     with env.db.tx() as c:
         c.execute("UPDATE users SET telegram_id=? WHERE id=?", (str(uid), uid))
     email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
     _, pending_link = password_reset.create_request(env.db, email, None)
     assert password_reset.check_token(env.db, pending_link) == uid
+    return email, pending_link
+
+
+@pytest.mark.parametrize("method", ["self", "admin", "cli"])
+def test_password_change_invalidates_pending_reset_link(env, monkeypatch, method):
+    current = security.new_temp_password()
+    uid = add_user(env, password=current)
+    email, pending_link = issue_reset_link(env, uid)
 
     new = security.new_temp_password()
     if method == "self":
@@ -45,6 +51,52 @@ def test_password_change_invalidates_pending_reset_link(env, monkeypatch, method
     stored = env.db.scalar("SELECT password_hash FROM users WHERE id=?", (uid,))
     assert security.verify_password(new, stored)
     assert password_reset.check_token(env.db, pending_link) is None
+
+
+@pytest.mark.parametrize("action, initial_status", [
+    ("suspend", "active"), ("block", "active"), ("archive", "active"),
+    ("activate", "suspended"), ("unblock", "blocked"), ("restore", "archived"),
+])
+def test_admin_status_changes_invalidate_pending_reset_links(env, action, initial_status):
+    uid = add_user(env)
+    email, pending_link = issue_reset_link(env, uid)
+    admin_email = f"operator+{email}"
+    add_user(env, email=admin_email, role="admin")
+    login(env.client, admin_email)
+    # Cover pending rows from accounts deactivated before reset links were revoked.
+    if initial_status != "active":
+        with env.db.tx() as c:
+            c.execute("UPDATE users SET status=? WHERE id=?", (initial_status, uid))
+
+    path = f"/portal/admin/users/{uid}"
+    if action in ("suspend", "activate"):
+        result = env.client.patch(path, headers=CSRF, json={"status": "suspended" if action == "suspend" else "active"})
+    else:
+        result = env.client.post(f"{path}/{action}", headers=CSRF)
+
+    assert result.status_code == 200
+    assert password_reset.check_token(env.db, pending_link) is None
+
+
+def test_renaming_user_preserves_latest_account_status(env, monkeypatch):
+    uid = add_user(env)
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    admin_email = f"operator+{email}"
+    add_user(env, email=admin_email, role="admin")
+    login(env.client, admin_email)
+    tx = env.db.tx
+
+    @contextmanager
+    def after_block():
+        with tx() as c:
+            c.execute("UPDATE users SET status='blocked' WHERE id=?", (uid,))
+            yield c
+
+    monkeypatch.setattr(env.db, "tx", after_block)
+    result = env.client.patch(f"/portal/admin/users/{uid}", headers=CSRF, json={"name": "Updated"})
+
+    assert result.status_code == 200
+    assert result.json()["item"]["status"] == "blocked"
 
 
 @pytest.mark.parametrize("bucket, limit_name", [("ip", "MAX_FAILS_PER_IP"), ("email", "MAX_FAILS_PER_EMAIL")])

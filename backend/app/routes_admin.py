@@ -80,19 +80,21 @@ def _admin_count(db: Database) -> int:
 
 @router.patch("/users/{user_id}")
 def patch_user(user_id: int, body: UserPatch, admin=Depends(require_admin), db: Database = Depends(get_db)):
-    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
-    if row is None:
-        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
-    new_status = body.status or row["status"]
-    new_role = body.role or row["role"]
-    losing_admin = row["role"] == "admin" and row["status"] == "active" and (new_role != "admin" or new_status != "active")
-    if losing_admin and (user_id == admin["id"] or _admin_count(db) <= 1):
-        raise ApiError(400, "last_admin", "Oxirgi faol administratorni o'chirib yoki to'xtatib bo'lmaydi.")
     with db.tx() as c:
+        row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+        if row is None:
+            raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+        new_status = body.status or row["status"]
+        new_role = body.role or row["role"]
+        losing_admin = row["role"] == "admin" and row["status"] == "active" and (new_role != "admin" or new_status != "active")
+        if losing_admin and (user_id == admin["id"] or _admin_count(db) <= 1):
+            raise ApiError(400, "last_admin", "Oxirgi faol administratorni o'chirib yoki to'xtatib bo'lmaydi.")
         c.execute("UPDATE users SET name=?, status=?, role=? WHERE id=?",
                   (body.name.strip() if body.name is not None else row["name"], new_status, new_role, user_id))
         if new_status != "active":
             c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        if row["status"] != "active" or new_status != "active":
+            password_reset.invalidate_pending(c, user_id)
     return {"item": user_row_out(db.one(USER_SELECT + " WHERE u.id=:id", {"ms": month_start_ts(), "id": user_id}))}
 
 
@@ -105,21 +107,21 @@ def archive_user(user_id: int, admin=Depends(require_admin), db: Database = Depe
     the account is marked archived (gone from the list), every key it owns is revoked
     and its sessions are dropped — it cannot sign in or spend.
     """
-    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
-    if row is None:
-        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
-    if row["status"] == "archived":
-        raise ApiError(400, "already_archived", "Bu akkaunt allaqachon arxivlangan.")
-    if user_id == admin["id"]:
-        raise ApiError(400, "self_archive", "O'z akkauntingizni arxivlab bo'lmaydi.")
-    if row["role"] == "admin" and row["status"] == "active" and _admin_count(db) <= 1:
-        raise ApiError(400, "last_admin", "Oxirgi faol administratorni arxivlab bo'lmaydi.")
-    ts = now()
     with db.tx() as c:
+        row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+        if row is None:
+            raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+        if row["status"] == "archived":
+            raise ApiError(400, "already_archived", "Bu akkaunt allaqachon arxivlangan.")
+        if user_id == admin["id"]:
+            raise ApiError(400, "self_archive", "O'z akkauntingizni arxivlab bo'lmaydi.")
+        if row["role"] == "admin" and row["status"] == "active" and _admin_count(db) <= 1:
+            raise ApiError(400, "last_admin", "Oxirgi faol administratorni arxivlab bo'lmaydi.")
         c.execute("UPDATE users SET status='archived' WHERE id=?", (user_id,))
         c.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE user_id=? AND status='active'",
-                  (ts, user_id))
+                  (now(), user_id))
         c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        password_reset.invalidate_pending(c, user_id)
     audit.record(db, admin=dict(admin), action="user_archive", target=f"user:{user_id}", ok=True,
                  detail=row["email"])
     return {"ok": True}
@@ -129,21 +131,21 @@ def archive_user(user_id: int, admin=Depends(require_admin), db: Database = Depe
 def block_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
     """Shuts an account out of the platform: no sign-in (password or OAuth), no API, every key
     revoked, every session dropped. It stays in the list, marked blocked, with its history."""
-    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
-    if row is None:
-        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
-    if row["status"] == "blocked":
-        raise ApiError(400, "already_blocked", "Bu akkaunt allaqachon bloklangan.")
-    if user_id == admin["id"]:
-        raise ApiError(400, "self_block", "O'z akkauntingizni bloklab bo'lmaydi.")
-    if row["role"] == "admin" and row["status"] == "active" and _admin_count(db) <= 1:
-        raise ApiError(400, "last_admin", "Oxirgi faol administratorni bloklab bo'lmaydi.")
-    ts = now()
     with db.tx() as c:
+        row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+        if row is None:
+            raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+        if row["status"] == "blocked":
+            raise ApiError(400, "already_blocked", "Bu akkaunt allaqachon bloklangan.")
+        if user_id == admin["id"]:
+            raise ApiError(400, "self_block", "O'z akkauntingizni bloklab bo'lmaydi.")
+        if row["role"] == "admin" and row["status"] == "active" and _admin_count(db) <= 1:
+            raise ApiError(400, "last_admin", "Oxirgi faol administratorni bloklab bo'lmaydi.")
         c.execute("UPDATE users SET status='blocked' WHERE id=?", (user_id,))
         c.execute("UPDATE api_keys SET status='revoked', revoked_at=? WHERE user_id=? AND status='active'",
-                  (ts, user_id))
+                  (now(), user_id))
         c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+        password_reset.invalidate_pending(c, user_id)
     audit.record(db, admin=dict(admin), action="user_block", target=f"user:{user_id}", ok=True,
                  detail=row["email"])
     return {"ok": True}
@@ -152,13 +154,14 @@ def block_user(user_id: int, admin=Depends(require_admin), db: Database = Depend
 @router.post("/users/{user_id}/unblock")
 def unblock_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
     """Lets a blocked account sign in again. Its keys stay revoked — new ones are made as usual."""
-    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
-    if row is None:
-        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
-    if row["status"] != "blocked":
-        raise ApiError(400, "not_blocked", "Bu akkaunt bloklanmagan.")
     with db.tx() as c:
+        row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+        if row is None:
+            raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+        if row["status"] != "blocked":
+            raise ApiError(400, "not_blocked", "Bu akkaunt bloklanmagan.")
         c.execute("UPDATE users SET status='active' WHERE id=?", (user_id,))
+        password_reset.invalidate_pending(c, user_id)
     audit.record(db, admin=dict(admin), action="user_unblock", target=f"user:{user_id}", ok=True,
                  detail=row["email"])
     return {"ok": True}
@@ -167,13 +170,14 @@ def unblock_user(user_id: int, admin=Depends(require_admin), db: Database = Depe
 @router.post("/users/{user_id}/restore")
 def restore_user(user_id: int, admin=Depends(require_admin), db: Database = Depends(get_db)):
     """Brings an archived account back. Its keys stay revoked — new ones are made as usual."""
-    row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
-    if row is None:
-        raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
-    if row["status"] != "archived":
-        raise ApiError(400, "not_archived", "Bu akkaunt arxivlanmagan.")
     with db.tx() as c:
+        row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+        if row is None:
+            raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
+        if row["status"] != "archived":
+            raise ApiError(400, "not_archived", "Bu akkaunt arxivlanmagan.")
         c.execute("UPDATE users SET status='suspended' WHERE id=?", (user_id,))
+        password_reset.invalidate_pending(c, user_id)
     audit.record(db, admin=dict(admin), action="user_restore", target=f"user:{user_id}", ok=True,
                  detail=row["email"])
     return {"ok": True}
