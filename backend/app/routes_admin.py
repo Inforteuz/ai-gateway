@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, captcha, fx, model_gate, security, topup_telegram, topups
+from . import audit, captcha, fx, model_gate, password_reset, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -203,8 +203,10 @@ def reset_password(user_id: int, db: Database = Depends(get_db)):
     if db.one("SELECT 1 FROM users WHERE id=?", (user_id,)) is None:
         raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
     password = security.new_temp_password()
+    new_hash = security.hash_password(password)
     with db.tx() as c:
-        c.execute("UPDATE users SET password_hash=? WHERE id=?", (security.hash_password(password), user_id))
+        c.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, user_id))
+        password_reset.invalidate_pending(c, user_id)
         c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
     return {"temp_password": password}
 

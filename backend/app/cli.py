@@ -10,7 +10,7 @@ import argparse
 import re
 import sys
 
-from . import catalog, security
+from . import catalog, password_reset, security
 from .common import ApiError, create_user
 from .config import Config
 from .db import from_config, now
@@ -67,8 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         if row is None:
             print("Error: user not found", file=sys.stderr)
             return 1
+        new_hash = security.hash_password(password)
         with db.tx() as c:
-            c.execute("UPDATE users SET password_hash=? WHERE id=?", (security.hash_password(password), row["id"]))
+            c.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, row["id"]))
+            password_reset.invalidate_pending(c, row["id"])
             c.execute("DELETE FROM sessions WHERE user_id=?", (row["id"],))
         print("Password changed.")
         if not args.password:

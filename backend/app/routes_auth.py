@@ -245,6 +245,7 @@ def change_password(body: PasswordIn, request: Request, user=Depends(require_use
                             (new_hash, user["id"], row["password_hash"]))
         if not updated.rowcount:
             raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
+        password_reset.invalidate_pending(c, user["id"])
         c.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (user["id"], keep))  # sign out other devices
     return {"ok": True}
 

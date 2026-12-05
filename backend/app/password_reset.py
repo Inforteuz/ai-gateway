@@ -31,7 +31,7 @@ import logging
 import secrets
 import time
 
-from .db import Database
+from .db import Conn, Database
 from . import branding
 from . import security
 
@@ -52,6 +52,11 @@ def cleanup(db: Database) -> None:
                   (cutoff,))
 
 
+def invalidate_pending(c: Conn, user_id: int) -> None:
+    """Revoke unused links inside the transaction that changes the account."""
+    c.execute("DELETE FROM password_resets WHERE user_id=? AND used_at IS NULL", (user_id,))
+
+
 def create_request(db: Database, email: str, ip: str | None) -> tuple[int, str] | None:
     """Creates a reset token.
 
@@ -66,8 +71,7 @@ def create_request(db: Database, email: str, ip: str | None) -> tuple[int, str] 
         if not row or row["status"] != "active" or not row["telegram_id"] or not security.has_password(row["password_hash"]):
             return None
         # Invalidate older unused links
-        c.execute("DELETE FROM password_resets WHERE user_id=? AND used_at IS NULL",
-                  (row["id"],))
+        invalidate_pending(c, row["id"])
         c.execute(
             "INSERT INTO password_resets(user_id, token_hash, created_at, expires_at, request_ip)"
             " VALUES (?,?,?,?,?)",
@@ -107,6 +111,7 @@ def reset_password(db: Database, token: str, new_password: str) -> bool:
             return False
         c.execute("UPDATE users SET password_hash=? WHERE id=?",
                   (new_hash, uid))
+        invalidate_pending(c, uid)
         # A reset may mean the account was compromised: sign out everywhere.
         c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
     log.info("password reset user_id=%s", uid)

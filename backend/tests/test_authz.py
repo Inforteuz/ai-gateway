@@ -1,14 +1,48 @@
 """AG-11: role checks and object ownership (IDOR) across the portal API."""
 import re
 
+import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+
+from app import cli, password_reset, security
 
 from .conftest import CHAT, CSRF, add_key, add_user, bearer
 
 
 def login(client, email, password="parol-12345"):
     assert client.post("/portal/auth/login", json={"email": email, "password": password}, headers=CSRF).status_code == 200
+
+
+@pytest.mark.parametrize("method", ["self", "admin", "cli"])
+def test_password_change_invalidates_pending_reset_link(env, monkeypatch, method):
+    current = security.new_temp_password()
+    uid = add_user(env, password=current)
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET telegram_id=? WHERE id=?", (str(uid), uid))
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    _, pending_link = password_reset.create_request(env.db, email, None)
+    assert password_reset.check_token(env.db, pending_link) == uid
+
+    new = security.new_temp_password()
+    if method == "self":
+        login(env.client, email, current)
+        result = env.client.post("/portal/auth/password", headers=CSRF, json={"current": current, "new": new})
+        assert result.status_code == 200
+    elif method == "admin":
+        admin_email = f"operator+{email}"
+        add_user(env, email=admin_email, role="admin")
+        login(env.client, admin_email)
+        result = env.client.post(f"/portal/admin/users/{uid}/reset-password", headers=CSRF)
+        assert result.status_code == 200
+        new = result.json()["temp_password"]
+    else:
+        monkeypatch.setattr(cli, "from_config", lambda config: env.db)
+        assert cli.main(["set-password", "--email", email, "--password", new]) == 0
+
+    stored = env.db.scalar("SELECT password_hash FROM users WHERE id=?", (uid,))
+    assert security.verify_password(new, stored)
+    assert password_reset.check_token(env.db, pending_link) is None
 
 
 def all_routes(routes):
