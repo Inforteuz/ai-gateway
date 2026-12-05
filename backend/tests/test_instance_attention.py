@@ -339,15 +339,22 @@ def test_alert_after_two_checks_once_and_fixed_once():
                    "#9 ChatGPT: ochiq oyna javob kutyapti — «More relevant, personalized replies» [Got it]"]
     new, fixed, st = cw.attention_diff(st, ATT, 1120)
     assert new == [] and fixed == []
-    new, fixed, st = cw.attention_diff(st, ATT[:1], 1180)
+    # Gone for fewer than ATTENTION_FIX_CONFIRM checks: a flicker, not "fixed"
+    t = 1120
+    for _ in range(cw.ATTENTION_FIX_CONFIRM - 1):
+        t += 60
+        new, fixed, st = cw.attention_diff(st, ATT[:1], t)
+        assert new == [] and fixed == []
+    new, fixed, st = cw.attention_diff(st, ATT[:1], 1180 + 60 * (cw.ATTENTION_FIX_CONFIRM - 1))
     assert new == [] and fixed == [
         "#9 ChatGPT: ochiq oyna javob kutyapti — «More relevant, personalized replies» [Got it]"]
     # It comes back within the anti-flap window: no second alert, and so no second "fixed"
-    for t in (1240, 1300):
+    for t in (1500, 1560):
         new, fixed, st = cw.attention_diff(st, ATT, t)
         assert new == []
-    new, fixed, st = cw.attention_diff(st, ATT[:1], 1360)
-    assert fixed == []
+    for t in range(1600, 1600 + 60 * cw.ATTENTION_FIX_CONFIRM, 60):
+        new, fixed, st = cw.attention_diff(st, ATT[:1], t)
+        assert fixed == []
     # Long gone entries are forgotten
     _, _, st = cw.attention_diff(st, [], 1060 + cw.ATTENTION_FORGET + 1)
     assert st == {}
@@ -364,3 +371,16 @@ def test_alerts_survive_an_app_restart(env):
     assert stored["16:flow:flow_restricted"]["alerted"] is True
     # A restart forgets memory, not the settings table: nothing is sent again
     assert asyncio.run(cw._attention_alerts(env.app, env.db, base, headers)) == []
+
+
+def test_a_problem_that_flickers_away_for_a_check_is_not_fixed():
+    # 2026-12-05: "kutyapti" / "Tuzaldi" in turn every 20-30 minutes for a Flow tab needing a login
+    flow = [{"instance": 2, "items": [{"model": "flow", "code": "flow_not_onboarded"}]}]
+    sent = []
+    st, t = {}, 0
+    for minute in range(240):
+        seen = flow if minute % 25 not in (0, 1) else []      # gone for two checks every 25 minutes
+        new, fixed, st = cw.attention_diff(st, seen, t)
+        sent += [("new", x) for x in new] + [("fixed", x) for x in fixed]
+        t += 60
+    assert [k for k, _ in sent] == ["new"]

@@ -110,6 +110,10 @@ async def _memory_events(app, db: Database, base: str, headers: dict) -> list[st
 # table, so a restart of the app neither repeats old alerts nor forgets what was sent.
 ATTENTION_KEY = "instance_attention_state"
 ATTENTION_CONFIRM = 2
+# "Fixed" only after this many checks in a row without the problem (one check a minute). 2026-12-05:
+# a Flow tab that needed a login lost its problem for a single check while the autofix reloaded it,
+# so the owner got "kutyapti" and "Tuzaldi" in turn every 20-30 minutes all evening.
+ATTENTION_FIX_CONFIRM = 5
 ATTENTION_FORGET = 24 * 3600
 ATTENTION_TEXT = {
     "login": "login kerak",
@@ -144,7 +148,8 @@ def _attention_label(instance: int, item: dict) -> str:
 def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], list[str], dict]:
     """New and fixed problems since the last check, and the state to store.
 
-    `prev` maps "instance:model:code" to {"n": checks in a row, "alerted", "sent", "label"}.
+    `prev` maps "instance:model:code" to {"n": checks in a row, "gone": checks in a row without it,
+    "alerted", "sent", "label"}. A problem is fixed after ATTENTION_FIX_CONFIRM checks without it.
     A problem that came back within MESSAGE_COOLDOWN of its last alert is not sent again.
     """
     current = {}
@@ -155,7 +160,7 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
     state, new, fixed = {}, [], []
     for key, label in current.items():
         e = dict(prev.get(key) or {"n": 0, "alerted": False, "sent": 0})
-        e["n"], e["label"] = min(int(e.get("n") or 0) + 1, 99), label
+        e["n"], e["label"], e["gone"] = min(int(e.get("n") or 0) + 1, 99), label, 0
         sent = int(e.get("sent") or 0)
         if e["n"] >= ATTENTION_CONFIRM and not e.get("alerted") and (not sent or now - sent >= MESSAGE_COOLDOWN):
             new.append(label)
@@ -164,10 +169,14 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
     for key, e in prev.items():
         if key in current:
             continue
+        gone = min(int(e.get("gone") or 0) + 1, 99)
+        if e.get("alerted") and gone < ATTENTION_FIX_CONFIRM and now - int(e.get("sent") or 0) < ATTENTION_FORGET:
+            state[key] = {**e, "gone": gone}      # a flicker: still announced, not fixed yet
+            continue
         if e.get("alerted"):
             fixed.append(str(e.get("label") or key))
         if e.get("sent") and now - int(e["sent"]) < ATTENTION_FORGET:
-            state[key] = {**e, "n": 0, "alerted": False}
+            state[key] = {**e, "n": 0, "alerted": False, "gone": gone}
     return new, fixed, state
 
 
