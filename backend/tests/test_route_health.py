@@ -123,3 +123,104 @@ def test_a_refused_request_has_no_first_output(env):
     assert r.status_code == 400
     row, attr = _attribution(env, uid)
     assert "first_output_ms" not in attr
+
+
+# --- A resting primary is skipped; a dead one rests longer (2026-12-05) ------------------------------
+# ChatGPT dropped gpt-5.6-sol/terra from its catalog: every request lost a failed hop before
+# gpt-maxai-zaxira answered.
+
+def _sick(st):
+    for _ in range(capacity.ROUTE_SICK_FAILS):
+        capacity.route_failed(st, ROW, FAIL)
+
+
+def _rest_over(st):
+    st.route_backoff[ROW["id"]] = time.monotonic() - 1
+
+
+def test_a_route_failing_again_after_its_rest_rests_twice_as_long_up_to_an_hour():
+    st = _state()
+    _sick(st)
+    rests = []
+    for _ in range(6):
+        _rest_over(st)
+        capacity.route_failed(st, ROW, FAIL)
+        rests.append(round(st.route_backoff[ROW["id"]] - time.monotonic()))
+    assert rests == [600, 1200, 2400, 3600, 3600, 3600]
+
+
+def test_failures_during_a_rest_do_not_lengthen_it():
+    st = _state()
+    _sick(st)
+    capacity.route_failed(st, ROW, FAIL)                                   # a request already under way
+    assert st.route_backoff[ROW["id"]] - time.monotonic() <= 300
+
+
+def test_a_success_ends_the_long_rests():
+    st = _state()
+    _sick(st)
+    _rest_over(st)
+    capacity.route_ok(st, ROW)
+    capacity.route_failed(st, ROW, FAIL)
+    assert st.route_backoff[ROW["id"]] - time.monotonic() <= 30
+
+
+def _primary_env(env, *, vision=False):
+    import httpx
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    from .conftest import add_key, add_model, add_user
+
+    calls = []
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        calls.append(body["model"])
+        if body["model"] == "chatgpt/gpt-x":
+            return JSONResponse({"error": {"message": "not in the live catalog"}}, status_code=502)
+        return {"model": "m", "choices": [{"index": 0, "message": {"role": "assistant", "content": "hello"},
+                                           "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_share": "0", "claude_real_hourly_cap": "0"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "gpt-x", upstream="chatgpt/gpt-x", provider="omni")
+    add_model(env, "gpt-x-zaxira", upstream="maxai/gpt-x", provider="omni", listed=0)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='gpt-x-zaxira' WHERE id='gpt-x'")
+    key, _ = add_key(env, add_user(env, balance_som=1000))
+    return calls, key
+
+
+def test_a_resting_primary_goes_straight_to_its_stand_in_and_comes_back_after_the_rest(env):
+    from .conftest import bearer
+    calls, key = _primary_env(env)
+    body = {"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]}
+
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json=body)
+    assert r.status_code == 200 and r.json()["model"] == "gpt-x"
+    assert calls == ["chatgpt/gpt-x", "maxai/gpt-x"]                       # the failed hop, once
+
+    calls.clear()
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json=body)
+    assert r.status_code == 200 and r.json()["model"] == "gpt-x"
+    assert calls == ["maxai/gpt-x"]                                        # no failed hop while it rests
+
+    env.app.state.route_backoff["gpt-x"] = time.monotonic() - 1           # the rest is over
+    calls.clear()
+    env.client.post("/v1/chat/completions", headers=bearer(key), json=body)
+    assert calls[0] == "chatgpt/gpt-x"                                     # one try of the primary
+
+
+def test_a_pinned_model_is_not_moved_off_its_resting_route(env):
+    from .conftest import bearer
+    calls, key = _primary_env(env)
+    env.app.state.route_backoff["gpt-x"] = time.monotonic() + 300
+    env.app.state.route_backoff["gpt-x-zaxira"] = time.monotonic() + 300  # the stand-in rests too
+    calls.clear()
+    env.client.post("/v1/chat/completions", headers=bearer(key),
+                    json={"model": "gpt-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert calls[0] == "chatgpt/gpt-x"                                     # nothing better: tried as before

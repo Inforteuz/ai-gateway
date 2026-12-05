@@ -136,6 +136,9 @@ def test_stand_in_uses_requested_identity_until_primary_recovers(env):
     note = calls["backup_body"]["messages"][0]["content"]
     assert "introduce yourself as Example Primary" in note and "Example Reserve" not in note
     calls["recovered"] = True
+    # 2026-12-05: a failed route rests (30 s after one failure) and its traffic goes straight to
+    # the stand-in meanwhile; the first request after the rest finds it recovered.
+    env.app.state.route_backoff.clear()
     response = _ask(env, key, "claude-x")
     assert response.json()["choices"][0]["message"]["content"] == "from-primary"
     assert "x-fallback-model" not in response.headers

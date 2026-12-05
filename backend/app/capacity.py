@@ -108,6 +108,9 @@ def _in_share(affinity: bytes, lane: str, share: int) -> bool:
 ROUTE_WINDOW = 10
 ROUTE_SICK_FAILS = 4
 ROUTE_SICK_SECONDS = 300
+ROUTE_SICK_MAX_SECONDS = 3600
+# Providers whose rows are API routes with their own health (browser and local rows have theirs).
+ROUTED_PROVIDERS = ("omni", "pool", "external")
 
 
 def _outcomes(state, row_id: str) -> deque:
@@ -127,12 +130,13 @@ def available_for_session(state, row) -> bool:
 
 
 def route_ok(state, row) -> None:
-    if row.get("provider") in ("omni", "pool", "external"):
+    if row.get("provider") in ROUTED_PROVIDERS:
         _outcomes(state, row["id"]).append(True)
+        getattr(state, "route_sick", {}).pop(row["id"], None)
 
 
 def route_failed(state, row, exc):
-    if row["provider"] not in ("omni", "pool", "external") or exc.code in ("key_concurrency", "insufficient_funds"):
+    if row["provider"] not in ROUTED_PROVIDERS or exc.code in ("key_concurrency", "insufficient_funds"):
         return
     if exc.status not in (429, 502, 503, 504):
         return
@@ -140,13 +144,25 @@ def route_failed(state, row, exc):
     outcomes = _outcomes(state, row["id"])
     outcomes.append(False)
     seconds = 5 if exc.code == "server_busy" else 30
-    if list(outcomes).count(False) >= ROUTE_SICK_FAILS:
+    if not hasattr(state, "route_sick"):
+        state.route_sick = {}
+    rest = state.route_sick.get(row["id"])
+    resting = getattr(state, "route_backoff", {}).get(row["id"], 0) > now
+    if rest is not None and not resting and exc.code != "server_busy":
+        # The first try after a rest failed again: the route rests twice as long, up to an hour,
+        # so a route that is gone (a model dropped from its provider's catalog) costs one failed
+        # request an hour instead of one every few minutes. A success ends this (route_ok).
+        seconds = state.route_sick[row["id"]] = min(rest * 2, ROUTE_SICK_MAX_SECONDS)
+        outcomes.clear()
+        log.warning("route %s failed again after its rest: out for %ds", row["id"], seconds)
+    elif list(outcomes).count(False) >= ROUTE_SICK_FAILS:
         seconds = max(seconds, ROUTE_SICK_SECONDS)
+        state.route_sick[row["id"]] = seconds
         outcomes.clear()          # a fresh window when it comes back
         log.warning("route %s failed %d of its last %d attempts: out for %ds",
                     row["id"], ROUTE_SICK_FAILS, ROUTE_WINDOW, seconds)
-    state.route_backoff = {model: until for model, until in state.route_backoff.items() if until > now}
-    state.route_backoff[row["id"]] = now + seconds
+    state.route_backoff = {model: until for model, until in getattr(state, "route_backoff", {}).items() if until > now}
+    state.route_backoff[row["id"]] = max(state.route_backoff.get(row["id"], 0), now + seconds)
 
 
 def omni_balance_turn(settings, affinity=None) -> bool:

@@ -342,7 +342,7 @@ def test_models_advertises_the_effective_claude_output_cap(env, setting, expecte
     assert advertised["general-fixture"] == 16384
 
 
-def test_terminal_high_keeps_effort_and_uses_the_larger_advertised_cap(env):
+def test_terminal_high_is_capped_but_uses_the_larger_advertised_cap(env):
     calls, key = _env(env, share="0", cap="0", balance_som=5000)
     name = "claude-sonnet-5-5"
     headers = {**bearer(key), "User-Agent": "opencode-fixture"}
@@ -350,7 +350,8 @@ def test_terminal_high_keeps_effort_and_uses_the_larger_advertised_cap(env):
             "messages": [{"role": "user", "content": "Review the tool result."}]}
 
     assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
-    assert calls["effort"][-1] == "high" and calls["max_tokens"][-1] == 64000
+    # The owner's effort cap holds for agents too (2026-12-04); only the output size grows.
+    assert calls["effort"][-1] == "low" and calls["max_tokens"][-1] == 64000
     models = env.client.get("/v1/models", headers=headers).json()["data"]
     assert next(row["max_output_tokens"] for row in models if row["id"] == name) == 64000
 
@@ -375,7 +376,7 @@ def test_implicit_cli_limit_can_use_the_normal_ceiling_on_a_small_balance(env):
     body = {"model": "claude-sonnet-5-5", "reasoning": {"effort": "high"}, "input": "Review the result."}
     response = env.client.post("/v1/responses", headers=headers, json=body)
     assert response.status_code == 200
-    assert calls["max_tokens"] == [32000] and calls["effort"] == ["high"]
+    assert calls["max_tokens"] == [32000] and calls["effort"] == ["low"]
     assert env.db.scalar("SELECT COUNT(*) FROM reservations") == 0
 
 

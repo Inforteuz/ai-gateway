@@ -852,6 +852,23 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # A forced-variant alias (Fable) pins an exact browser model and must not
     # be moved by size, tool, balance or spill routing.
     pinned_variant = bool(catalog.forced_variant(model["id"]))
+    # A route that is resting after its failures (capacity.route_failed) is not tried again until
+    # the rest is over: the request goes straight to its own stand-in, as the fallback would after
+    # one more failed attempt. 2026-12-05: ChatGPT dropped gpt-5.6-sol/terra from its catalog and
+    # every request lost a failed hop before gpt-maxai-zaxira answered. When the rest ends, one
+    # request tries the route again; if it is back, it takes its traffic back on its own.
+    if (endpoint == "chat/completions" and not force_model and not pinned_variant
+            and model["provider"] in capacity.ROUTED_PROVIDERS and model.get("fallback_to")
+            and not capacity.route_ready(state, model)):
+        row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1", (model["fallback_to"],))
+        stand_in = dict(row) if row else None
+        if (stand_in and capacity.route_ready(state, stand_in) and routing.compatible(model, stand_in, endpoint)
+                and (not has_images(body) or catalog.supports_vision(stand_in))
+                and await run_in_threadpool(capacity.last_resort_allowed, db, stand_in, model["id"])):
+            log.info("resting route: %s -> %s (%s)", model["id"], stand_in["id"], request_id)
+            price_source = price_source or model
+            model = {**stand_in, "public_id": public_id}
+            route_meta = {"route_reason": "upstream_failure", "source_model": price_source["id"]}
     if endpoint == "chat/completions" and not force_model and not pinned_variant and model["provider"] == "cluster":
         candidates = [dict(r) for r in await run_in_threadpool(db.all,
             "SELECT m.*, h.state AS route_health FROM models m "
@@ -1015,10 +1032,12 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                 and str(model.get("upstream_name") or "").startswith("kimi-coding/")):
             body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "low"}
             reasoning = "low"
-        # Keep the fast default for routine turns. An agent that explicitly
-        # picked high needs the reasoning depth for its tool plan.
+        # Real Claude rows think at most at `claude_effort_cap` (owner's call 2026-12-04), agents and
+        # an explicit "high" included. A Claude Desktop turn at "medium" spent 14 862 of 16 384 output
+        # tokens thinking: 165 s before the first visible word. A lower level the client asked for is
+        # kept. 2026-12-05: an unrequested exception for agents asking "high" was taken out again.
         cap = (settings.get("claude_effort_cap") or "").strip().lower()
-        if cap in _EFFORT_RANK and capacity.claude_family(model) and not (agent and reasoning == "high"):
+        if cap in _EFFORT_RANK and capacity.claude_family(model):
             asked = {"think": "medium", "model": "", "": ""}.get(reasoning, reasoning)
             if not asked or _EFFORT_RANK.get(asked, 99) > _EFFORT_RANK[cap]:
                 body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": cap}
