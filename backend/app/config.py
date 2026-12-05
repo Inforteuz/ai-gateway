@@ -80,6 +80,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # --- Abuse limits (changed from the admin panel) ---
     "max_accounts_per_ip": "4",      # accounts per IP (0 = unlimited)
     "bonus_once_per_ip": "1",        # signup bonus once per IP
+    "inactive_account_days": "5",    # archive sign-ups with no activity for this many days ("0" = off)
     "ip_rpm": "90",                  # requests per minute per IP
     "key_max_ips_per_hour": "6",     # a key used from this many distinct IPs counts as shared
     "shared_key_rpm": "12",          # reduced rate for a shared key

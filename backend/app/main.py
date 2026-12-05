@@ -18,7 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import access_log, billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
-from . import avatar, image_jobs, notifications, support, videos
+from . import avatar, image_jobs, inactive_accounts, notifications, support, videos
 from . import topup_telegram
 from .vnc import TicketStore
 from . import cluster_watch
@@ -67,7 +67,9 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
                  # /v1/videos queue; its first pass also fails jobs a previous process left running
                  asyncio.create_task(videos.worker(app)),
                  # keeps catalog prices at the day's USD rate (app/fx.py)
-                 asyncio.create_task(fx.loop(app))]
+                 asyncio.create_task(fx.loop(app)),
+                 # archives sign-ups that never did anything (app/inactive_accounts.py)
+                 asyncio.create_task(inactive_accounts.loop(app))]
         image_task = asyncio.create_task(image_jobs.worker(app))
         tasks.append(image_task)
         cluster_task = None
