@@ -173,6 +173,13 @@ class Ticket:
     whole_answer: bool = False
     shown_name: str = ""         # the model name the user sees; answers never name what serves them
     probe: dict | None = None    # the user asks what the model is: the answer is judged whole (identity_guard)
+    prompt_cap: int | None = None  # most prompt tokens billed: what the client sent (_prompt_cap)
+
+    def fair(self, usage: tuple[int, int] | None) -> tuple[int, int] | None:
+        """Prompt tokens are billed up to what the client sent, never a provider's own hidden preamble."""
+        if usage is None or self.prompt_cap is None or usage[0] <= self.prompt_cap:
+            return usage
+        return self.prompt_cap, usage[1]
 
     def release_ext(self) -> None:
         if self.ext_held:
@@ -199,6 +206,8 @@ class Ticket:
         if self.done:
             return None
         self.done = True
+        if self.prompt_cap is not None and status_code == 200:
+            prompt_tokens = min(prompt_tokens, self.prompt_cap)
         if (self.whole_answer and status_code == 200 and completion_tokens and self.ttfb_ms is not None
                 and "first_output_ms" not in self.attribution):
             self.attribution["first_output_ms"] = self.ttfb_ms
@@ -360,6 +369,29 @@ def usage_of(obj: dict | None) -> tuple[int, int] | None:
         if all(type(value) is int and 0 <= value < 2**63 for value in values):
             return values
     return None
+
+
+# Upstreams that count a hidden preamble of their own as the client's prompt. 2026-12-05 audit:
+# kiro/ reported 4 605-5 281 prompt tokens for a ~600-token question, and the client paid ~8x.
+PADDED_UPSTREAMS = ("kiro/",)
+
+
+def _prompt_cap(model: dict, body: dict, endpoint: str, est_prompt: int) -> int | None:
+    """The most prompt tokens one request is billed for, on a padded upstream only: the plain
+    4-characters-a-token count of what the client sent, the padding being most of what it reports.
+    Text only: for pictures and files the provider's own count is the only real one. Elsewhere the
+    provider's count stands, our own added instructions (tool protocol, identity note) included."""
+    if endpoint not in ("chat/completions", "completions") or count_attachments(body):
+        return None
+    if str(model.get("upstream_name") or "").startswith(PADDED_UPSTREAMS):
+        return min(est_prompt, context_tokens(body))
+    return None
+
+
+def _answer_id(request_id: str) -> str:
+    """The answer id the client sees is ours: the provider's (chatcmpl-kimi-..., msg_011..., resp_...)
+    named who answered. The stand-in hop's suffix is dropped, so both hops look the same."""
+    return "chatcmpl-" + request_id.removeprefix("req_")[:24]
 
 
 _EFFORT_RANK = {"none": 0, "minimal": 1, "low": 2, "medium": 3, "high": 4, "xhigh": 5}
@@ -1042,7 +1074,8 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     ticket = Ticket(state=state, request_id=request_id, key=key, model_id=billing_model["id"], endpoint=endpoint,
                     price_in=price_in, price_out=price_out, reserved=reserved,
                     stream=stream, ip=client_ip(request), t0=t0, est_prompt=est_prompt, reasoning=ctx["reasoning"],
-                    free_mode=free_mode, reasoning_auto=ctx["reasoning_auto"])
+                    free_mode=free_mode, reasoning_auto=ctx["reasoning_auto"],
+                    prompt_cap=_prompt_cap(model, body, endpoint, est_prompt))
     ticket.key_slot = True
     ticket.image_job_id = getattr(request.state, "image_job_id", None)
     ticket.attribution = attribution.request_meta(request.headers, body)
@@ -1212,10 +1245,50 @@ async def _retry_if_starved(state, ticket: Ticket, client, url: str, headers: di
                        {k: v for k, v in payload.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "none"}, False, model)
 
 
-def _scrub(obj: dict, public_model: str) -> dict:
-    """Keeps the real model name and service traces away from the client."""
+# Usage fields of the OpenAI format; anything else a provider adds (cost_in_usd_ticks,
+# provider_credits, usage_evidence, estimated, cache_creation...) names or prices the service behind.
+_USAGE_FIELDS = {"prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens"}
+_USAGE_DETAILS = {"prompt_tokens_details": {"cached_tokens", "cache_write_tokens", "audio_tokens"},
+                  "completion_tokens_details": {"reasoning_tokens", "audio_tokens",
+                                                "accepted_prediction_tokens", "rejected_prediction_tokens"},
+                  "input_tokens_details": {"cached_tokens", "text_tokens", "image_tokens"},
+                  "output_tokens_details": {"reasoning_tokens", "text_tokens", "image_tokens"}}
+
+
+# Prompt-cache counters in a provider's own names, kept under the OpenAI ones (prompt_cache reads both).
+_CACHE_ALIASES = (("cache_read_input_tokens", "cached_tokens"), ("prompt_cache_hit_tokens", "cached_tokens"),
+                  ("cache_creation_input_tokens", "cache_write_tokens"))
+
+
+def _public_usage(usage: dict, ticket: "Ticket | None") -> dict:
+    details = dict(usage["prompt_tokens_details"]) if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    for src, dst in _CACHE_ALIASES:
+        if type(usage.get(src)) is int and dst not in details:
+            details[dst] = usage[src]
+    usage = {**usage, "prompt_tokens_details": details} if details else usage
+    out = {k: v for k, v in usage.items() if k in _USAGE_FIELDS and type(v) is int}
+    for k, allowed in _USAGE_DETAILS.items():
+        if isinstance(usage.get(k), dict):
+            out[k] = {d: v for d, v in usage[k].items() if d in allowed and type(v) is int}
+    if ticket is not None and "prompt_tokens" in out:
+        fair = ticket.fair((out["prompt_tokens"], out.get("completion_tokens", 0)))
+        if fair[0] != out["prompt_tokens"]:
+            out["prompt_tokens"] = fair[0]
+            out["total_tokens"] = fair[0] + out.get("completion_tokens", 0)
+    return out
+
+
+def _scrub(obj: dict, public_model: str, ticket: "Ticket | None" = None) -> dict:
+    """Keeps the real model name and service traces away from the client: the model, the answer id,
+    the usage fields. With the ticket, the usage shown is the usage billed."""
     if "model" in obj or "choices" in obj:
         obj["model"] = public_model
+    if ticket is not None and "choices" in obj:
+        obj["id"] = _answer_id(ticket.request_id)
+        if "created" in obj and not obj["created"]:
+            obj["created"] = int(time.time())
+    if isinstance(obj.get("usage"), dict):
+        obj["usage"] = _public_usage(obj["usage"], ticket)
     public_fields = {"id", "object", "created", "model", "choices", "usage", "data",
                      "images", "cached", "gateway", "background", "output_format", "quality", "size"}
     for field in obj.keys() - public_fields:
@@ -1412,7 +1485,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
     ticket.release_sem()   # the GPU is free now: verification runs externally
 
     attribution.observe(ticket.attribution, data)
-    usage = usage_of(data)
+    usage = ticket.fair(usage_of(data))
     estimated = usage is None or ticket.attribution.get("provider") == "cluster"
     choice = (data.get("choices") or [{}])[0]
     message = choice.get("message") or {}
@@ -1456,7 +1529,7 @@ async def _execute_refined(state, ticket: Ticket, body: dict, payload: dict, mod
 
     settled = await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1], estimated=estimated)
     _guard_answer(data, ticket)
-    _scrub(data, _public_id(model))
+    _scrub(data, _public_id(model), ticket)
     data["gateway"] = {"verified": verified}
     out_headers = {"X-Request-Id": ticket.request_id, "X-SF-Verified": "true" if verified else "false"}
     if settled is not None:
@@ -1499,7 +1572,7 @@ def _stream_fault(message: str, code: str) -> bytes:
 async def _refined_stream_body(cand: refine.RefineStream, ticket: Ticket, data: dict, usage: tuple[int, int], estimated: bool,
                                wants_usage: bool, public_model: str):
     """Streams the verifier's answer. Billing closes when the stream ends (on the draft's tokens, as before)."""
-    meta = {"id": data.get("id", "chatcmpl-sf"), "object": "chat.completion.chunk",
+    meta = {"id": _answer_id(ticket.request_id), "object": "chat.completion.chunk",
             "created": data.get("created") or int(time.time()), "model": public_model}
 
     def sse(obj: dict) -> bytes:
@@ -1636,7 +1709,7 @@ async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str)
         if data.get("gateway_guard") or any(loops.is_looping(m.get(k) or "") for m in messages for k in ("content", "reasoning", "reasoning_content")):
             await ticket.finish(status_code=502, error="repetition_loop")
             raise ApiError(502, "generation_failed", "Model javobi takrorlanib qoldi. Qayta urinib ko'ring.", "server_error")
-    usage = usage_of(data)
+    usage = ticket.fair(usage_of(data))
     pictures = data.get("data") if isinstance(data, dict) and "choices" not in data else None
     if isinstance(pictures, list) and usage is None:
         # An image API that reports no usage (OR): a picture is billed as IMAGE_USAGE_TOKENS output
@@ -1655,7 +1728,7 @@ async def _respond_json(resp: httpx.Response, ticket: Ticket, public_model: str)
     settled = await ticket.finish(status_code=200, prompt_tokens=usage[0], completion_tokens=usage[1], estimated=estimated,
                                   error="fallback_model" if fallback else None)
     _guard_answer(data, ticket)
-    _scrub(data, public_model)
+    _scrub(data, public_model, ticket)
     headers = {"X-Request-Id": ticket.request_id}
     if fallback:
         headers["X-SF-Fallback-Model"] = "1"
@@ -1741,8 +1814,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                         if budget:
                             budget.observe(obj, repetition=False)
                         attribution.observe(ticket.attribution, obj)
-                        usage = usage_of(obj) or usage
-                        meta = {"id": obj.get("id") or meta.get("id"), "created": obj.get("created") or meta.get("created")}
+                        usage = ticket.fair(usage_of(obj)) or usage
+                        meta = {"id": _answer_id(ticket.request_id), "created": obj.get("created") or meta.get("created")}
                         for ch in obj.get("choices") or []:
                             idx = ch.get("index", 0)
                             seen_choices.add(idx)
@@ -1777,7 +1850,7 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                             continue
                         if shield:
                             shield.chunk(obj)
-                        line = "data: " + json.dumps(_scrub(obj, public_model), ensure_ascii=False)
+                        line = "data: " + json.dumps(_scrub(obj, public_model, ticket), ensure_ascii=False)
                     else:
                         continue
             elif line.startswith(":"):
@@ -1801,7 +1874,8 @@ async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, 
                     if wants_usage:
                         ct = max(1, math.ceil(chars / CHARS_PER_TOKEN_EST))
                         u = {"id": done_chunk["id"], "object": "chat.completion.chunk", "created": done_chunk["created"], "model": public_model, "choices": [],
-                             "usage": {"prompt_tokens": ticket.est_prompt, "completion_tokens": ct, "total_tokens": ticket.est_prompt + ct}}
+                             "usage": {"prompt_tokens": (pt := min(ticket.est_prompt, ticket.prompt_cap or ticket.est_prompt)),
+                                       "completion_tokens": ct, "total_tokens": pt + ct}}
                         yield f"data: {json.dumps(u, ensure_ascii=False)}\n\n".encode()
                     yield b"data: [DONE]\n\n"
                     break

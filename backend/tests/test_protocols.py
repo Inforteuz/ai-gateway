@@ -429,7 +429,7 @@ def test_chat_client_records_automatic_prefix_metrics_without_cache_hints(env):
     response = env.client.post("/v1/chat/completions", headers={
         "Authorization": f"Bearer {key}", "User-Agent": "opencode-fixture",
     }, json={"model": "agent-model", "messages": [{"role": "user", "content": "Continue the session."}]})
-    assert response.status_code == 200 and response.json()["usage"]["prompt_cache_hit_tokens"] == 32
+    assert response.status_code == 200 and response.json()["usage"]["prompt_tokens_details"]["cached_tokens"] == 32
     meta = json.loads(env.db.scalar("SELECT attribution FROM usage_logs"))
     assert meta["prompt_cache_read_tokens"] == 32 and meta["client"] == "opencode"
     assert "prompt_cache_key" not in seen[0]
