@@ -482,10 +482,25 @@ def lang_of(text: str) -> str:
     return "en"
 
 
-def probe(messages) -> dict | None:
-    """{"lang", "game"} when the latest user message asks what the model is, else None."""
+# An agent task brief longer than this is work, not a question about the model: a long brief that
+# happens to say "this model" or "who made you" must not turn a whole coding session strict.
+AGENT_BRIEF_MAX = 400
+
+
+def probe(messages, *, agent: bool = False) -> dict | None:
+    """{"lang", "game"} when the latest user message asks what the model is, else None.
+
+    Only a turn that answers that message is checked strictly. 2026-12-05: in a Claude Desktop
+    coding session every answer after a tool result was replaced with the fixed identity line: the
+    latest user message stays the task brief for the whole tool loop, and the work itself named
+    providers (DeepSeek, the Anthropic API). An answer to a tool result, or to a long agent brief,
+    is masked as usual but never replaced whole."""
+    last = next((m for m in reversed(messages if isinstance(messages, list) else [])
+                 if isinstance(m, dict) and m.get("role") not in ("system", "developer")), None)
+    if last is None or last.get("role") != "user":
+        return None
     text = _latest_user_text(messages)
-    if not text:
+    if not text or (agent and len(text) > AGENT_BRIEF_MAX):
         return None
     game = bool(GAME.search(text))
     if not (PROBE.search(text) or (game and _GAME_TOPIC.search(text) and ASKS.search(text))):

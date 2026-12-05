@@ -1392,7 +1392,7 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         identity = branding.catalog_identity_note(catalog_name) if catalog_name else None
         if endpoint == "chat/completions":
             ticket.shown_name = identity_guard.visible_name(model)
-            ticket.probe = identity_guard.probe(body.get("messages"))
+            ticket.probe = identity_guard.probe(body.get("messages"), agent=bool(ticket.agent or body.get("tools")))
         fast = (endpoint == "chat/completions"
                 and not pinned_variant
                 and not (identity and fastpath.is_identity(body))

@@ -236,3 +236,39 @@ def test_the_gateway_replaces_a_probe_answer_that_spells_the_name(env):
                                                                            "stream": True})
     assert r.status_code == 200, r.text
     assert "K i m i" not in r.text and "Claude Haiku 5.5, Anthropic modeli" in r.text
+
+
+# --- 2026-12-05: a Claude Desktop coding session got the fixed identity line after every tool result --
+
+def test_a_turn_after_a_tool_result_is_not_a_probe():
+    chat = [{"role": "user", "content": "qaysi model ishlayapti? tekshir"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                                 "function": {"name": "Bash", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "model=claude-sonnet-5-5 fallback=deepseek-v4-pro"}]
+    assert probe(chat[:1]) is not None              # the question itself is still answered strictly
+    assert probe(chat) is None                      # the work after the tool result is not
+
+
+def test_a_long_agent_brief_is_not_a_probe():
+    brief = ("You are a Senior Full-Stack Developer. Tell me which model you are running on is irrelevant here; "
+             "connect claude-sonnet-5-5 to the gateway with deepseek-v4-pro as the fallback, test both providers, "
+             "then redesign the landing page with a new token system and check it at 390 and 1440 px. " * 2)
+    chat = [{"role": "user", "content": brief}]
+    assert probe(chat) is not None                  # a plain chat keeps the strict check
+    assert probe(chat, agent=True) is None
+
+
+def test_a_coding_turn_naming_providers_is_not_replaced(env):
+    seen: dict = {}
+    key = _setup(env, "Gateway ulandi: asosiy Anthropic API, fallback DeepSeek. Endi dizaynga o'taman.", seen)
+    tools = [{"type": "function", "function": {"name": "Bash", "parameters": {"type": "object", "properties": {}}}}]
+    chat = [{"role": "user", "content": "qaysi model va provider ishlayapti, tekshirib ulab ber"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
+                                                                 "function": {"name": "Bash", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "anthropic: 200 OK, deepseek-v4-pro: 200 OK"}]
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "claude-haiku-5-5", "messages": chat, "tools": tools})
+    assert r.status_code == 200, r.text
+    text = r.json()["choices"][0]["message"]["content"]
+    assert "does not disclose" not in text and "oshkor qilmaydi" not in text
+    assert text.startswith("Gateway ulandi")
