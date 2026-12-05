@@ -1037,6 +1037,7 @@ export default {
   "Model javob bermasa yoki xato qaytarsa,": "Model javob bermasa yoki xato qaytarsa,",
   "pul yechilmaydi": "pul yechilmaydi",
   "Ro'yxatdan o'tganda beriladigan bepul kredit bir foydalanuvchiga bir marta beriladi va pulga aylantirilmaydi.": "Ro'yxatdan o'tganda beriladigan bepul kredit bir foydalanuvchiga bir marta beriladi va pulga aylantirilmaydi.",
+  "Bitta tarmoq (IP manzil) dan bepul kredit faqat birinchi ro'yxatdan o'tgan hisobga beriladi; shu manzildan ochilgan keyingi hisoblar kreditsiz ochiladi.": "Bitta tarmoq (IP manzil) dan bepul kredit faqat birinchi ro'yxatdan o'tgan hisobga beriladi; shu manzildan ochilgan keyingi hisoblar kreditsiz ochiladi.",
   "Taqiqlangan foydalanish": "Taqiqlangan foydalanish",
   "Xizmatdan quyidagilar uchun foydalanish mumkin emas:": "Xizmatdan quyidagilar uchun foydalanish mumkin emas:",
   "Qonunga xilof, zarar keltiruvchi yoki boshqalarning huquqini buzuvchi mazmun yaratish.": "Qonunga xilof, zarar keltiruvchi yoki boshqalarning huquqini buzuvchi mazmun yaratish.",

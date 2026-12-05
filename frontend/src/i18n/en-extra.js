@@ -1037,6 +1037,7 @@ export default {
   "Model javob bermasa yoki xato qaytarsa,": "If the model does not respond or returns an error,",
   "pul yechilmaydi": "no withdrawal",
   "Ro'yxatdan o'tganda beriladigan bepul kredit bir foydalanuvchiga bir marta beriladi va pulga aylantirilmaydi.": "The free credit given upon registration is given once per user and cannot be converted into money.",
+  "Bitta tarmoq (IP manzil) dan bepul kredit faqat birinchi ro'yxatdan o'tgan hisobga beriladi; shu manzildan ochilgan keyingi hisoblar kreditsiz ochiladi.": "Only the first account registered from a network (IP address) receives the free credit; further accounts from that address are opened without it.",
   "Taqiqlangan foydalanish": "Prohibited use",
   "Xizmatdan quyidagilar uchun foydalanish mumkin emas:": "The service cannot be used for:",
   "Qonunga xilof, zarar keltiruvchi yoki boshqalarning huquqini buzuvchi mazmun yaratish.": "Creating content that is illegal, harmful, or violates the rights of others.",

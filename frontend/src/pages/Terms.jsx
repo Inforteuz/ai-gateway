@@ -58,6 +58,7 @@ export function TermsBody() {
           <li> {tr("Model javob bermasa yoki xato qaytarsa,")} <b>{tr("pul yechilmaydi")}</b>.
           </li>
           <li> {tr("Ro'yxatdan o'tganda beriladigan bepul kredit bir foydalanuvchiga bir marta beriladi va pulga aylantirilmaydi.")} </li>
+          <li> {tr("Bitta tarmoq (IP manzil) dan bepul kredit faqat birinchi ro'yxatdan o'tgan hisobga beriladi; shu manzildan ochilgan keyingi hisoblar kreditsiz ochiladi.")} </li>
         </ul>
       </LegalSection>
 
