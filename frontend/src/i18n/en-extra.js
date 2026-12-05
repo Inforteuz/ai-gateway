@@ -1751,6 +1751,7 @@ export default {
   "api.err.weak_password": "Choose a stronger password.",
   "api.err.invalid_password": "The password is incorrect.",
   "api.err.rate_limit_exceeded": "Rate limit reached. Try again shortly.",
+  "api.err.too_many_attempts": "Too many attempts. Try again shortly.",
   "api.err.captcha_failed": "Verification failed. Please try again.",
   "api.err.captcha_unavailable": "Verification is unavailable. Try again shortly.",
   "api.err.validation_error": "Check the entered values.",

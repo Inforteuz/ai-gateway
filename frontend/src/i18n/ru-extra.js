@@ -1751,6 +1751,7 @@ export default {
   "api.err.weak_password": "Выберите более надёжный пароль.",
   "api.err.invalid_password": "Неверный пароль.",
   "api.err.rate_limit_exceeded": "Превышен лимит запросов. Повторите позже.",
+  "api.err.too_many_attempts": "Слишком много попыток. Повторите чуть позже.",
   "api.err.captcha_failed": "Проверка не пройдена. Повторите попытку.",
   "api.err.captcha_unavailable": "Сервис проверки недоступен. Повторите позже.",
   "api.err.validation_error": "Проверьте введённые данные.",

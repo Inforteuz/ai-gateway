@@ -1751,6 +1751,7 @@ export default {
   "api.err.weak_password": "Kuchliroq parol tanlang.",
   "api.err.invalid_password": "Parol noto'g'ri.",
   "api.err.rate_limit_exceeded": "Tezlik chegarasi oshdi. Birozdan keyin qayta urinib ko‘ring.",
+  "api.err.too_many_attempts": "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
   "api.err.captcha_failed": "Tekshiruv amalga oshmadi. Qayta urinib ko‘ring.",
   "api.err.captcha_unavailable": "Tekshiruv xizmati javob bermayapti. Birozdan keyin qayta urinib ko‘ring.",
   "api.err.validation_error": "Kiritilgan ma’lumotlarni tekshiring.",
