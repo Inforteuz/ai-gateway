@@ -6,9 +6,29 @@ even if the panel and Telegram click at the same time only one succeeds, the oth
 """
 from __future__ import annotations
 
-from .billing import credit_tx
+from .billing import MICRO, credit_tx
 from .common import ApiError
 from .db import Database, now
+
+MAX_PENDING = 3
+
+
+def create(db: Database, user_id: int, amount: int, note: str = "") -> int:
+    """Records a new top-up request (the site form and the payment bot both come here). Returns its id.
+
+    The minimum and the pending-request cap are checked inside the write lock, so two quick
+    submissions cannot slip past the cap together.
+    """
+    minimum = db.setting_int("min_topup_micro")
+    if amount < minimum:
+        raise ApiError(400, "amount_too_small", f"Eng kam to'ldirish summasi {minimum // MICRO:,} so'm.".replace(",", " "))
+    with db.tx() as c:
+        if c.execute("SELECT COUNT(*) FROM topup_requests WHERE user_id=? AND status='pending'",
+                     (user_id,)).fetchone()[0] >= MAX_PENDING:
+            raise ApiError(400, "too_many_pending", "Kutilayotgan so'rovlar ko'p. Avval ular ko'rib chiqilishini kuting.")
+        cur = c.execute("INSERT INTO topup_requests(user_id, amount, note, created_at) VALUES (?,?,?,?)",
+                        (user_id, amount, note.strip(), now()))
+    return cur.lastrowid
 
 
 def resolve(db: Database, topup_id: int, *, approve: bool, admin_id: int | None, amount: int | None = None,

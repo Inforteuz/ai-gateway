@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from . import attribution, security
 from .usage_analytics import cache_sums
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
-from . import capacity, catalog, model_gate, model_probe, monitor, topup_telegram
+from . import capacity, catalog, model_gate, model_probe, monitor, oauth, paybot, topup_telegram, topups
 from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
@@ -294,7 +294,8 @@ def summary(user=Depends(require_user), db: Database = Depends(get_db)):
         "today": {"requests": today["n"], "cost": today["cost"]},
         "active_keys": db.scalar("SELECT COUNT(*) FROM api_keys WHERE user_id=? AND status='active' AND kind='api'", (user["id"],)),
         "pending_topups": db.scalar("SELECT COUNT(*) FROM topup_requests WHERE user_id=? AND status='pending'", (user["id"],)),
-        "payment_info": settings.get("payment_info", ""),
+        # Payment goes through the bot only; the card details (payment_info) are never sent to the browser.
+        "paybot": {"enabled": topup_telegram.enabled(settings), "linked": bool(user_tg(db, user["id"]))},
         "min_topup": db.setting_int("min_topup_micro"),
         # Account without a deposit: today's free-model usage and limit (null = no limit)
         "free_daily": quota.out() if quota else None,
@@ -602,16 +603,27 @@ def my_topups(user=Depends(require_user), db: Database = Depends(get_db)):
     return {"items": [topup_out(r) for r in rows]}
 
 
+def user_tg(db: Database, user_id: int) -> str:
+    return (db.scalar("SELECT telegram_id FROM users WHERE id=?", (user_id,)) or "").strip()
+
+
+@router.post("/topups/bot-link")
+async def paybot_link(request: Request, user=Depends(require_user)):
+    """The Telegram link that opens the payment bot: one-time for an account without Telegram yet."""
+    db: Database = request.app.state.db
+    s = await run_in_threadpool(db.get_settings)
+    if not topup_telegram.enabled(s):
+        raise ApiError(400, "paybot_disabled", "To'lov boti hozircha o'chirilgan. Yordam bo'limiga yozing.")
+    bot = (s.get("telegram_login_bot") or "").strip().lstrip("@") or await oauth.telegram_bot_username(request.app.state)
+    if not bot:
+        raise ApiError(503, "paybot_unavailable", "To'lov boti hozir javob bermayapti. Birozdan keyin urinib ko'ring.")
+    start = await run_in_threadpool(paybot.make_link, db, user["id"])
+    return {"url": f"https://t.me/{bot}?start={start}", "expires_in": None if start == "pay" else paybot.LINK_TTL}
+
+
 @router.post("/topups")
 def request_topup(body: TopupIn, background: BackgroundTasks, request: Request, user=Depends(require_user),
                   db: Database = Depends(get_db)):
-    minimum = db.setting_int("min_topup_micro")
-    if body.amount < minimum:
-        raise ApiError(400, "amount_too_small", f"Eng kam to'ldirish summasi {minimum // MICRO:,} so'm.".replace(",", " "))
-    if db.scalar("SELECT COUNT(*) FROM topup_requests WHERE user_id=? AND status='pending'", (user["id"],)) >= 3:
-        raise ApiError(400, "too_many_pending", "Kutilayotgan so'rovlar ko'p. Avval ular ko'rib chiqilishini kuting.")
-    with db.tx() as c:
-        cur = c.execute("INSERT INTO topup_requests(user_id, amount, note, created_at) VALUES (?,?,?,?)",
-                        (user["id"], body.amount, body.note.strip(), now()))
-    background.add_task(topup_telegram.notify_new, request.app, cur.lastrowid)  # to the owner's Telegram
-    return {"item": topup_out(db.one("SELECT * FROM topup_requests WHERE id=?", (cur.lastrowid,)))}
+    topup_id = topups.create(db, user["id"], body.amount, body.note)
+    background.add_task(topup_telegram.notify_new, request.app, topup_id)  # to the owner's Telegram
+    return {"item": topup_out(db.one("SELECT * FROM topup_requests WHERE id=?", (topup_id,)))}

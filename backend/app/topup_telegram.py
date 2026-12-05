@@ -9,6 +9,8 @@ Flow:
   4. The message is updated with the status and the buttons are removed, also when resolved in the
      panel (`sync_message`).
 
+The same webhook also carries the payment bot's chat (`paybot.py`): `message` updates and `paybot:` buttons.
+
 The bot is the LOGIN bot (`telegram_login_token`), NOT the alert bot: the alert bot is consumed via
 getUpdates by a separate agent, and setting a webhook on it would stop that consumer.
 
@@ -40,6 +42,7 @@ TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_PATH = "/portal/telegram/topup-webhook"
 SECRET_HEADER = "x-telegram-bot-api-secret-token"
 CALLBACK_RE = re.compile(r"^topup:(approve|reject):(\d{1,12})$")
+ALLOWED_UPDATES = ["callback_query", "message"]   # message: the payment bot's chat (paybot.py)
 
 router = APIRouter(tags=["telegram"])
 admin_router = APIRouter(prefix="/portal/admin/telegram", dependencies=[Depends(csrf_guard), Depends(require_admin)],
@@ -217,6 +220,8 @@ async def handle_callback(app, s: dict, cq: dict) -> None:
     await _ensure_tracked(db, topup_id, msg_chat, msg.get("message_id"))
     await sync_message(app, topup_id, who)
     await answer("✅ Tasdiqlandi, hisobga yozildi." if approve else "❌ Rad etildi.")
+    from . import paybot
+    await paybot.notify_resolved(app, topup_id)   # the person hears the outcome from the bot
 
 
 async def _ensure_tracked(db: Database, topup_id: int, chat: str, message_id) -> None:
@@ -244,9 +249,20 @@ async def webhook(request: Request):
         update = await request.json()
     except ValueError:
         return {"ok": True}
-    cq = update.get("callback_query") if isinstance(update, dict) else None
-    if isinstance(cq, dict):
-        await handle_callback(request.app, s, cq)
+    from . import paybot   # the payment bot shares this webhook (paybot.py)
+
+    if not isinstance(update, dict):
+        return {"ok": True}
+    cq, msg = update.get("callback_query"), update.get("message")
+    try:
+        if isinstance(cq, dict) and str(cq.get("data") or "").startswith("paybot:"):
+            await paybot.handle_callback(request.app, s, cq)
+        elif isinstance(cq, dict):
+            await handle_callback(request.app, s, cq)
+        elif isinstance(msg, dict):
+            await paybot.handle_message(request.app, s, msg)
+    except Exception as e:  # noqa: BLE001 - a failing update must not be redelivered forever
+        log.warning("telegram update %s failed: %s", update.get("update_id"), type(e).__name__)
     # Always 200: otherwise Telegram keeps redelivering this update.
     return {"ok": True}
 
@@ -285,7 +301,7 @@ async def webhook_status(request: Request):
 
 @admin_router.post("/topup-webhook")
 async def webhook_connect(request: Request, admin=Depends(require_admin)):
-    """Sets the webhook with a fresh secret token. Only callbacks are requested."""
+    """Sets the webhook with a fresh secret token. Button presses and the payment bot's messages are requested."""
     db: Database = request.app.state.db
     s = await run_in_threadpool(db.get_settings)
     token = _need_token(s)
@@ -296,7 +312,7 @@ async def webhook_connect(request: Request, admin=Depends(require_admin)):
     # Save first, so a callback arriving right after a successful setWebhook also passes the check.
     await run_in_threadpool(db.set_setting, "topup_tg_webhook_secret", secret)
     data = await call(request.app, token, "setWebhook",
-                      {"url": base + WEBHOOK_PATH, "secret_token": secret, "allowed_updates": ["callback_query"],
+                      {"url": base + WEBHOOK_PATH, "secret_token": secret, "allowed_updates": ALLOWED_UPDATES,
                        "drop_pending_updates": True})
     await run_in_threadpool(audit.record, db, admin=admin, action="telegram.webhook_set", target="telegram:topups",
                             ok=data is not None, detail=base + WEBHOOK_PATH)

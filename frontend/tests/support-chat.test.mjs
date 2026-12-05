@@ -23,8 +23,8 @@ test('messages are grouped by the Tashkent day', () => {
   assert.deepEqual(groups.map((g) => [g.day, g.items.length]), [['2026-12-03', 2], ['2026-12-04', 1]])
 })
 
-test('the Telegram link is the owner’s public handle', () => {
-  assert.equal(SUPPORT_TELEGRAM, 'https://t.me/Oyatillo_52')
+test('the Telegram link is the site bot, never a personal handle', () => {
+  assert.equal(SUPPORT_TELEGRAM, 'https://t.me/sf_apibot')
 })
 
 import { shouldAlert, titled } from '../src/components/supportChat.js'

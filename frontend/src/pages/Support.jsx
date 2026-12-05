@@ -1,5 +1,5 @@
 // The user's support chat: write to the administrators and see their replies appear here.
-// The owner's Telegram is offered next to it for anything urgent.
+// The site's Telegram bot is offered next to it for anything urgent.
 import { useCallback } from 'react'
 import { NotifyPermission } from '../components/SupportAlerts.jsx'
 import SupportChat from '../components/SupportChat.jsx'

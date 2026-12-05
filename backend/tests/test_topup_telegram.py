@@ -266,14 +266,14 @@ def test_settings_never_return_secret_or_token(env, tg):
     assert env.db.get_settings()["topup_tg_webhook_secret"] == SECRET   # cannot be changed this way
 
 
-def test_connect_webhook_sets_fresh_secret_and_only_callbacks(env, tg):
+def test_connect_webhook_sets_fresh_secret_and_bot_updates(env, tg):
     add_user(env, "admin@test.uz", role="admin")
     login(env, "admin@test.uz")
     env.db.set_setting("site_base_url", "https://gateway.example/")
     r = env.client.post("/portal/admin/telegram/topup-webhook", headers=CSRF)
     assert r.status_code == 200, r.text
     (hook,) = tg["of"]("setWebhook")
-    assert hook["url"] == "https://gateway.example" + HOOK and hook["allowed_updates"] == ["callback_query"]
+    assert hook["url"] == "https://gateway.example" + HOOK and hook["allowed_updates"] == ["callback_query", "message"]
     new_secret = env.db.get_settings()["topup_tg_webhook_secret"]
     assert hook["secret_token"] == new_secret and new_secret != SECRET and len(new_secret) >= 32
     assert new_secret not in r.text and r.json()["url"] == hook["url"] and r.json()["bot"] == "sf_testbot"

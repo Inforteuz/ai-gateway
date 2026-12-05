@@ -196,7 +196,7 @@ export default function Settings() {
 
           <div className="panel">
             <div className="panel-head"><h2>{tr("Umumiy")}</h2></div>
-            <label className="field">{tr("To'lov ko'rsatmasi (foydalanuvchi \"Hisob\" sahifasida ko'radi)")} <textarea className="input" rows={4} maxLength={1500} value={f.pay} onChange={set('pay')} placeholder={tr("Masalan: Karta raqami, egasining ismi, to'lov izohiga nima yozish kerak")} />
+            <label className="field">{tr("To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)")} <textarea className="input" rows={4} maxLength={1500} value={f.pay} onChange={set('pay')} placeholder={tr("Masalan: Karta raqami, egasining ismi, to'lov izohiga nima yozish kerak")} />
             </label>
             <label className="field">{tr("Eng kam to'ldirish summasi, so'm")}<input className="input" type="number" min="0" value={f.min} onChange={set('min')} /></label>
             <label className="check" style={{ marginTop: 12 }}><input type="checkbox" checked={f.free} onChange={set('free')} /> {tr("Bepul rejim (hamkorlar uchun)")}</label>

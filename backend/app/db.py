@@ -43,7 +43,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
 
 # Bump when `schema.sql` or MIGRATIONS change. The app refuses to start when the
 # database version is lower (better than failing silently on an old schema).
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 # Schema changes: {version: [SQL, ...]}. Every statement must be idempotent
 # (`ADD COLUMN IF NOT EXISTS` etc.) — add it to `schema.sql` too.
@@ -172,6 +172,10 @@ MIGRATIONS: dict[int, list[str]] = {
     27: [
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_version TEXT NOT NULL DEFAULT ''",
         "ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at BIGINT NOT NULL DEFAULT 0",
+    ],
+    # v28: payment bot (paybot.py). Its tables (paybot_links, paybot_relay, paybot_state) live in schema.sql.
+    28: [
+        "ALTER TABLE topup_requests ADD COLUMN IF NOT EXISTS tg_user_notified_at BIGINT",
     ],
 }
 

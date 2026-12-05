@@ -57,7 +57,9 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
                        ("users", "currency"),
                        # v27: which terms a user accepted; the old code never asks, so it only
                        # means the terms are shown again after the next upgrade
-                       ("users", "terms_version"), ("users", "terms_accepted_at")}
+                       ("users", "terms_version"), ("users", "terms_accepted_at"),
+                       # v28: only stops the payment bot telling a user the outcome twice
+                       ("topup_requests", "tg_user_notified_at")}
 # Whole tables dropped in an export when the old schema lacks them.
 # Video jobs and clips (v12): what a finished clip cost is already in usage_logs and the
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:
@@ -65,7 +67,10 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
 # Speed checks (v15): only a catalog fallback, refilled within an hour.
 # Pelican drawings (v17): redrawn within an hour.
 # Playground history (v20): a convenience copy; what each picture or clip cost stays in usage_logs.
-DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs", "playground_media"}
+# Payment bot (v28): link tokens expire in minutes, the relay map and the bot state only route
+# chat messages; the accounts' telegram_id and the top-up requests themselves are exported.
+DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs", "playground_media",
+                              "paybot_links", "paybot_relay", "paybot_state"}
 
 
 class Abort(Exception):

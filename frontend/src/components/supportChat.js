@@ -1,8 +1,9 @@
 // Support chat helpers shared by the user's chat and the admin inbox (no React here, so
 // node tests can import it).
 
-/** The owner's Telegram: public on purpose, the second way to reach support. */
-export const SUPPORT_TELEGRAM = 'https://t.me/Oyatillo_52'
+/** The second way to reach support: the site's bot, which relays to the owner without showing
+ *  the owner's own Telegram (owner's call 2026-12-05: no personal handle on the site). */
+export const SUPPORT_TELEGRAM = 'https://t.me/sf_apibot'
 
 export const MESSAGE_MAX = 2000
 

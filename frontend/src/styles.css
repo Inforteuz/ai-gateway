@@ -2267,12 +2267,10 @@ body {
   background: var(--bg-mint);
   border-color: var(--em-100);
 }
-.pay-info {
-  margin: 0; white-space: pre-wrap; word-break: break-word;
-  background: var(--bg-elev); border: 1px solid var(--border);
-  border-radius: var(--radius); padding: 14px 16px;
-  font: 500 0.92rem/1.6 var(--font-sans); color: var(--fg);
-}
+/* Billing: the payment bot button with its hint beside it (under it on narrow screens) */
+.paybot-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 20px; }
+.paybot-cta .alert { flex-basis: 100%; margin: 0; }
+.paybot-cta .hint { flex: 1 1 240px; min-width: 0; }
 .suffix-field { position: relative; display: block; }
 .suffix-field .input { width: 100%; padding-right: 60px; }
 .suffix {

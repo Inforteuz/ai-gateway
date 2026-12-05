@@ -4,39 +4,40 @@ import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import FreeQuota from '../components/FreeQuota.jsx'
 import { useAuth } from '../auth.js'
-import { Empty, ErrorNote, Loading, PageHead, Pager, useLoad, useToast } from '../components/ui.jsx'
+import { Empty, ErrorNote, Loading, PageHead, Pager, useLoad } from '../components/ui.jsx'
 import {
-  IconArrowRight, IconPlus, IconSend,
+  IconPlus, IconSend,
 } from '../components/icons.jsx'
-import { fmtDateTime, fmtNumber, fmtSom, moneyUnit, somToMicro, ledgerNote } from '../format.js'
+import { fmtDateTime, fmtNumber, fmtSom, moneyUnit, ledgerNote } from '../format.js'
 
 const KIND = { topup: 'To\'ldirish', usage: 'So\'rov', adjustment: 'Tuzatish', refund: 'Qaytarish', bonus: 'Sovg\'a', referral: 'Taklif mukofoti' }
 const STATUS = { pending: ['Kutilmoqda', 'tag--warn'], approved: ['Tasdiqlandi', 'tag--ok'], rejected: ['Rad etildi', 'tag--bad'] }
-const PRESETS = [50_000, 100_000, 250_000, 500_000]
 const LIMIT = 20
 
 export default function Billing() {
   useLocaleRefresh()
   const { freeMode } = useAuth()
-  const toast = useToast()
   const sum = useLoad(() => api.get('/portal/account/summary'), [], { refreshMs: 15_000 })
   const topups = useLoad(() => api.get('/portal/topups'), [], { refreshMs: 15_000 })
   const [offset, setOffset] = useState(0)
   const ledger = useLoad(() => api.get(`/portal/ledger?limit=${LIMIT}&offset=${offset}`), [offset], { refreshMs: 15_000 })
-  const [amount, setAmount] = useState('100000')
-  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const s = sum.data
   const last = topups.data?.items?.[0]
 
-  const submit = async (e) => {
-    e.preventDefault(); setBusy(true); setError('')
+  // The link is made on click (a one-time token for an account without Telegram yet). The tab is
+  // opened before the request, inside the click, so popup blockers let it through.
+  const openBot = async () => {
+    setBusy(true); setError('')
+    const tab = window.open('', '_blank')
     try {
-      await api.post('/portal/topups', { amount: somToMicro(amount), note })
-      toast(tr("So'rov yuborildi. Administrator tasdiqlashini kuting."))
-      setNote(''); topups.reload(); sum.reload()
-    } catch (err) { setError(err.message) } finally { setBusy(false) }
+      const { url } = await api.post('/portal/topups/bot-link', {})
+      if (tab) { tab.opener = null; tab.location.href = url } else window.location.assign(url)
+    } catch (err) {
+      if (tab) tab.close()
+      setError(err.message)
+    } finally { setBusy(false) }
   }
 
   if (freeMode) {
@@ -80,7 +81,7 @@ export default function Billing() {
             <div className="panel-head">
               <div className="panel-head__t" style={{ flex: 1 }}>
                 <h2>{tr("Hisobni to'ldirish")}</h2>
-                <p>{tr("Quyidagi ma'lumotlar asosida to'lov qilib, balansingizni to'ldiring.")}</p>
+                <p>{tr("To'lov faqat Telegram bot orqali qabul qilinadi.")}</p>
               </div>
             </div>
 
@@ -88,47 +89,36 @@ export default function Billing() {
               <div className="step-row">
                 <span className="step-no">1</span>
                 <div>
-                  <b>{tr("To'lovni amalga oshiring")}</b>
-                  <p>{tr(s?.payment_info
-                    ? tr("Quyidagi ma'lumotlar bo'yicha istalgan bank ilovasi orqali to'lov qiling va to'lov summasini kiriting.")
-                    : tr("To'lov usullari haqida administrator sizga xabar beradi. So'rovni yuborganingizdan keyin to'lovni amalga oshiring."))}</p>
+                  <b>{tr("Botni oching")}</b>
+                  <p>{tr("Tugmani bosing: to'lov boti Telegram'da ochiladi va akkauntingizni taniydi.")}</p>
                 </div>
               </div>
-              {s?.payment_info && <pre className="pay-info">{s.payment_info}</pre>}
-            </div>
-
-            <div className="step-row" style={{ marginTop: 20 }}>
-              <span className="step-no step-no--ok">2</span>
-              <div style={{ minWidth: 0 }}>
-                <b>{tr("To'ldirish so'rovini yuborish")}</b>
-                <p>{tr("To'lov qilgan summangizni va chek ma'lumotlarini kiriting.")}</p>
+              <div className="step-row">
+                <span className="step-no">2</span>
+                <div>
+                  <b>{tr("Summani tanlang")}</b>
+                  <p>{tr("Botda «Hisobni to'ldirish» tugmasini bosing. Administrator to'lov ma'lumotini shu chatga yuboradi.")}</p>
+                </div>
+              </div>
+              <div className="step-row">
+                <span className="step-no">3</span>
+                <div>
+                  <b>{tr("Chekni botga yuboring")}</b>
+                  <p>{tr("Tasdiqlangach balans avtomatik to'ldiriladi va bot sizga xabar beradi.")}</p>
+                </div>
               </div>
             </div>
 
-            <form className="form" onSubmit={submit} style={{ marginTop: 14 }}>
+            <div className="paybot-cta">
               {error && <div className="alert alert--error" role="alert">{tr(error)}</div>}
-              <div className="field">
-                <span className="field-label">{tr("To'lov summasi")}</span>
-                <div className="presets" role="group" aria-label={tr("Tez tanlash")}>
-                  {PRESETS.map((p) => (
-                    <button type="button" key={p} className={`btn btn--small ${Number(amount) === p ? 'btn--primary' : ''}`} onClick={() => setAmount(String(p))}>{fmtNumber(p)}</button>
-                  ))}
-                </div>
-              </div>
-              <label className="field">
-                <span className="sr-only">{tr("Summa, so'm")}</span>
-                <span className="suffix-field">
-                  <input className="input" type="number" min="1" step="1" required value={amount} onChange={(e) => setAmount(e.target.value)} aria-label={tr("Summa, so'm")} />
-                  <span className="suffix">{tr("so'm")}</span>
-                </span>
-                {s && <span className="hint">{tr("Eng kam summa:")} {fmtSom(s.min_topup, { currency: 'uzs' })}</span>}
-              </label>
-              <label className="field">{tr("To'lov vaqti, kartaning oxirgi raqamlari yoki chek raqami (ixtiyoriy)")} <input className="input" value={note} onChange={(e) => setNote(e.target.value)} maxLength={300} placeholder={tr("Masalan: 19-okt, 03:24, karta oxirgi 5320 yoki chek raqami...")} />
-              </label>
-              <button className="btn btn--primary btn--large" disabled={busy || !(Number(amount) > 0)}>
-                {tr(busy ? tr("Yuborilmoqda...") : <>{tr("To'ldirish so'rovini yuborish")} <IconArrowRight /></>)}
+              {s && !s.paybot?.enabled && <div className="alert" role="status">{tr("To'lov boti hozircha o'chirilgan. Yordam bo'limiga yozing.")} <Link to="/app/support">{tr("Yordam bo'limi")}</Link></div>}
+              <button type="button" className="btn btn--primary btn--large" onClick={openBot} disabled={busy || !s?.paybot?.enabled}>
+                <IconSend /> {tr(busy ? "Ochilmoqda…" : "Bot orqali to'lash")}
               </button>
-            </form>
+              {s?.paybot?.enabled && <span className="hint">{s.paybot.linked
+                ? tr("Telegram hisobingiz ulangan — bot sizni darhol taniydi.")
+                : tr("Havola 15 daqiqa amal qiladi va Telegram hisobingizni shu akkauntga bog'laydi.")}</span>}
+            </div>
           </section>
         </div>
 
@@ -166,11 +156,11 @@ export default function Billing() {
             <div className="steps-list">
               <div className="step-row">
                 <span className="step-no step-no--ok">1</span>
-                <div><b>{tr("To'lovni faqat yuqoridagi ma'lumotlar bo'yicha qiling.")}</b><p>{tr("Boshqa rekvizitlarga qilingan to'lovlar hisobga olinmaydi.")}</p></div>
+                <div><b>{tr("To'lov ma'lumotini faqat botdan oling.")}</b><p>{tr("Boshqa joydan kelgan rekvizitlarga qilingan to'lovlar hisobga olinmaydi.")}</p></div>
               </div>
               <div className="step-row">
                 <span className="step-no step-no--ok">2</span>
-                <div><b>{tr("To'lovdan so'ng, ushbu sahifa orqali so'rov yuboring.")}</b><p>{tr("To'lov summasi va chek ma'lumotlarini kiriting.")}</p></div>
+                <div><b>{tr("To'lovdan so'ng chekni botga yuboring.")}</b><p>{tr("Chek rasmi yoki fayli administratorga yetkaziladi.")}</p></div>
               </div>
               <div className="step-row">
                 <span className="step-no step-no--ok">3</span>
@@ -181,7 +171,7 @@ export default function Billing() {
 
           <section className="aside-sec aside-sec--help">
             <b>{tr("Savollaringiz bormi?")}</b>
-            <p>{tr("To'lov bilan bog'liq savollar uchun administrator bilan bog'laning.")}</p>
+            <p>{tr("To'lov bo'yicha savollarni botga yozing — administrator o'sha yerda javob beradi.")}</p>
             <Link to="/app/docs" className="btn btn--small"><IconSend /> {tr("Hujjatlarni ochish")}</Link>
           </section>
         </aside>

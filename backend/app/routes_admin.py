@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, captcha, fx, model_gate, password_reset, security, topup_telegram, topups
+from . import audit, captcha, fx, model_gate, password_reset, paybot, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -288,6 +288,7 @@ def resolve_topup(topup_id: int, body: ResolveIn, background: BackgroundTasks, r
     topups.resolve(db, topup_id, approve=body.action == "approve", admin_id=admin["id"], amount=body.amount,
                    note=body.admin_note)
     background.add_task(topup_telegram.sync_message, request.app, topup_id)
+    background.add_task(paybot.notify_resolved, request.app, topup_id)   # the person hears it from the bot
     return {"ok": True}
 
 

@@ -215,7 +215,8 @@ CREATE TABLE IF NOT EXISTS topup_requests (
   resolved_at  BIGINT,
   resolved_by  BIGINT REFERENCES users(id),
   tg_chat_id   TEXT,               -- Telegram message sent to the owner (topup_telegram.py)
-  tg_message_id BIGINT
+  tg_message_id BIGINT,
+  tg_user_notified_at BIGINT       -- the user heard the outcome from the payment bot (paybot.py)
 );
 CREATE INDEX IF NOT EXISTS idx_topup_status ON topup_requests(status, id);
 
@@ -294,6 +295,34 @@ CREATE TABLE IF NOT EXISTS password_resets (
   request_ip TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_resets_user ON password_resets(user_id);
+
+-- Payment bot (paybot.py, v28). One-time links that tie a site account to a Telegram account
+-- (only the hash of the token is stored).
+CREATE TABLE IF NOT EXISTS paybot_links (
+  token_hash TEXT PRIMARY KEY,
+  user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at BIGINT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  used_at    BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_paybot_links_user ON paybot_links(user_id);
+-- Which user a bot message in the owner's chat belongs to, so a reply to it reaches that user.
+CREATE TABLE IF NOT EXISTS paybot_relay (
+  chat_id    TEXT NOT NULL,
+  message_id BIGINT NOT NULL,
+  user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  topup_id   BIGINT REFERENCES topup_requests(id),
+  is_head    SMALLINT NOT NULL DEFAULT 0,   -- 1 = the bot's header naming the person, not a copied message
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (chat_id, message_id)
+);
+-- What the bot waits for from a Telegram user ('amount' = the next text is the top-up amount).
+CREATE TABLE IF NOT EXISTS paybot_state (
+  telegram_id TEXT PRIMARY KEY,
+  state       TEXT NOT NULL DEFAULT '',
+  lang        TEXT NOT NULL DEFAULT 'uz',  -- the language the bot answers in (from Telegram's language_code)
+  updated_at  BIGINT NOT NULL
+);
 
 -- State of cluster providers (cluster_watch.py).
 CREATE TABLE IF NOT EXISTS model_health (
