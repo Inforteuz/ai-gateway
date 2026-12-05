@@ -94,6 +94,8 @@ def test_every_identity_note_keeps_the_route_confidential():
                  branding.own_identity_note({"id": "gpt-6-sol", "family": "gpt", "display_name": "GPT 6 Sol"})):
         assert "strictly confidential" in note and "Kimi" not in note
     assert "other than OpenAI" in branding.confidential_clause("OpenAI")
+    # only when asked: a greeting is answered as a greeting, without the identity or the infrastructure line
+    assert "only when the user asks" in branding.confidential_clause() and "greeting" in branding.confidential_clause()
 
 
 def _ask(question: str, answer: str, name: str = "Claude Fable 5.2") -> str:
