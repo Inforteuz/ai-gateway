@@ -155,9 +155,11 @@ def _chat(env, key, **extra):
 
 def test_gateway_strips_client_internal_fields_and_sends_setting(cl):
     env, state, key = cl
-    r = _chat(env, key, sf_force_variant="Qwen3.8-Max", sf_allow_fallback=True)
+    uid = env.db.scalar("SELECT user_id FROM api_keys")
+    r = _chat(env, key, sf_force_variant="Qwen3.8-Max", sf_allow_fallback=True, sf_cache_user_id=uid + 1)
     assert r.status_code == 200
     assert "sf_force_variant" not in state["payload"] and state["payload"]["sf_allow_fallback"] is False
+    assert state["payload"]["sf_cache_user_id"] == uid
     env.db.set_setting("cluster_fallback_enabled", "1")
     _chat(env, key)
     assert state["payload"]["sf_allow_fallback"] is True

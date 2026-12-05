@@ -5,9 +5,9 @@ browser tab and takes 8-40 seconds. When the same question repeats (doc
 examples, test requests, short questions with the same system prompt),
 answering from the cache saves both the server and the provider's daily quota.
 
-The cache KEY is a full hash of the prompt, including the system prompt,
-history and attachments. So "same key" means "same request": another user's
-answer cannot come back by accident.
+The cache KEY hashes the prompt, including the system prompt, history and
+attachments. Gateway requests include the authenticated account in the key,
+so an identical prompt from a different account has a separate cache entry.
 
 Key properties:
 

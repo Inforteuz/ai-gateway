@@ -1451,6 +1451,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
             payload["sf_disable_response_cache"] = getattr(request.state, "agent_protocol", False) or ticket.agent
+            if endpoint == "chat/completions":
+                payload["sf_cache_user_id"] = ticket.key["user_id"]
             variant = catalog.forced_variant(model["id"])
             if variant:
                 payload["sf_force_variant"] = variant

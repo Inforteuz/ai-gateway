@@ -116,6 +116,7 @@ class ChatCompletionRequest(BaseModel):
     sf_force_variant: Optional[str] = None
     sf_public_model: Optional[str] = None
     sf_disable_response_cache: bool = False
+    sf_cache_user_id: Optional[int] = Field(default=None, gt=0)
     sf_catalog_name: Optional[str] = Field(default=None, max_length=200)
     sf_model_policy: Optional[dict] = None
     # sf_stand_in: the cluster model behind the catalog model's fallback. Used when
@@ -962,6 +963,7 @@ async def chat_completions(req: ChatCompletionRequest, request: Request):
                         # Their answers and policy revisions must never collide.
                         "public_model": req.sf_public_model,
                         "model_policy": req.sf_model_policy,
+                        "user_id": req.sf_cache_user_id,
                         "allow_fallback": req.sf_allow_fallback,
                     })
                 hit = cache.get(cache_key)

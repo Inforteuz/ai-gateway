@@ -23,6 +23,17 @@ def test_public_model_and_policy_isolate_cache_entries(cluster_client):
     assert not changed.json()["cached"]
 
 
+def test_response_cache_is_scoped_to_the_authenticated_account(cluster_client):
+    request = {"model": "gemini", "messages": MSG}
+    first, _ = cluster_client(["first"], {**request, "sf_cache_user_id": 1})
+    assert not first.json()["cached"]
+    second, bal = cluster_client(["second"], {**request, "sf_cache_user_id": 2})
+    assert not second.json()["cached"] and len(bal.prompts) == 1
+    repeat, bal = cluster_client([], {**request, "sf_cache_user_id": 1})
+    assert repeat.json()["cached"] and not bal.prompts
+    assert repeat.json()["choices"][0]["message"]["content"] == "first"
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_tool_retry_recovered_and_observable(cluster_client, monkeypatch, stream):
     measured = metrics.Metrics()
