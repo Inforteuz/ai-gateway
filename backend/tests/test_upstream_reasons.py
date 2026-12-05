@@ -76,3 +76,45 @@ def test_the_stand_in_answers_a_model_the_provider_dropped(env):
     assert r.json()["choices"][0]["message"]["content"] == "from-reserve"
     failed = env.db.one("SELECT error FROM usage_logs WHERE user_id=? AND status_code<>200 ORDER BY id LIMIT 1", (uid,))
     assert failed is None or failed["error"].endswith(":catalog")
+
+
+_MAXAI_FULL = ('MaxAI upstream 400: {"code":10117,"detail":"MaxAI is at capacity right now. Upgrade for '
+               'uninterrupted access, or try again later.","status":"FAIL"}')
+
+
+def test_a_provider_at_capacity_is_busy_not_a_refusal():
+    # 2026-12-05: MaxAI answered 107 requests in two days with 400 code 10117 "at capacity";
+    # GPT 5.6 Terra/Sol users whose request reached it got upstream_rejected instead of the next stand-in.
+    assert upstream_reason(_body(_MAXAI_FULL)) == "busy"
+    status, code, _, headers, _ = upstream_error(httpx.Response(400), _body(_MAXAI_FULL))
+    assert (status, code) == (503, "model_busy")
+    assert headers == {"Retry-After": "15"}
+
+
+def test_the_stand_in_answers_when_the_provider_is_at_capacity(env):
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        if body["model"] == "maxai/gpt-busy":
+            return JSONResponse({"error": {"message": _MAXAI_FULL}}, status_code=400)
+        return {"model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-reserve"},
+                                                     "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_share": "0", "claude_real_hourly_cap": "0"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "gpt-busy", upstream="maxai/gpt-busy", provider="omni")
+    add_model(env, "gpt-busy-zaxira", upstream="chatgpt/gpt-busy", provider="omni", listed=0)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='gpt-busy-zaxira' WHERE id='gpt-busy'")
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "gpt-busy", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-reserve"
+    failed = env.db.one("SELECT error FROM usage_logs WHERE user_id=? AND status_code<>200 ORDER BY id LIMIT 1", (uid,))
+    assert failed is None or failed["error"] == "upstream_400:model_busy:busy"

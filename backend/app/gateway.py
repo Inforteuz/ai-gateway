@@ -407,6 +407,11 @@ _PROVIDER_SIDE_400 = re.compile(
     # available in the active live catalog". The row's own stand-in can still answer it.
     r"|not available in the active live catalog|add credits to continue", re.I)
 
+# Provider 400s that only say it is full right now (2026-12-05: MaxAI answered 107 requests in two days
+# with 400 code 10117 "MaxAI is at capacity right now"; 10 GPT 5.6 users got upstream_rejected).
+# Busy, not refused: the stand-in answers, as after a 503.
+_PROVIDER_BUSY_400 = re.compile(r"\b(at|over) capacity\b", re.I)
+
 # Why the provider refused a request, for the usage log only (2026-12-05: 42 Sonnet 5 rejections
 # read as one code; 37 were an image labelled with the wrong type, 6 a picture it could not read).
 _UPSTREAM_REASONS = (
@@ -415,6 +420,7 @@ _UPSTREAM_REASONS = (
     ("catalog", re.compile(r"not available in the active live catalog|model .{0,60}(not found|does not exist|not supported)"
                            r"|unknown model|invalid model", re.I)),
     ("provider", _PROVIDER_SIDE_400),
+    ("busy", _PROVIDER_BUSY_400),
     ("tools", re.compile(r"\btools?\b|function call|tool_use|tool_result", re.I)),
     ("safety", re.compile(r"safety|content policy|content filter|flagged", re.I)),
 )
@@ -453,6 +459,9 @@ def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, 
         # context beta header"). Retryable: the model's stand-in answers instead of a 400.
         uz, en = upstream_errors.MESSAGES["upstream_error"]
         return 502, "upstream_error", uz, headers, en
+    if st == 400 and not localized and _PROVIDER_BUSY_400.search(message):
+        uz, en = upstream_errors.MESSAGES["model_busy"]
+        return 503, "model_busy", uz, headers or {"Retry-After": "15"}, en
     if st in (400, 404, 413, 422):
         if not localized:
             code = "context_length_exceeded" if "context length" in message.lower() else "upstream_rejected"
