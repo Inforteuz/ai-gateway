@@ -20,8 +20,8 @@ def fresh_balance():
     capacity._kimi_balance["acc"] = capacity._kimi_web_balance["acc"] = 0
 
 
-def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
-    calls = {"models": [], "system": [], "effort": []}
+def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True, balance_som=1000):
+    calls = {"models": [], "system": [], "effort": [], "max_tokens": []}
     ext = FastAPI()
 
     @ext.post("/v1/chat/completions")
@@ -29,6 +29,7 @@ def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
         body = await request.json()
         calls["models"].append(body.get("model"))
         calls["effort"].append(body.get("reasoning_effort"))
+        calls["max_tokens"].append(body.get("max_tokens"))
         first = body["messages"][0]
         calls["system"].append(first.get("content") if first.get("role") == "system" else "")
         if body.get("model", "").startswith("kimi-coding/") and kimi_status != 200:
@@ -50,7 +51,7 @@ def _env(env, *, share="70", cap="30", kimi_status=200, kimi_row=True):
                   display="Kimi (zaxira)", price_in=1, price_out=1)
     with env.db.tx() as c:
         c.execute("UPDATE models SET family='claude' WHERE id IN ('claude-sonnet-5-5', 'claude-kimi-zaxira')")
-    key, _ = add_key(env, add_user(env, balance_som=1000))
+    key, _ = add_key(env, add_user(env, balance_som=balance_som))
     return calls, key
 
 
@@ -339,6 +340,43 @@ def test_models_advertises_the_effective_claude_output_cap(env, setting, expecte
     advertised = {row["id"]: row["max_output_tokens"] for row in response.json()["data"]}
     assert advertised["claude-sonnet-5-5"] == expected
     assert advertised["general-fixture"] == 16384
+
+
+def test_terminal_high_keeps_effort_and_uses_the_larger_advertised_cap(env):
+    calls, key = _env(env, share="0", cap="0", balance_som=5000)
+    name = "claude-sonnet-5-5"
+    headers = {**bearer(key), "User-Agent": "opencode-fixture"}
+    body = {"model": name, "max_tokens": 64000, "reasoning_effort": "high",
+            "messages": [{"role": "user", "content": "Review the tool result."}]}
+
+    assert env.client.post("/v1/chat/completions", headers=headers, json=body).status_code == 200
+    assert calls["effort"][-1] == "high" and calls["max_tokens"][-1] == 64000
+    models = env.client.get("/v1/models", headers=headers).json()["data"]
+    assert next(row["max_output_tokens"] for row in models if row["id"] == name) == 64000
+
+    default_turn = {k: v for k, v in body.items() if k not in ("max_tokens", "reasoning_effort")}
+    assert env.client.post("/v1/chat/completions", headers=headers, json=default_turn).status_code == 200
+    assert calls["effort"][-1] == "low"
+    assert calls["max_tokens"][-1] == env.db.setting_int("default_max_tokens")
+
+
+def test_codex_uses_the_higher_gpt_limit_with_no_explicit_output_size(env):
+    calls, key = _env(env, share="0", cap="0")
+    add_model(env, "gpt-agent-fixture", upstream="chatgpt/gpt-6.1-terra", provider="omni")
+    headers = {**bearer(key), "User-Agent": "codex-fixture"}
+    body = {"model": "gpt-agent-fixture", "reasoning": {"effort": "high"}, "input": "Review the result."}
+    assert env.client.post("/v1/responses", headers=headers, json=body).status_code == 200
+    assert calls["max_tokens"] == [32768] and calls["effort"] == ["high"]
+
+
+def test_implicit_cli_limit_can_use_the_normal_ceiling_on_a_small_balance(env):
+    calls, key = _env(env, share="0", cap="0")
+    headers = {**bearer(key), "User-Agent": "codex-fixture"}
+    body = {"model": "claude-sonnet-5-5", "reasoning": {"effort": "high"}, "input": "Review the result."}
+    response = env.client.post("/v1/responses", headers=headers, json=body)
+    assert response.status_code == 200
+    assert calls["max_tokens"] == [32000] and calls["effort"] == ["high"]
+    assert env.db.scalar("SELECT COUNT(*) FROM reservations") == 0
 
 
 @pytest.mark.parametrize("asked, sent", [("high", "low"), ("medium", "low"), ("low", "low"), ("none", "none"), (None, "low")])

@@ -9,8 +9,8 @@ PREFIX_MIN_CHARS = 4096
 COUNT_LIMIT = 100_000_000
 
 
-def is_agent(client, body, translated=False):
-    return client in AGENT_CLIENTS or (translated and bool(body.get("tools")))
+def is_agent(client, body):
+    return client in AGENT_CLIENTS or (bool(body.get("tools")) and body.get("tool_choice") != "none")
 
 
 def _session_value(value):

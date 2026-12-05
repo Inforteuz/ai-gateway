@@ -10,6 +10,10 @@ Each setting takes a comma-separated list of exact `provider:upstream_name` sele
 - `SF_PROMPT_CACHE_ANTHROPIC_ROUTES` enables Anthropic-style `cache_control` on Chat Completions-compatible routes that support it. With a sufficiently long agent prefix and no client breakpoints, the gateway marks the initial system or tool prefix for ephemeral caching.
 - An empty list keeps the corresponding hints off. Test a cold request and a repeat on the same route and key. Cache counters are measured separately from the charge calculated at the current catalog tariff.
 
+## Agent reasoning and output limits
+
+Agent requests that choose `high` keep it on Claude routes. Supported Claude agent routes have a 64,000-token output ceiling. GPT 5/6 and Kimi Code agent routes have a 32,768-token ceiling. An omitted Responses output limit can use the regular ceiling if the higher hold exceeds the wallet, key limit, or daily quota.
+
 ## Compact at the client
 
 Set the context window to the actual limit of the selected model. Enable automatic compaction in OpenCode. For a custom Codex provider, set `model_providers.<id>.capabilities.remote_compaction = "unsupported"` to use local compaction. Claude Code can use the token-count endpoint and the Anthropic context-limit error to compact and resend.

@@ -702,11 +702,20 @@ async def _log_rejection(state, key: dict, request_id: str, endpoint: str, ctx: 
         pass  # the client must get a proper response even if reporting fails
 
 
-def _max_output_tokens(model, settings) -> int:
+def _max_output_tokens(model, settings, *, agent=False) -> int:
     hard_max = int(settings["max_max_tokens"])
+    knobs = []
     if capacity.claude_family(model):
+        knobs.append("claude_max_tokens")
+        if agent and capacity.on_subscription(model):
+            knobs.append("claude_agent_max_tokens")
+    elif agent and model["provider"] == "omni":
+        route = str(model.get("upstream_name") or "")
+        if route.startswith(("gpt-5", "gpt-6", "chatgpt/gpt-5", "chatgpt/gpt-6", "kimi-coding/k3.1-pro")):
+            knobs.append("agent_max_tokens")
+    for knob in knobs:
         try:
-            return max(hard_max, int(settings.get("claude_max_tokens") or 0))
+            hard_max = max(hard_max, int(settings.get(knob) or 0))
         except ValueError:
             pass
     return hard_max
@@ -833,7 +842,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             raise model_gate.refusal(gate)
     route_meta = {}
     agent = endpoint == "chat/completions" and prompt_cache.is_agent(
-        attribution.client_name(request.headers), body, getattr(request.state, "agent_protocol", False))
+        attribution.client_name(request.headers), body)
     cache_session = prompt_cache.session_hint(request.headers, body, agent=agent)
     affinity = capacity.session_affinity(cache_session, key["id"], public_id) if not force_model else None
     est_prompt = estimate_prompt_tokens(body)
@@ -962,7 +971,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if quota is not None and quota.exhausted:
             raise free_limit_error(quota)
     default_max = int(settings["default_max_tokens"])
-    hard_max = _max_output_tokens(model, settings)
+    hard_max = _max_output_tokens(model, settings, agent=agent)
     requested = body.get("max_tokens", body.get("max_completion_tokens"))
     # The Responses API's own default for an omitted max_output_tokens is "up to the model's limit";
     # Codex never sends it. With the generic 4096 default a thinking model spent the whole budget on
@@ -1006,11 +1015,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
                 and str(model.get("upstream_name") or "").startswith("kimi-coding/")):
             body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "low"}
             reasoning = "low"
-        # Real Claude rows think at most at `claude_effort_cap` (owner's call 2026-12-04). A Claude
-        # Desktop turn at "medium" spent 14 862 of 16 384 output tokens thinking: 165 s before the
-        # first visible word. A lower level the client asked for is kept.
+        # Keep the fast default for routine turns. An agent that explicitly
+        # picked high needs the reasoning depth for its tool plan.
         cap = (settings.get("claude_effort_cap") or "").strip().lower()
-        if cap in _EFFORT_RANK and capacity.claude_family(model):
+        if cap in _EFFORT_RANK and capacity.claude_family(model) and not (agent and reasoning == "high"):
             asked = {"think": "medium", "model": "", "": ""}.get(reasoning, reasoning)
             if not asked or _EFFORT_RANK.get(asked, 99) > _EFFORT_RANK[cap]:
                 body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": cap}
@@ -1045,7 +1053,7 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         n = body.get("n")
         count = min(ext_media.MAX_IMAGES, n) if type(n) is int and n > 0 else 1
         hold_out = max(hold_out, IMAGE_USAGE_TOKENS * count)
-    hold = billing.cost_for(est_prompt, price_in) + billing.cost_for(hold_out, price_out)
+    prompt_hold = billing.cost_for(est_prompt, price_in)
 
     # Concurrent requests per key. The local counter is checked and taken with no await in between
     # (atomic within this process); reserve() repeats the check in the database across processes.
@@ -1060,12 +1068,27 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         if quota_limit > 0 and await run_in_threadpool(billing.has_deposit, db, key["user_id"]):
             quota_limit = 0
     admitted = False
-    try:
-        reserved = await run_in_threadpool(
+
+    async def reserve_output(output):
+        return await run_in_threadpool(
             billing.reserve, db, request_id=request_id, user_id=key["user_id"], key_id=key["id"], model=billing_model["id"],
-            amount=hold, tokens=est_prompt + hold_out, free=bool(key["free"]), monthly_limit=key["monthly_limit"],
-            owner=state.instance_id, ttl=reservation_ttl(cfg), max_concurrent=cfg.per_key_concurrent,
-            quota_limit=quota_limit, quota_models=billing.free_limit_models(settings))
+            amount=prompt_hold + billing.cost_for(output, price_out), tokens=est_prompt + output,
+            free=bool(key["free"]), monthly_limit=key["monthly_limit"], owner=state.instance_id,
+            ttl=reservation_ttl(cfg), max_concurrent=cfg.per_key_concurrent, quota_limit=quota_limit,
+            quota_models=billing.free_limit_models(settings))
+
+    try:
+        try:
+            reserved = await reserve_output(hold_out)
+        except billing.BillingError as exc:
+            normal_limit = _max_output_tokens(model, settings)
+            budget_codes = ("insufficient_balance", "key_limit_reached", "free_daily_limit")
+            if not output_unlimited or max_out <= normal_limit or exc.code not in budget_codes:
+                raise
+            # An implicit limit can use the regular ceiling when the wallet or
+            # key cannot cover the larger one. No request has reached the model.
+            max_out = normal_limit
+            reserved = await reserve_output(max_out)
         admitted = True
     except billing.FreeQuotaExceeded as e:
         raise free_limit_error(e.quota)
@@ -2136,18 +2159,19 @@ async def list_models(request: Request):
     sunset = (s.get("legacy_models_sunset") or "").strip()
     unavailable = await run_in_threadpool(model_gate.states, db, rows, s)
     by_id = {r["id"]: r for r in rows}
+    agent = attribution.client_name(request.headers) in prompt_cache.AGENT_CLIENTS
     data = []
     # Directions (model-free/core/code/pro): with the primary row's price, capabilities and privacy terms
     for d in directions.DIRECTIONS.values():
         if d.primary in by_id:
             row = by_id[d.primary]
-            m = catalog.openai_model(row, _max_output_tokens(row, s), free=free, maintenance=maintenance, health=health,
+            m = catalog.openai_model(row, _max_output_tokens(row, s, agent=agent), free=free, maintenance=maintenance, health=health,
                                      local_outage_cover=local_outage_cover, unavailable=unavailable)
             m.update(id=d.id, display_name=d.title, description=d.summary, replaces=list(d.replaces))
             m["maintenance"] = d.id in maintenance or m["maintenance"]
             data.append(m)
     for r in rows:
-        m = catalog.openai_model(r, _max_output_tokens(r, s), free=free, maintenance=maintenance, health=health,
+        m = catalog.openai_model(r, _max_output_tokens(r, s, agent=agent), free=free, maintenance=maintenance, health=health,
                                      local_outage_cover=local_outage_cover, unavailable=unavailable)
         rep = directions.replacement(r["id"])
         if rep:
