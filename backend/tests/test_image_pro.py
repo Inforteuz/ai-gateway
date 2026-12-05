@@ -115,11 +115,7 @@ def test_cluster_upscales_when_asked(monkeypatch):
         return b"\xff\xd8" + data
     monkeypatch.setattr(video_post, "upscale_image", fake_upscale)
 
-    class _Bal:
-        async def execute(self, **kw):
-            return "", "gemini", None, [("image/png", base64.b64encode(PNG).decode())]
     monkeypatch.setattr(cluster_server.cfg, "API_KEY", "")
-    monkeypatch.setattr(cluster_server.app.state, "balancer", _Bal(), raising=False)
 
     seen = []
 
