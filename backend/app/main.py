@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import billing, branding, fastpath, fx, model_probe, pelican
+from . import access_log, billing, branding, fastpath, fx, model_probe, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
 from . import avatar, image_jobs, notifications, support, videos
 from . import topup_telegram
@@ -59,6 +59,7 @@ async def _lease_loop(app: FastAPI) -> None:
 
 def create_app(config: Config | None = None, http_client: httpx.AsyncClient | None = None) -> FastAPI:
     config = config or Config()
+    access_log.configure()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
