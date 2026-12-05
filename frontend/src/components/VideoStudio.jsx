@@ -1,10 +1,11 @@
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
-import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { fmtSom } from '../format.js'
+import { activityOf, clearUnseen, kickActivity, useMediaActivity } from '../mediaActivity.js'
 import { IconRefresh, IconVideo, IconSliders } from './icons.jsx'
-import { Developing, RevealVideo } from './MediaReveal.jsx'
+import { Developing, ExpandButton, MediaViewer, RevealVideo } from './MediaReveal.jsx'
 
 /**
  * Playground video tab: the same jobs as POST /v1/videos, through the portal session
@@ -34,9 +35,10 @@ function Elapsed({ since }) {
   return <b>{Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}</b>
 }
 
-// A clip takes about a minute (Pro longer, a 5-second model a few minutes): the developing stage
-// is paced on this
-const EXPECTED_MS = 75_000
+// A clip takes about a minute and a half: the developing stage is paced on this until the
+// activity poller brings the model's own recent render time (mediaActivity.js)
+const EXPECTED_MS = 100_000
+const clipSrc = (job) => (job.hasClip ? `/portal/playground/media/${job.id}/content` : `/portal/playground/videos/${job.id}/content`)
 
 /** A server history row as a job card. */
 const fromServer = (m) => ({
@@ -44,24 +46,29 @@ const fromServer = (m) => ({
   withImage: m.edited, created_at: m.created_at, cost: m.cost, hasClip: m.has_clip, error: m.error || null, server: true,
 })
 
-function JobCard({ job, name, onRetry, onRemove, busy }) {
+function JobCard({ job, name, live, onRetry, onRemove, onOpen, busy }) {
   useLocaleRefresh()
   // A Playground clip is kept with the history; older ones only as the day-long job file
-  const src = job.hasClip ? `/portal/playground/media/${job.id}/content` : `/portal/playground/videos/${job.id}/content`
+  const src = clipSrc(job)
   const portrait = job.size === '720x1280'
+  // The countdown runs from the moment the clip started rendering, at the model's usual pace
+  const queued = (live?.status || job.status) === 'queued'
+  const since = (live?.started_at || job.created_at) * 1000
+  const expected = live?.eta_seconds ? live.eta_seconds * 1000 : EXPECTED_MS
   return (
     <article className={`vs-card vs-card--${job.status}`}>
       {job.status === 'completed' ? (
-        <div className="vs-media"><RevealVideo src={src} fresh={job.fresh} portrait={portrait} /></div>
+        <div className="vs-media">
+          <RevealVideo src={src} fresh={job.fresh} portrait={portrait} />
+          <ExpandButton onClick={() => onOpen(job)} />
+        </div>
       ) : job.status === 'failed' ? (
         <div className={`vs-stage ${portrait ? 'is-portrait' : ''}`}>
           <p className="vs-error" role="alert">{tr('Video yaratilmadi.')} {tr('Pul yechilmadi.')}</p>
         </div>
       ) : (
-        <Developing sinceMs={job.created_at * 1000} expectedMs={EXPECTED_MS} shape={portrait ? 'is-portrait' : ''}>
-          <span className="vs-bar" aria-hidden="true" />
-          <span>{job.status === 'queued' ? tr('Navbatda') : tr('Tayyorlanmoqda')} <Elapsed since={job.created_at} /></span>
-          <small>{tr('O‘rtacha 1 daqiqa')}</small>
+        <Developing sinceMs={since} expectedMs={expected} queued={queued} shape={portrait ? 'is-portrait' : ''}>
+          <span>{queued ? tr('Navbatda') : tr('Tayyorlanmoqda')} <Elapsed since={job.created_at} /></span>
         </Developing>
       )}
       <div className="vs-meta">
@@ -93,9 +100,27 @@ export default function VideoStudio({ models, userId, onCharged }) {
   const [jobs, setJobs] = useState(() => loadJobs(storeKey))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [viewing, setViewing] = useState(null)    // the job open in the viewer
   const fileRef = useRef(null)
   const promptRef = useRef(null)
   const current = models.find((m) => m.id === model) || models[0]
+  const activity = useMediaActivity()
+  const jobsRef = useRef(jobs)
+  jobsRef.current = jobs
+  const [search, setSearch] = useSearchParams()
+  const openId = search.get('open')
+
+  // Looking at the clips clears the Playground badge for them
+  useEffect(() => { clearUnseen('video') }, [activity.unseen.length])
+  // ?open=<id> (the "ready" alert): that clip in the viewer as soon as the list has it
+  useEffect(() => {
+    if (!openId) return
+    const job = jobs.find((j) => j.id === openId)
+    if (!job || job.status !== 'completed') return
+    setViewing(job)
+    setSearch((prev) => { const next = new URLSearchParams(prev); next.delete('open'); return next }, { replace: true })
+  }, [openId, jobs, setSearch])
+  const closeViewer = useCallback(() => setViewing(null), [])
 
   useEffect(() => { saveJobs(storeKey, jobs) }, [jobs, storeKey])
   // The account's history from the server; jobs this browser knows that the server does not
@@ -126,8 +151,14 @@ export default function VideoStudio({ models, userId, onCharged }) {
           const r = await api.get(`/portal/playground/videos/${vid}`)
           const done = r.status === 'completed'
           // fresh: finished while the page is open, so the card plays the reveal (blurred -> sharp)
+          const before = jobsRef.current.find((j) => j.id === vid)
           setJobs((list) => list.map((j) => (j.id === vid ? { ...j, status: r.status, error: r.error?.message || null,
             ...(done ? { fresh: true, hasClip: j.server ? true : j.hasClip } : {}) } : j)))
+          // A clip that finishes while the user watches this page opens in the viewer by itself
+          if (done && before && before.status !== 'completed' && !document.hidden) {
+            const finished = { ...before, status: 'completed', fresh: true, hasClip: before.server ? true : before.hasClip }
+            setViewing((open) => open || finished)
+          }
           if (r.status === 'completed' || r.status === 'failed') onCharged?.()
         } catch { /* a missed poll is retried */ }
       }
@@ -157,6 +188,7 @@ export default function VideoStudio({ models, userId, onCharged }) {
         size: body.size, withImage: Boolean(body.input_reference), server: true,
         created_at: r.created_at || Math.round(Date.now() / 1000) }
       setJobs((list) => [job, ...list.filter((j) => j.id !== replaces)].slice(0, KEEP))
+      kickActivity()
       onCharged?.()
       return true
     } catch (err) {
@@ -212,6 +244,11 @@ export default function VideoStudio({ models, userId, onCharged }) {
   const needsImage = takesImage && current?.capabilities?.video_image_required === true
   const imageKind = current?.capabilities?.video_image_kind
   const seconds = current?.capabilities?.video_seconds || 8
+  // A picture chosen for another model stays visible: it is never dropped without a word
+  // (2026-12-05: a first frame picked, then a text-only model chosen, and the clip ignored it)
+  const orphan = Boolean(image) && !takesImage
+  const imageModel = orphan ? models.find((m) => m.capabilities?.video_image_input && m.capabilities?.video_image_kind !== 'reference')
+    || models.find((m) => m.capabilities?.video_image_input) : null
   return (
     <div className="vs">
       <form className="vs-form" onSubmit={create}>
@@ -247,8 +284,19 @@ export default function VideoStudio({ models, userId, onCharged }) {
             : <button type="button" className="btn btn--small" onClick={() => fileRef.current?.click()}>{tr('Rasm tanlash')}</button>}
           <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={pickImage} />
         </div>}
+        {orphan && (
+          <div className="vs-orphan" role="alert">
+            <div className="vs-thumb"><img src={image.dataUrl} alt="" />
+              <p>{tr('Bu model rasmni qabul qilmaydi: video faqat tasvir bo‘yicha yaratiladi.')}</p></div>
+            <div className="vs-orphan__actions">
+              {imageModel && <button type="button" className="btn btn--small btn--primary" onClick={() => setModel(imageModel.id)}>
+                {tr('{name} bilan yaratish', { name: imageModel.display_name || imageModel.id })}</button>}
+              <button type="button" className="btn btn--small btn--ghost" onClick={() => setImage(null)}>{tr('Rasmsiz davom etish')}</button>
+            </div>
+          </div>
+        )}
         {error && <div className="pg-error" role="alert">{error}{/402|mablag|balance/i.test(error) && <> <Link to="/app/billing">{tr('Hisobni to‘ldirish')}</Link></>}</div>}
-        <button type="submit" className="btn btn--primary" disabled={busy || !prompt.trim() || (needsImage && !image)}>
+        <button type="submit" className="btn btn--primary" disabled={busy || !prompt.trim() || (needsImage && !image) || orphan}>
           {busy ? tr('Yuborilmoqda…') : <>{tr('Video yaratish')} · {fmtSom(price)}</>}
         </button>
         <small className="dim">{seconds === 8
@@ -259,8 +307,12 @@ export default function VideoStudio({ models, userId, onCharged }) {
         <div className="vs-head"><span className="vs-head__tile" aria-hidden="true"><IconVideo /></span><b>{tr('Videolar')}</b>{jobs.length > 0 && <small>{jobs.length}</small>}</div>
         {jobs.length === 0
           ? <div className="vs-empty"><span className="pg-hero" aria-hidden="true"><IconVideo /></span>{tr('Tasvir yozing — tayyor klip shu yerda paydo bo‘ladi.')}</div>
-          : jobs.map((j) => <JobCard key={j.id} job={j} name={nameOf(j)} onRetry={retry} onRemove={remove} busy={busy} />)}
+          : jobs.map((j) => <JobCard key={j.id} job={j} name={nameOf(j)} live={activityOf(activity, j.id)}
+              onRetry={retry} onRemove={remove} onOpen={setViewing} busy={busy} />)}
       </section>
+      <MediaViewer onClose={closeViewer} media={viewing && {
+        kind: 'video', src: clipSrc(viewing), prompt: viewing.prompt, portrait: viewing.size === '720x1280', download: `${viewing.id}.mp4`,
+      }} />
     </div>
   )
 }

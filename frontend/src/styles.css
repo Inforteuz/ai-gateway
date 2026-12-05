@@ -4085,3 +4085,77 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 @media (max-width: 640px) {
   .price-bar__rate { flex-basis: 100%; }
 }
+
+/* Playground results, 2026-12-05: a progress figure while it renders, a viewer when it is done,
+   and a word when a chosen picture would not reach the model (components/MediaReveal.jsx). */
+.vs-progress { position: relative; display: block; width: 100%; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.vs-progress > span {
+  position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--primary);
+  transition: width 0.5s linear;
+}
+.vs-develop.is-near .vs-progress > span { background: linear-gradient(90deg, var(--primary), var(--violet)); }
+.vs-eta { display: inline-flex; align-items: baseline; gap: 8px; }
+.vs-eta b { font: 650 1.05rem var(--font-mono); color: var(--fg); margin: 0; font-variant-numeric: tabular-nums; }
+.vs-eta small { color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+
+.vs-media { position: relative; }
+.vs-media__open { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.vs-media__open:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.vs-expand {
+  position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 10px;
+  display: grid; place-items: center; border: 1px solid color-mix(in srgb, #fff 30%, transparent);
+  background: color-mix(in srgb, #000 55%, transparent); color: #fff; cursor: pointer;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  opacity: 0.85; transition: opacity 0.15s ease, background 0.15s ease;
+}
+.vs-expand svg { width: 18px; height: 18px; }
+.vs-expand:hover, .vs-expand:focus-visible { opacity: 1; background: color-mix(in srgb, #000 75%, transparent); }
+.vs-expand:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+.vs-orphan {
+  display: grid; gap: 10px; padding: 12px; border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, transparent); background: var(--amber-wash);
+}
+.vs-orphan .vs-thumb p { margin: 0; font-size: 0.85rem; line-height: 1.45; color: var(--fg); }
+.vs-orphan__actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.mv {
+  position: fixed; inset: 0; z-index: 120; display: grid; place-items: center; padding: 24px;
+  background: color-mix(in srgb, #000 82%, transparent); animation: mv-in 0.18s ease-out;
+}
+.mv__frame {
+  display: grid; gap: 0; width: min(1100px, 100%); max-height: calc(100vh - 48px);
+  border-radius: var(--radius-lg); overflow: hidden; background: #000; box-shadow: var(--shadow-lg);
+}
+.mv__frame.is-portrait { width: min(460px, 100%); }
+.mv__media { display: block; width: 100%; max-height: calc(100vh - 140px); object-fit: contain; background: #000; }
+.mv__bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px;
+  background: var(--bg-elev); color: var(--fg);
+}
+.mv__bar p {
+  margin: 0; font-size: 0.88rem; line-height: 1.4; color: var(--fg-muted); min-width: 0;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.mv__actions { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.mv__x {
+  width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg-elev);
+  color: var(--fg); display: grid; place-items: center; cursor: pointer;
+}
+.mv__x svg { width: 18px; height: 18px; }
+.mv__x:hover { background: var(--bg-sunken); }
+.mv__x:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@keyframes mv-in { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 640px) {
+  .mv { padding: 0; }
+  .mv__frame, .mv__frame.is-portrait { width: 100%; max-height: 100vh; border-radius: 0; }
+  .mv__media { max-height: calc(100vh - 72px); }
+}
+@media (prefers-reduced-motion: reduce) { .mv { animation: none; } .vs-progress > span { transition: none; } }
+
+.ma-alert.is-failed .sc-alert__ico { background: var(--danger-wash); color: var(--danger); }
+.ma-alert__more { color: var(--fg-subtle); font-size: 0.8rem; }
+.ma-alert__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mv video.mv__media { aspect-ratio: 16 / 9; }
+.mv__frame.is-portrait video.mv__media { aspect-ratio: 9 / 16; }
+.vs-row { flex-wrap: wrap; row-gap: 4px; }

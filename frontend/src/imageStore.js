@@ -1,3 +1,4 @@
+import { kickActivity } from './mediaActivity.js'
 import { useEffect, useState } from 'react'
 import { api, ApiError } from './api.js'
 
@@ -210,6 +211,7 @@ export async function startImage({ userId, body, modelName, edited, operationId 
   dbPut(item)
   try {
     const job = await api.post('/portal/playground/images/jobs', { ...body, operation_id: operation })
+    kickActivity()
     if (state.userId !== uid) return
     const snapshot = fromJob(job, uid)
     patch(id, { ...snapshot, id, request: snapshot.status === 'done' ? null : body, fresh: snapshot.status === 'done' })

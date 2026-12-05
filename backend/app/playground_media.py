@@ -127,3 +127,56 @@ def content(db: Database, user_id: int, media_id: str):
 def delete(db: Database, user_id: int, media_id: str) -> bool:
     with db.tx() as c:
         return c.execute("DELETE FROM playground_media WHERE id=? AND user_id=?", (media_id, user_id)).rowcount > 0
+
+
+# --- activity (2026-12-05): what is still rendering and what just finished --------------------------------------
+# The console tells the user when a picture or clip is ready wherever they are (frontend
+# mediaActivity.js): a card in the corner, a badge on the Playground link, a system notification.
+ETA_DEFAULT = {"video": 100, "image": 25}
+ETA_SAMPLE = 20
+_eta_cache: dict[str, tuple[int, int]] = {}
+
+
+def eta_seconds(db: Database, model: str) -> int:
+    """How long a clip of this model usually renders: the median of its last ETA_SAMPLE finished
+    clips (start to finish), recomputed at most once a minute. The providers report no progress."""
+    hit = _eta_cache.get(model)
+    t = now()
+    if hit and t - hit[1] < 60:
+        return hit[0]
+    rows = db.all("""SELECT completed_at - started_at AS d FROM video_jobs
+                     WHERE public_model=? AND status='completed' AND started_at IS NOT NULL
+                       AND completed_at > started_at ORDER BY completed_at DESC LIMIT ?""", (model, ETA_SAMPLE))
+    spans = sorted(int(r["d"]) for r in rows if r["d"] and 0 < r["d"] < 1800)
+    eta = spans[len(spans) // 2] if spans else ETA_DEFAULT["video"]
+    _eta_cache[model] = (eta, t)
+    return eta
+
+
+def activity(db: Database, user_id: int, after: int) -> list[dict]:
+    """Console pictures and clips still rendering, and those finished after `after`."""
+    clips = db.all(
+        """SELECT j.id, j.status, j.public_model, j.created_at, j.started_at, j.completed_at, m.prompt
+           FROM video_jobs j JOIN playground_media m ON m.id = j.id AND m.kind = 'video'
+           WHERE j.user_id=? AND (j.status IN ('queued','in_progress') OR j.completed_at > ?)
+           ORDER BY j.created_at DESC LIMIT 20""", (user_id, after))
+    pictures = db.all(
+        """SELECT id, status, model, prompt, created_at, started_at, finished_at FROM playground_image_jobs
+           WHERE user_id=? AND dismissed=0 AND (status IN ('queued','running') OR finished_at > ?)
+           ORDER BY created_at DESC LIMIT 20""", (user_id, after))
+    out = []
+    for r in clips:
+        active = r["status"] in ("queued", "in_progress")
+        out.append({"id": r["id"], "kind": "video", "model": r["public_model"], "prompt": (r["prompt"] or "")[:160],
+                    "status": "queued" if r["status"] == "queued" else "running" if active else r["status"],
+                    "created_at": r["created_at"], "started_at": r["started_at"],
+                    "finished_at": None if active else r["completed_at"],
+                    "eta_seconds": eta_seconds(db, r["public_model"]) if active else None})
+    for r in pictures:
+        active = r["status"] in ("queued", "running")
+        out.append({"id": r["id"], "media_id": "img_" + r["id"][4:], "kind": "image", "model": r["model"],
+                    "prompt": (r["prompt"] or "")[:160], "status": r["status"],
+                    "created_at": r["created_at"], "started_at": r["started_at"],
+                    "finished_at": None if active else r["finished_at"],
+                    "eta_seconds": ETA_DEFAULT["image"] if active else None})
+    return out

@@ -11,6 +11,8 @@ import { SITE_VERSION } from '../version.js'
 import UserAvatar from '../components/Avatar.jsx'
 import NotificationBell from '../components/NotificationBell.jsx'
 import SupportAlerts from '../components/SupportAlerts.jsx'
+import MediaAlerts from '../components/MediaAlerts.jsx'
+import { useMediaActivity } from '../mediaActivity.js'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
   IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
@@ -120,6 +122,7 @@ export default function Shell() {
 
   const c = collapsed
   const s = sum.data
+  const media = useMediaActivity()
   const themeLabel = t('theme.title', { mode: t(`theme.${mode}`) })
 
   return (
@@ -138,7 +141,7 @@ export default function Shell() {
           <div className="side-group">
             <SideLink collapsed={c} to="/app" end icon={<IconHome />}>{t('shell.overview')}</SideLink>
             <SideLink collapsed={c} to="/app/keys" icon={<IconKey />}>{t('shell.keys')}</SideLink>
-            <SideLink collapsed={c} to="/app/playground" icon={<IconZap />}>{t('shell.playground')}</SideLink>
+            <SideLink collapsed={c} to="/app/playground" badge={media.unseen.length} icon={<IconZap />}>{t('shell.playground')}</SideLink>
             <SideLink collapsed={c} to="/app/catalog" icon={<IconLayers />}>{t('shell.catalog')}</SideLink>
             <SideLink collapsed={c} to="/app/status" icon={<IconSignal />}>{tr('Kanal holati')}</SideLink>
           </div>
@@ -204,6 +207,7 @@ export default function Shell() {
         </header>
         <main className="console-main"><RouteOutlet /></main>
         <SupportAlerts isAdmin={isAdmin} onCount={setSupport} />
+        <MediaAlerts />
       </div>
     </div>
   )

@@ -266,6 +266,19 @@ def dismiss_image_job(job_id: str, request: Request, user=Depends(require_user))
     return {"ok": True}
 
 
+# --- activity (2026-12-05): what renders now and what just finished, for the console's alerts ---------------
+ACTIVITY_WINDOW = 3600
+
+
+@router.get("/activity")
+def media_activity(request: Request, since: int = 0, user=Depends(require_user)):
+    """The user's Playground pictures and clips still rendering, and those finished after `since`
+    (at most an hour back), with the usual render time of each one still running."""
+    t = now()
+    after = max(int(since or 0), t - ACTIVITY_WINDOW)
+    return {"now": t, "items": playground_media.activity(request.app.state.db, user["id"], after)}
+
+
 # --- history (2026-12-03): the account's Playground pictures and clips, on every device ----------------------
 @router.get("/media")
 async def media_list(request: Request, user=Depends(require_user)):

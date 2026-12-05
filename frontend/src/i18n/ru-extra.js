@@ -2277,5 +2277,17 @@ export default {
   "Shartlarni o'qib chiqdim va qabul qilaman": "Я прочитал условия и принимаю их",
   "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "Удалить {v0} из списка? Аккаунт перейдёт в архив: войти будет нельзя, все ключи будут отозваны. История сохранится — при необходимости его можно вернуть из раздела «Архивные».",
   "Ro'yxatdan o'chirildi": "Удалён из списка",
-  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Чтобы зарегистрироваться, примите условия использования."
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Чтобы зарегистрироваться, примите условия использования.",
+  "~{n} soniya qoldi": "~{n} с до готовности",
+  "Kattaroq ko‘rish": "Открыть крупнее",
+  "Ko‘rish": "Смотреть",
+  "Bu model rasmni qabul qilmaydi: video faqat tasvir bo‘yicha yaratiladi.": "Эта модель не принимает картинку: видео будет создано только по описанию.",
+  "{name} bilan yaratish": "Создать в {name}",
+  "Rasmsiz davom etish": "Продолжить без картинки",
+  "Videongiz tayyor": "Ваше видео готово",
+  "Rasmingiz tayyor": "Ваше изображение готово",
+  "Video yaratilmadi. Pul yechilmadi.": "Видео не создано. Деньги не списаны.",
+  "Rasm chizilmadi. Pul yechilmadi.": "Изображение не создано. Деньги не списаны.",
+  "Yana {n} ta natija": "Ещё результатов: {n}",
+  "Playgroundni ochish": "Открыть песочницу"
 }

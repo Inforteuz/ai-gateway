@@ -2277,5 +2277,17 @@ export default {
   "Shartlarni o'qib chiqdim va qabul qilaman": "I have read and accept the terms",
   "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "Remove {v0} from the list? The account moves to the archive: it cannot sign in and every key is revoked. Its history is kept — you can bring it back from \"Archived\" if needed.",
   "Ro'yxatdan o'chirildi": "Removed from the list",
-  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Accept the terms of use to sign up."
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Accept the terms of use to sign up.",
+  "~{n} soniya qoldi": "~{n} s left",
+  "Kattaroq ko‘rish": "View larger",
+  "Ko‘rish": "View",
+  "Bu model rasmni qabul qilmaydi: video faqat tasvir bo‘yicha yaratiladi.": "This model takes no picture: the video would be made from the description alone.",
+  "{name} bilan yaratish": "Create with {name}",
+  "Rasmsiz davom etish": "Continue without the picture",
+  "Videongiz tayyor": "Your video is ready",
+  "Rasmingiz tayyor": "Your image is ready",
+  "Video yaratilmadi. Pul yechilmadi.": "The video was not made. You were not charged.",
+  "Rasm chizilmadi. Pul yechilmadi.": "The image was not made. You were not charged.",
+  "Yana {n} ta natija": "{n} more ready",
+  "Playgroundni ochish": "Open the Playground"
 }

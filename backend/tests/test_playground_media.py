@@ -279,3 +279,44 @@ def test_recovered_image_job_cannot_be_charged_or_saved_by_a_late_worker(env):
     body = b'{"data":[{"b64_json":"' + base64.b64encode(PNG) + b'"}]}'
     assert playground_media.record_image(env.db, uid, model="fixture", prompt="late result", size=None,
                                          edited=False, response_body=body, job_id=job) is None
+
+
+def test_activity_names_what_just_finished_for_the_console_alerts(env):
+    """2026-12-05: a clip or picture finished while the user was on another page told them nothing."""
+    _cluster(env)
+    _login(env)
+    start = now() - 1
+    vid = env.client.post("/portal/playground/videos", headers=CSRF,
+                          json={"model": "vid-1", "prompt": "a kitten", "size": "1280x720"}).json()["id"]
+    job = env.client.post("/portal/playground/images/jobs", headers=CSRF,
+                          json={"model": "img-1", "prompt": "a house", "operation_id": str(uuid.uuid4())}).json()["id"]
+    for _ in range(100):
+        items = {i["id"]: i for i in env.client.get(f"/portal/playground/activity?since={start}").json()["items"]}
+        if items.get(vid, {}).get("status") == "completed" and items.get(job, {}).get("status") == "completed":
+            break
+        time.sleep(0.05)
+    clip, picture = items[vid], items[job]
+    assert clip["kind"] == "video" and clip["prompt"] == "a kitten" and clip["finished_at"] and clip["eta_seconds"] is None
+    assert picture["kind"] == "image" and picture["media_id"] == "img_" + job[4:] and picture["finished_at"]
+    # an hour back at most, and nothing finished before `since`
+    later = env.client.get(f"/portal/playground/activity?since={now() + 5}").json()["items"]
+    assert later == []
+    # another account sees none of it
+    env.client.post("/portal/auth/logout", headers=CSRF)
+    _login(env, email="other@test.uz")
+    assert env.client.get(f"/portal/playground/activity?since={start}").json()["items"] == []
+
+
+def test_eta_is_the_median_of_recent_clips(env):
+    playground_media._eta_cache.clear()
+    assert playground_media.eta_seconds(env.db, "nothing-yet") == playground_media.ETA_DEFAULT["video"]
+    uid = add_user(env, "e@test.uz")
+    key, key_id = add_key(env, uid)
+    with env.db.tx() as c:
+        for n, span in enumerate((80, 100, 300)):
+            c.execute("""INSERT INTO video_jobs(id, user_id, key_id, model, public_model, upstream, prompt, prompt_chars,
+                             status, progress, seconds, size, free, price, hold, cost, ip, created_at, started_at, completed_at)
+                         VALUES (?,?,?,?,?,?,?,?,'completed',100,5,'1280x720',0,0,0,0,'',?,?,?)""",
+                      (f"video_{n:024x}", uid, key_id, "m", "m", "u", "p", 1, 1000, 1000, 1000 + span))
+    playground_media._eta_cache.clear()
+    assert playground_media.eta_seconds(env.db, "m") == 100

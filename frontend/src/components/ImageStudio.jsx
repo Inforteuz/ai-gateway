@@ -1,10 +1,11 @@
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
-import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { clearUnseen, useMediaActivity } from '../mediaActivity.js'
 import { removeImage, retryImage, startImage, useImageItems } from '../imageStore.js'
 import { fmtSom } from '../format.js'
 import { IconImage, IconRefresh, IconSliders } from './icons.jsx'
-import { Developing, RevealImage } from './MediaReveal.jsx'
+import { Developing, ExpandButton, MediaViewer, RevealImage } from './MediaReveal.jsx'
 
 /**
  * Playground images run as account-owned jobs. The gateway applies the same
@@ -47,6 +48,21 @@ export default function ImageStudio({ models, userId, onCharged }) {
   const busy = running >= MAX_PARALLEL
   const current = models.find((m) => m.id === model) || models[0]
   const editing = Boolean(source) && canEdit(current)
+  const [viewing, setViewing] = useState(null)    // the picture open in the viewer
+  const closeViewer = useCallback(() => setViewing(null), [])
+  const activity = useMediaActivity()
+  const [search, setSearch] = useSearchParams()
+  const openId = search.get('open')
+  // Looking at the pictures clears the Playground badge for them
+  useEffect(() => { clearUnseen('image') }, [activity.unseen.length])
+  // ?open=<id> (the "ready" alert): that picture in the viewer as soon as the list has it
+  useEffect(() => {
+    if (!openId) return
+    const item = items.find((i) => (i.serverId === openId || i.jobId === openId || i.id === openId) && i.src)
+    if (!item) return
+    setViewing(item)
+    setSearch((prev) => { const next = new URLSearchParams(prev); next.delete('open'); return next }, { replace: true })
+  }, [openId, items, setSearch])
 
   useEffect(() => { if (!models.some((m) => m.id === model) && models[0]) setModel(models[0].id) }, [models, model])
 
@@ -140,10 +156,14 @@ export default function ImageStudio({ models, userId, onCharged }) {
           : items.map((i) => (
             <article key={i.id} className={`vs-card vs-card--${i.status}`}>
               {i.status === 'done' && i.src
-                ? <div className="vs-media"><RevealImage src={i.src} alt={i.prompt} fresh={i.fresh} /></div>
+                ? <div className="vs-media">
+                    <button type="button" className="vs-media__open" onClick={() => setViewing(i)} aria-label={tr('Kattaroq ko‘rish')}>
+                      <RevealImage src={i.src} alt={i.prompt} fresh={i.fresh} />
+                    </button>
+                    <ExpandButton onClick={() => setViewing(i)} />
+                  </div>
                 : i.status === 'running'
-                  ? <Developing sinceMs={i.started} expectedMs={EXPECTED_MS} shape="is-square">
-                      <span className="vs-bar" aria-hidden="true" />
+                  ? <Developing sinceMs={i.started} expectedMs={EXPECTED_MS} queued={i.queuePhase === 'queued'} shape="is-square">
                       <span>{i.queuePhase === 'queued' ? tr('Navbatda') : tr('Chizilmoqda')} <Elapsed since={i.started} /></span>
                     </Developing>
                   : <div className="vs-stage is-square">
@@ -169,6 +189,10 @@ export default function ImageStudio({ models, userId, onCharged }) {
             </article>
           ))}
       </section>
+      <MediaViewer onClose={closeViewer} media={viewing && {
+        kind: 'image', src: viewing.src, prompt: viewing.prompt,
+        download: `image-${viewing.id.replace(/^img_/, '').slice(0, 8)}.${EXT[viewing.mime] || (viewing.src.startsWith('data:image/jpeg') ? 'jpg' : 'png')}`,
+      }} />
     </div>
   )
 }

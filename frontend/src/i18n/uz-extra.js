@@ -2277,5 +2277,17 @@ export default {
   "Shartlarni o'qib chiqdim va qabul qilaman": "Shartlarni o'qib chiqdim va qabul qilaman",
   "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.": "{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.",
   "Ro'yxatdan o'chirildi": "Ro'yxatdan o'chirildi",
-  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling."
+  "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.": "Ro'yxatdan o'tish uchun foydalanish shartlarini qabul qiling.",
+  "~{n} soniya qoldi": "~{n} soniya qoldi",
+  "Kattaroq ko‘rish": "Kattaroq ko‘rish",
+  "Ko‘rish": "Ko‘rish",
+  "Bu model rasmni qabul qilmaydi: video faqat tasvir bo‘yicha yaratiladi.": "Bu model rasmni qabul qilmaydi: video faqat tasvir bo‘yicha yaratiladi.",
+  "{name} bilan yaratish": "{name} bilan yaratish",
+  "Rasmsiz davom etish": "Rasmsiz davom etish",
+  "Videongiz tayyor": "Videongiz tayyor",
+  "Rasmingiz tayyor": "Rasmingiz tayyor",
+  "Video yaratilmadi. Pul yechilmadi.": "Video yaratilmadi. Pul yechilmadi.",
+  "Rasm chizilmadi. Pul yechilmadi.": "Rasm chizilmadi. Pul yechilmadi.",
+  "Yana {n} ta natija": "Yana {n} ta natija",
+  "Playgroundni ochish": "Playgroundni ochish"
 }
