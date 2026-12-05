@@ -579,6 +579,31 @@ def test_without_thinking_on_the_keep_alive_is_only_a_ping(env, monkeypatch):
     assert any(e[0] == "ping" for e in ev)
 
 
+def test_messages_keeps_alive_while_tool_arguments_arrive_continuously(env, monkeypatch):
+    from app import gateway
+
+    monkeypatch.setattr(gateway, "PING_EVERY", 0.05)
+    chunks = [{"tool_calls": [{"index": 0, "id": "call_read",
+                               "function": {"name": "Read", "arguments": '{"file_path":"'}}]}]
+    chunks.extend({"tool_calls": [{"index": 0, "function": {"arguments": "x"}}]} for _ in range(20))
+    chunks.append({"tool_calls": [{"index": 0, "function": {"arguments": '"}'}}]})
+    _, key = _upstream(env, stream=_sse_chunks(*chunks, finish="tool_calls"))
+    original = protocols.read_chat_sse
+
+    async def paced_stream(source):
+        async for item in original(source):
+            yield item
+            await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(protocols, "read_chat_sse", paced_stream)
+    response = env.client.post("/v1/messages", headers={"x-api-key": key}, json={**CLAUDE_BODY, "stream": True})
+    events = _events(response.text)
+    tool_start = next(i for i, (kind, obj) in enumerate(events)
+                      if kind == "content_block_start" and obj["content_block"]["type"] == "tool_use")
+    assert any(kind == "ping" for kind, _ in events[:tool_start])
+    assert dict(events)["message_delta"]["delta"]["stop_reason"] == "tool_use"
+
+
 def test_slow_translated_stream_bounds_read_ahead_and_closes_upstream(monkeypatch):
     from app import gateway
     from app.config import Config

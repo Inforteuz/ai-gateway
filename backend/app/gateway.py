@@ -2048,12 +2048,15 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
         last = time.monotonic()
         try:
             while True:
-                try:
-                    item = await asyncio.wait_for(queue.get(), timeout=max(0.1, PING_EVERY - (time.monotonic() - last)))
-                except asyncio.TimeoutError:
+                remaining = PING_EVERY - (time.monotonic() - last)
+                if remaining <= 0:
                     last = time.monotonic()
                     for ev in conv.ping():
                         yield ev
+                    remaining = PING_EVERY
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=max(0.1, remaining))
+                except asyncio.TimeoutError:
                     continue
                 if item is END:
                     break
