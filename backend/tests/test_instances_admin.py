@@ -19,8 +19,9 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from app import vnc
+from app import routes_instances, vnc
 from cluster import instances as inst
 from cluster import pool as pool_mod
 from cluster import server as srv
@@ -335,6 +336,43 @@ def test_vnc_proxy_end_to_end_password_stays_on_server(env):
         assert all(VNC_PW not in x["detail"] for x in audit_rows(env))
     finally:
         srv_.stop()
+
+
+@pytest.mark.parametrize("revoke", ["logout", "role"])
+def test_open_screen_closes_when_admin_access_is_revoked(env, monkeypatch, revoke):
+    monkeypatch.setattr(vnc, "SESSION_CHECK_INTERVAL", 0.02)
+    monkeypatch.setattr(routes_instances, "VNC_MAX_SECONDS", 2)
+    server = FakeVncServer(VNC_PW)
+    try:
+        with_vnc(env)
+        env.app.state.config.vnc_port = server.port
+        fake_cluster(env, ok_cluster)
+        as_admin(env)
+        ticket = env.client.post("/portal/admin/instances/0/vnc-ticket", headers=CSRF).json()["ticket"]
+        origin = str(env.client.base_url)
+        with env.client.websocket_connect(f"/portal/admin/vnc/ws?ticket={ticket}", headers={"origin": origin}) as ws:
+            ws.receive_bytes()
+            ws.send_bytes(b"RFB 003.008\n")
+            ws.receive_bytes()
+            ws.send_bytes(b"\x01")
+            ws.receive_bytes()
+            ws.send_bytes(b"\x01")
+            assert ws.receive_bytes() == b"SERVERINIT"
+
+            if revoke == "logout":
+                assert env.client.post("/portal/auth/logout", headers=CSRF).status_code == 200
+            else:
+                with env.db.tx() as c:
+                    c.execute("UPDATE users SET role='user' WHERE role='admin'")
+
+            with pytest.raises(WebSocketDisconnect) as ended:
+                ws.receive_bytes()
+            assert ended.value.code == 1008
+
+        session = next(row for row in audit_rows(env) if row["action"] == "vnc_session")
+        assert not session["ok"] and "sessiyasi" in session["detail"]
+    finally:
+        server.stop()
 
 
 def test_vnc_wrong_password_is_reported_not_leaked(env):

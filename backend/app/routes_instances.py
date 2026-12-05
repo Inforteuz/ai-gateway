@@ -234,14 +234,26 @@ async def vnc_ws(websocket: WebSocket, ticket: str = ""):
     await websocket.accept(subprotocol=proto)
     ip = websocket.client.host if websocket.client else "-"
     t0, ok, detail = time.time(), False, ""
+    close_code = 1000
     writer = None
+
+    async def check_session() -> None:
+        try:
+            current = await asyncio.wait_for(run_in_threadpool(optional_user, websocket, db), timeout=5)
+        except Exception as e:
+            raise vnc.SessionUnauthorized("Administrator sessiyasini tekshirib bo'lmadi.") from e
+        if not current or current["id"] != user["id"] or current["role"] != "admin":
+            raise vnc.SessionUnauthorized("Administrator sessiyasi tugadi yoki bekor qilindi.")
+
     try:
         # Each instance has a screen of its own: instance N listens on vnc_port + N
         reader, writer = await vnc.connect_upstream(cfg.vnc_host, cfg.vnc_port + t.instance,
                                                     cfg.vnc_password)
         leftover = await vnc.client_handshake(websocket)
         ok = True
-        await vnc.pipe(websocket, reader, writer, leftover, VNC_MAX_SECONDS)
+        await vnc.pipe(websocket, reader, writer, leftover, VNC_MAX_SECONDS, check_session=check_session)
+    except vnc.SessionUnauthorized as e:
+        close_code, ok, detail = 1008, False, str(e)
     except (vnc.VncError, OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
         detail = f"{type(e).__name__}: {e}"
         log.warning("vnc session instance=%d: %s", t.instance, detail)
@@ -254,6 +266,6 @@ async def vnc_ws(websocket: WebSocket, ticket: str = ""):
                      detail=(detail or f"{int(time.time() - t0)} s davom etdi"), ip=ip)
         if websocket.client_state == WebSocketState.CONNECTED:
             try:
-                await websocket.close()
+                await websocket.close(code=close_code)
             except Exception:
                 pass

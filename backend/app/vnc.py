@@ -20,7 +20,10 @@ import asyncio
 import hashlib
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+
+SESSION_CHECK_INTERVAL = 15
 
 # --- DES (encryption only, single block) ----------------------------------------
 # VNC Authentication requires DES; the `cryptography` package is not in the prod
@@ -147,6 +150,10 @@ class VncError(Exception):
     pass
 
 
+class SessionUnauthorized(VncError):
+    pass
+
+
 async def connect_upstream(host: str, port: int, password: str, timeout: float = 10.0):
     """Performs the handshake with x11vnc. Returns (reader, writer), ready for ClientInit."""
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
@@ -214,8 +221,9 @@ async def client_handshake(ws, timeout: float = 15.0) -> bytes:
 
 
 async def pipe(ws, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, leftover: bytes,
-               max_seconds: float) -> None:
-    """Relays bytes in both directions; when either side closes or time runs out, both are closed."""
+               max_seconds: float, *, check_session: Callable[[], Awaitable[None]]) -> None:
+    """Relays bytes while the session is valid and both sides remain connected."""
+    await check_session()
     if leftover:
         writer.write(leftover)
         await writer.drain()
@@ -237,9 +245,17 @@ async def pipe(ws, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, l
                 writer.write(data)
                 await writer.drain()
 
-    tasks = [asyncio.create_task(up_to_ws()), asyncio.create_task(ws_to_up())]
+    async def check_session_periodically():
+        while True:
+            await asyncio.sleep(SESSION_CHECK_INTERVAL)
+            await check_session()
+
+    session_task = asyncio.create_task(check_session_periodically())
+    tasks = [asyncio.create_task(up_to_ws()), asyncio.create_task(ws_to_up()), session_task]
     try:
-        await asyncio.wait(tasks, timeout=max_seconds, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(tasks, timeout=max_seconds, return_when=asyncio.FIRST_COMPLETED)
+        if session_task in done:
+            session_task.result()
     finally:
         for t in tasks:
             t.cancel()
