@@ -384,3 +384,25 @@ def test_a_problem_that_flickers_away_for_a_check_is_not_fixed():
         sent += [("new", x) for x in new] + [("fixed", x) for x in fixed]
         t += 60
     assert [k for k, _ in sent] == ["new"]
+
+
+def test_a_problem_the_autofix_hides_for_minutes_every_half_hour_alerts_once(monkeypatch):
+    # 2026-12-06 evening: every autofix attempt on #2 Flow (login needed) hid the problem for 6+
+    # checks, so "Tuzaldi" and "kutyapti" came in turn every 30 minutes.
+    flow = [{"instance": 2, "items": [{"model": "flow", "code": "flow_not_onboarded"}]}]
+    sent, st, t = [], {}, 0
+    for minute in range(5 * 60):
+        seen = [] if minute % 30 in range(10, 17) else flow           # hidden for 7 checks every 30 min
+        new, fixed, st = cw.attention_diff(st, seen, t)
+        sent += [("new", x) for x in new] + [("fixed", x) for x in fixed]
+        t += 60
+    assert [k for k, _ in sent] == ["new", "fixed"]                   # was 10 messages
+
+
+def test_a_problem_that_stays_is_reminded_every_six_hours():
+    flow = [{"instance": 2, "items": [{"model": "flow", "code": "flow_not_onboarded"}]}]
+    sent, st = [], {}
+    for minute in range(13 * 60):
+        new, fixed, st = cw.attention_diff(st, flow, minute * 60)
+        sent += new + fixed
+    assert len(sent) == 3                                             # the alert and two reminders

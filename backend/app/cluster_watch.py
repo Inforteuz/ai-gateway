@@ -114,6 +114,12 @@ ATTENTION_CONFIRM = 2
 # a Flow tab that needed a login lost its problem for a single check while the autofix reloaded it,
 # so the owner got "kutyapti" and "Tuzaldi" in turn every 20-30 minutes all evening.
 ATTENTION_FIX_CONFIRM = 5
+# A problem that comes back within ATTENTION_REFLAP of its "fixed" was not fixed: it is followed
+# quietly (no new alert, no second "fixed") until it has been gone for ATTENTION_QUIET_FIX checks.
+# A problem that stays is reminded at most every ATTENTION_REMIND seconds.
+ATTENTION_REFLAP = 6 * 3600
+ATTENTION_QUIET_FIX = 60
+ATTENTION_REMIND = 6 * 3600
 ATTENTION_FORGET = 24 * 3600
 ATTENTION_TEXT = {
     "login": "login kerak",
@@ -162,21 +168,29 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
         e = dict(prev.get(key) or {"n": 0, "alerted": False, "sent": 0})
         e["n"], e["label"], e["gone"] = min(int(e.get("n") or 0) + 1, 99), label, 0
         sent = int(e.get("sent") or 0)
-        if e["n"] >= ATTENTION_CONFIRM and not e.get("alerted") and (not sent or now - sent >= MESSAGE_COOLDOWN):
-            new.append(label)
-            e["alerted"], e["sent"] = True, now
+        if e["n"] >= ATTENTION_CONFIRM and not e.get("alerted"):
+            if e.get("fixed_at") and now - int(e["fixed_at"]) < ATTENTION_REFLAP:
+                e["alerted"], e["quiet"] = True, True          # back soon after "fixed": a flap
+            elif not sent or now - sent >= MESSAGE_COOLDOWN:
+                new.append(label)
+                e["alerted"], e["sent"], e["quiet"] = True, now, False
+        elif e.get("alerted") and sent and now - sent >= ATTENTION_REMIND:
+            new.append(label)                                   # still waiting: a rare reminder
+            e["sent"] = now
         state[key] = e
     for key, e in prev.items():
         if key in current:
             continue
-        gone = min(int(e.get("gone") or 0) + 1, 99)
-        if e.get("alerted") and gone < ATTENTION_FIX_CONFIRM and now - int(e.get("sent") or 0) < ATTENTION_FORGET:
+        gone = min(int(e.get("gone") or 0) + 1, 999)
+        need = ATTENTION_QUIET_FIX if e.get("quiet") else ATTENTION_FIX_CONFIRM
+        if e.get("alerted") and gone < need and now - int(e.get("sent") or 0) < ATTENTION_FORGET:
             state[key] = {**e, "gone": gone}      # a flicker: still announced, not fixed yet
             continue
-        if e.get("alerted"):
+        if e.get("alerted") and not e.get("quiet"):
             fixed.append(str(e.get("label") or key))
+            e = {**e, "fixed_at": now}
         if e.get("sent") and now - int(e["sent"]) < ATTENTION_FORGET:
-            state[key] = {**e, "n": 0, "alerted": False, "gone": gone}
+            state[key] = {**e, "n": 0, "alerted": False, "quiet": False, "gone": gone}
     return new, fixed, state
 
 
@@ -185,6 +199,11 @@ def attention_diff(prev: dict, instances: list, now: int) -> tuple[list[str], li
 AUTOFIX_CODES = ("flow_not_onboarded", "dialog", "flow_missing")
 AUTOFIX_KEY = "instance_autofix_state"
 AUTOFIX_RETRY = 1800
+# A last attempt that found a login, a bot check or a restriction is not repeated every
+# AUTOFIX_RETRY: only the owner can clear those, and each attempt reloaded the tab (2026-12-06: a
+# Flow tab needing a login was clicked every 30 min and the alert flapped all evening).
+AUTOFIX_OWNER_REASONS = ("login", "captcha", "restricted", "sensitive_dialog")
+AUTOFIX_OWNER_RETRY = 6 * 3600
 AUTOFIX_PARALLEL = 4
 AUTOFIX_REASON = {"login": "login kerak", "captcha": "bot tekshiruvi", "restricted": "akkaunt cheklangan",
                   "off_site": "sahifa boshqa saytda", "too_many_steps": "ekranlar tugamadi",
@@ -267,7 +286,8 @@ class Autofix:
                 instance, model, code = key.split(":", 2)
                 label = _attention_label(int(instance), {"model": model, "code": code})
                 messages.append(f"O'zi tuzatdi: {label}" + (f" ({clicks})" if clicks else ""))
-            tried[key] = {"ts": now_ts, "why": "" if ok else AUTOFIX_REASON.get(reason, "o'zi tuzata olmadi")}
+            tried[key] = {"ts": now_ts, "why": "" if ok else AUTOFIX_REASON.get(reason, "o'zi tuzata olmadi"),
+                          "reason": "" if ok else str(reason)}
 
         enabled = str(settings.get("instance_autofix", "1")).strip() == "1"
         busy = {key.split(":", 1)[0] for key in self.pending}
@@ -280,7 +300,9 @@ class Autofix:
                 last = tried.get(key) or {}
                 if code not in AUTOFIX_CODES:
                     continue
-                if now_ts - int(last.get("ts") or 0) < AUTOFIX_RETRY:
+                owner_needed = (last.get("reason") in AUTOFIX_OWNER_REASONS
+                                or last.get("why") in {AUTOFIX_REASON[r] for r in AUTOFIX_OWNER_REASONS if r in AUTOFIX_REASON})
+                if now_ts - int(last.get("ts") or 0) < (AUTOFIX_OWNER_RETRY if owner_needed else AUTOFIX_RETRY):
                     if last.get("why"):
                         item["autofix"] = last["why"]
                     continue

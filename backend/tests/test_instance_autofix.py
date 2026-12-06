@@ -6,6 +6,7 @@ The owner wanted the simple ones cleared without VNC, and never a sign-in or a r
 """
 import asyncio
 import json
+import time
 import shutil
 import subprocess
 
@@ -310,3 +311,24 @@ def test_autofix_can_be_switched_off(env):
     env.db.set_setting("instance_autofix", "0")
     asyncio.run(cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"].removesuffix("/about"), {}, cw.Autofix()))
     assert not any(c[1].endswith("/autofix") for c in calls)
+
+
+def test_an_attempt_that_found_a_login_is_not_repeated_every_half_hour(env):
+    # 2026-12-06: a Flow tab needing a login was clicked every 30 min; each click reloaded the tab
+    # and the alert flapped all evening. Only the owner can sign in: try again after 6 hours.
+    calls = watch(env, {"ok": True, "tabs": []})
+    now = int(time.time())
+    stored = {f"{it['instance']}:{i.get('model') or '-'}:{i['code']}": {"ts": now - 3600, "why": "login kerak", "reason": "login"}
+              for it in ATT for i in it["items"] if i["code"] in cw.AUTOFIX_CODES}
+    env.db.set_setting(cw.AUTOFIX_KEY, json.dumps(stored))
+    asyncio.run(cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"].removesuffix("/about"), {}, cw.Autofix()))
+    assert not any(c[1].endswith("/autofix") for c in calls)
+    stored = {k: {**v, "ts": now - cw.AUTOFIX_OWNER_RETRY - 1} for k, v in stored.items()}
+    env.db.set_setting(cw.AUTOFIX_KEY, json.dumps(stored))
+
+    async def again():
+        worker = cw.Autofix()
+        await cw._attention_alerts(env.app, env.db, FLOW_ABOUT["url"].removesuffix("/about"), {}, worker)
+        await asyncio.gather(*worker.pending.values())
+    asyncio.run(again())
+    assert any(c[1].endswith("/autofix") for c in calls)
