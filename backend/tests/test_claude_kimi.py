@@ -430,3 +430,46 @@ def test_claude_desktop_extra_thinks_at_medium(env, effort, sent):
     r = env.client.post("/v1/messages", headers={"x-api-key": key, "anthropic-version": "2023-06-01"}, json=body)
     assert r.status_code == 200, r.text
     assert calls["effort"][-1] == sent
+
+
+# --- 2026-12-06: another provider of the same Claude model takes the turn before Kimi -----------------
+
+def _with_own(env):
+    add_model(env, "claude-sonnet-5-5-zaxira", upstream="szg/claude-sonnet-5-5", provider="omni", listed=0,
+              display="Claude Sonnet 5.5 (zaxira)", price_in=1, price_out=1)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET family='claude' WHERE id='claude-sonnet-5-5-zaxira'")
+        c.execute("UPDATE models SET fallback_to='claude-sonnet-5-5-zaxira' WHERE id='claude-sonnet-5-5'")
+
+
+def _ask_sonnet(env, key):
+    return env.client.post("/v1/chat/completions", headers=bearer(key),
+                           json={"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "hi"}]})
+
+
+def test_a_listed_provider_of_the_same_model_takes_the_turn_before_kimi(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_own(env)
+    env.db.set_setting("claude_own_standin_prefixes", "kiro/,szg/")
+    r = _ask_sonnet(env, key)
+    assert r.status_code == 200 and r.json()["model"] == "claude-sonnet-5-5"
+    assert calls["models"] == ["szg/claude-sonnet-5-5"]
+    meta = json.loads(env.db.one("SELECT attribution FROM usage_logs")["attribution"])
+    assert meta["route_model"] == "claude-sonnet-5-5-zaxira" and meta["route_reason"] == "own_share"
+
+
+def test_an_unlisted_provider_is_not_a_stand_in_and_kimi_answers(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_own(env)                                   # claude_own_standin_prefixes stays "kiro/"
+    _ask_sonnet(env, key)
+    assert calls["models"] == ["kimi-coding/k3.1-pro"]
+
+
+def test_a_resting_own_stand_in_hands_the_turn_to_kimi(env):
+    import time as _time
+    calls, key = _env(env, share="100", cap="0")
+    _with_own(env)
+    env.db.set_setting("claude_own_standin_prefixes", "kiro/,szg/")
+    env.app.state.route_backoff["claude-sonnet-5-5-zaxira"] = _time.monotonic() + 300   # balance gone
+    _ask_sonnet(env, key)
+    assert calls["models"] == ["kimi-coding/k3.1-pro"]

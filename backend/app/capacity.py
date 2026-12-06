@@ -276,23 +276,32 @@ def kimi_web_turn(settings, affinity=None) -> bool:
     return False
 
 
-def kiro_row(db, model):
-    """The Claude row's own `-zaxira` stand-in when Kiro serves it (the same Claude model, owner's
-    call 2026-12-01: Claude 4.5 takes Kiro instead of Kimi), else None."""
+def own_standin_prefixes(settings) -> tuple[str, ...]:
+    """OR providers that serve the very same Claude model (`claude_own_standin_prefixes`)."""
+    raw = (settings or {}).get("claude_own_standin_prefixes")
+    raw = "kiro/" if raw is None else raw
+    return tuple(p.strip() for p in str(raw).split(",") if p.strip())
+
+
+def kiro_row(db, model, prefixes: tuple[str, ...] = ("kiro/",)):
+    """The Claude row's own `-zaxira` stand-in when another provider serves the same Claude model
+    (owner's call 2026-12-01: Claude 4.5 takes Kiro instead of Kimi; 2026-12-06: the szsz.me key
+    serves Opus/Sonnet 5.x, used until its balance runs out), else None."""
     fallback = (model or {}).get("fallback_to") or ""
-    if not fallback.endswith("-zaxira"):
+    if not fallback.endswith("-zaxira") or not prefixes:
         return None
-    return db.one("SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni' AND upstream_name LIKE ?",
-                  (fallback, "kiro/%"))
+    row = db.one("SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (fallback,))
+    return row if row and str(row["upstream_name"] or "").startswith(prefixes) else None
 
 
 async def claude_kimi_target(db, settings, model, tools: bool = False, *,
                             affinity=None, available=None, healthy=None) -> tuple[dict, str] | None:
     """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
     hourly cap ("claude_limit") or it is the stand-in's round-robin turn ("kiro_share" /
-    "kimi_share"); else None. The stand-in is the model's own Kiro row when it has one, else
-    Kimi. A failure there goes back to the Claude row (gateway sets fallback_to). `healthy` keeps a
-    stand-in that is sitting out its failures (route_ready) out even over the hourly cap."""
+    "own_share" / "kimi_share"); else None. The stand-in is the model's own row on another provider
+    of the same model (`claude_own_standin_prefixes`) while it is healthy, else Kimi. A failure
+    there goes back to the Claude row (gateway sets fallback_to). `healthy` keeps a stand-in that
+    is sitting out its failures (route_ready) out even over the hourly cap."""
     name = (settings.get("claude_kimi_model") or "").strip()
     if not name or not claude_family(model) or not on_subscription(model) or not omni_ready(settings):
         return None
@@ -310,9 +319,10 @@ async def claude_kimi_target(db, settings, model, tools: bool = False, *,
 
     def fits(row) -> bool:
         return bool(row) and (available is None or available(row)) and (healthy is None or healthy(row))
-    row = await run_in_threadpool(kiro_row, db, model)
+    row = await run_in_threadpool(kiro_row, db, model, own_standin_prefixes(settings))
     if fits(row):
-        return dict(row), "kiro_share" if reason == "share" else reason
+        own = "kiro_share" if str(row["upstream_name"]).startswith("kiro/") else "own_share"
+        return dict(row), own if reason == "share" else reason
     web = (settings.get("claude_kimi_web_model") or "").strip()
     if web and not tools and kimi_web_turn(settings, affinity):
         row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))

@@ -114,6 +114,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "claude_effort_cap": "low",
     # An explicit high/xhigh/max (Claude Desktop "High"/"Extra") is sent at this level instead.
     "claude_effort_high_cap": "medium",
+    # OR providers that serve the same Claude model: a Claude row's own `-zaxira` stand-in on one of
+    # these takes its turn before Kimi (comma-separated prefixes).
+    "claude_own_standin_prefixes": "kiro/",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.
