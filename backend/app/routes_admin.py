@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, captcha, fx, model_gate, password_reset, paybot, security, topup_telegram, topups
+from . import audit, geoip, captcha, fx, model_gate, password_reset, paybot, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -852,8 +852,8 @@ def all_usage(db: Database = Depends(get_db), limit: int = 50, offset: int = 0,
     if failed:
         where.append("(u.status_code>=400 OR u.error IS NOT NULL)")
     if q.strip():
-        where.append("(u.request_id ILIKE ? OR u.model ILIKE ? OR us.email ILIKE ? OR k.name ILIKE ?)")
-        args.extend(["%" + q.strip()[:100] + "%"] * 4)
+        where.append("(u.request_id ILIKE ? OR u.model ILIKE ? OR us.email ILIKE ? OR k.name ILIKE ? OR u.ip ILIKE ?)")
+        args.extend(["%" + q.strip()[:100] + "%"] * 5)
     for field, value in (("client", client), ("project", project)):
         if value:
             where.append(f"CAST(u.attribution AS jsonb)->>'{field}'=?"); args.append(value[:80])
@@ -871,7 +871,8 @@ def all_usage(db: Database = Depends(get_db), limit: int = 50, offset: int = 0,
     rows = db.all(f"SELECT u.*, k.name AS key_name, us.email AS email {joins} WHERE {w} ORDER BY u.id DESC LIMIT ? OFFSET ?",
                   args + [limit, offset])
     return {"total": totals["requests"], "totals": totals,
-            "items": [usage_out(r, admin=True) | {"email": r["email"], "user_id": r["user_id"]} for r in rows]}
+            "items": [usage_out(r, admin=True) | {"email": r["email"], "user_id": r["user_id"], "ip": r["ip"],
+                                                  "ip_place": geoip.lookup(r["ip"])} for r in rows]}
 
 
 @router.get("/usage/analytics")

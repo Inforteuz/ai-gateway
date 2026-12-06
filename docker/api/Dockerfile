@@ -32,7 +32,8 @@ COPY --from=web /web/dist ./web
 # X-Forwarded-* is trusted only from FORWARDED_ALLOW_IPS (uvicorn reads it from the environment).
 # docker-compose.yml sets it to the exact proxy hops (host gateway + Caddy); the image default trusts
 # loopback only. The API port is published on 127.0.0.1 by default.
-RUN useradd --system --uid 10001 --home /app gateway
+RUN useradd --system --uid 10001 --home /app gateway \
+    && mkdir -p /app/geoip && chown gateway /app/geoip
 USER gateway
 EXPOSE 8310
 

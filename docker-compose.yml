@@ -59,6 +59,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    volumes:
+      # offline IP -> place database for the admin usage log, refreshed monthly (app/geoip.py)
+      - geoip-data:/app/geoip
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 512
@@ -198,6 +201,7 @@ networks:
 
 volumes:
   db-data:
+  geoip-data:
   cluster-data:
   ollama-data:
   caddy-data:

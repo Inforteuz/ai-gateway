@@ -58,9 +58,10 @@ export default function AdminUsage() {
     <p className="hint">{tr('Loyiha va maqsad X-SF-Project hamda X-SF-Purpose sarlavhalarida beriladi. Vosita yonidagi tokenlar butun so‘rovga tegishli; alohida vosita narxi emas.')}</p>
     {loading && !data && <Loading rows={5} />}
     {data && <section className="panel"><div className="table-wrap"><table className="table table--requests">
-      <thead><tr>{[tr("Sana"), tr("Foydalanuvchi"), tr("Model"), tr("Tier"), tr("Tokenlar"), tr("Sarf"), tr("Holat"), tr("Tafsilotlar")].map(s => <th key={s}>{tr(s)}</th>)}</tr></thead>
+      <thead><tr>{[tr("Sana"), tr("Foydalanuvchi"), tr("IP"), tr("Model"), tr("Tier"), tr("Tokenlar"), tr("Sarf"), tr("Holat"), tr("Tafsilotlar")].map(s => <th key={s}>{tr(s)}</th>)}</tr></thead>
       <tbody>{data.items.map(r => <tr key={r.id}>
         <td data-label={tr("Sana")} className="nowrap">{fmtDateTime(r.created_at)}</td><td data-label={tr("Foydalanuvchi")}>{r.email}<small className="stack dim">{r.key_name}</small></td>
+        <td data-label={tr("IP")} className="nowrap">{r.ip ? <code>{r.ip}</code> : <span className="dim">—</span>}{r.ip_place && <small className="stack dim">{r.ip_place === 'local network' ? tr('Ichki tarmoq') : r.ip_place}</small>}</td>
         <td data-label={tr("Model")}><code>{r.model}</code></td>
         <td data-label={tr("Tier")}>{r.tier ? <span className={`tag tier-tag tier-${r.tier.toLowerCase()}`} title={tr(TIER_HINT[r.tier] || '')}>{r.tier}</span> : <span className="dim">—</span>}</td><td data-label={tr("Tokenlar")}>{fmtInt(r.prompt_tokens)} ↑ / {fmtInt(r.completion_tokens)} ↓{r.estimated && <small className="stack dim">{tr('Taxminiy')}</small>}</td>
         <td data-label={tr("Sarf")}>{fmtSom(r.cost)}</td><td data-label={tr("Holat")}><span className={`tag ${r.status_code >= 400 || r.error ? 'tag--bad' : 'tag--ok'}`}>{r.status_code}</span><small className="stack dim">{r.error}</small></td>
@@ -68,6 +69,7 @@ export default function AdminUsage() {
       </tr>)}</tbody>
     </table></div>{data.items.length === 0 && <p className="empty">{tr('Mos so‘rov topilmadi')}</p>}
       <Pager total={data.total} limit={LIMIT} offset={offset} onChange={setOffset} />
+      <p className="hint">{tr('IP joylashuvi:')} <a href="https://db-ip.com" target="_blank" rel="noopener noreferrer">IP Geolocation by DB-IP</a> (CC BY 4.0)</p>
     </section>}
   </>
 }

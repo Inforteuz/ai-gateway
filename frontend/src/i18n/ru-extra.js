@@ -2309,5 +2309,8 @@ export default {
   "To'lovdan so'ng chekni botga yuboring.": "После оплаты отправьте чек боту.",
   "Chek rasmi yoki fayli administratorga yetkaziladi.": "Фото или файл чека дойдёт до администратора.",
   "To'lov bo'yicha savollarni botga yozing — administrator o'sha yerda javob beradi.": "Вопросы об оплате пишите боту — администратор ответит там же.",
-  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "Реквизиты для оплаты (отправляются только в боте командой /karta, на сайте не видны)"
+  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "Реквизиты для оплаты (отправляются только в боте командой /karta, на сайте не видны)",
+  "IP": "IP",
+  "Ichki tarmoq": "Внутренняя сеть",
+  "IP joylashuvi:": "Местоположение IP:",
 }

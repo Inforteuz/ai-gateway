@@ -2309,5 +2309,8 @@ export default {
   "To'lovdan so'ng chekni botga yuboring.": "To'lovdan so'ng chekni botga yuboring.",
   "Chek rasmi yoki fayli administratorga yetkaziladi.": "Chek rasmi yoki fayli administratorga yetkaziladi.",
   "To'lov bo'yicha savollarni botga yozing — administrator o'sha yerda javob beradi.": "To'lov bo'yicha savollarni botga yozing — administrator o'sha yerda javob beradi.",
-  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)"
+  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)",
+  "IP": "IP",
+  "Ichki tarmoq": "Ichki tarmoq",
+  "IP joylashuvi:": "IP joylashuvi:",
 }

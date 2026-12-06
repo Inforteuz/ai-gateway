@@ -10,3 +10,4 @@ psycopg-pool==3.2.8
 curl-cffi>=0.7.4
 deepseek-pow>=0.0.1
 cryptography>=42
+maxminddb==3.3.0

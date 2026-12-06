@@ -2309,5 +2309,8 @@ export default {
   "To'lovdan so'ng chekni botga yuboring.": "After paying, send the receipt to the bot.",
   "Chek rasmi yoki fayli administratorga yetkaziladi.": "The receipt photo or file reaches the administrator.",
   "To'lov bo'yicha savollarni botga yozing — administrator o'sha yerda javob beradi.": "Ask payment questions in the bot; the administrator answers there.",
-  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "Payment details (sent only in the bot with /karta, never shown on the site)"
+  "To'lov ma'lumoti (faqat botda /karta bilan yuboriladi, saytda ko'rinmaydi)": "Payment details (sent only in the bot with /karta, never shown on the site)",
+  "IP": "IP",
+  "Ichki tarmoq": "Local network",
+  "IP joylashuvi:": "IP location:",
 }
