@@ -117,6 +117,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # OR providers that serve the same Claude model: a Claude row's own `-zaxira` stand-in on one of
     # these takes its turn before Kimi (comma-separated prefixes).
     "claude_own_standin_prefixes": "kiro/",
+    # % of ALL Claude requests that go to that own stand-in (not Kiro); the rest of the
+    # claude_kimi_share goes to Kimi. 100 = the whole leaving share.
+    "claude_own_share": "100",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.

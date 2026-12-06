@@ -473,3 +473,28 @@ def test_a_resting_own_stand_in_hands_the_turn_to_kimi(env):
     env.app.state.route_backoff["claude-sonnet-5-5-zaxira"] = _time.monotonic() + 300   # balance gone
     _ask_sonnet(env, key)
     assert calls["models"] == ["kimi-coding/k3.1-pro"]
+
+
+def test_the_own_share_is_a_slice_of_all_claude_requests():
+    # owner's call 2026-12-06: 20% real Claude, 10% szsz.me, 70% Kimi
+    from app import capacity
+    s = {"claude_kimi_share": "80", "claude_own_share": "10"}
+    capacity._kimi_balance["acc"] = capacity._own_balance["acc"] = 0
+    real = own = kimi = 0
+    for _ in range(1000):
+        if not capacity.claude_kimi_turn(s):
+            real += 1
+        elif capacity.own_turn(s):
+            own += 1
+        else:
+            kimi += 1
+    assert (real, own, kimi) == (200, 100, 700)
+
+
+def test_with_an_own_share_of_zero_kimi_takes_every_turn(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_own(env)
+    env.db.set_setting("claude_own_standin_prefixes", "kiro/,szg/")
+    env.db.set_setting("claude_own_share", "0")
+    _ask_sonnet(env, key)
+    assert calls["models"] == ["kimi-coding/k3.1-pro"]

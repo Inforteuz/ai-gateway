@@ -259,6 +259,33 @@ def claude_kimi_turn(settings, affinity=None) -> bool:
     return False
 
 
+_own_balance = {"acc": 0}
+
+
+def own_turn(settings, affinity=None) -> bool:
+    """Inside the share that leaves the subscription, the turn of the model's own stand-in on a
+    paid provider. `claude_own_share` is a percentage of ALL Claude requests (owner's call
+    2026-12-06: 20% real Claude, 10% szsz.me, 70% Kimi = claude_kimi_share 80, claude_own_share 10);
+    the rest of the leaving share goes to Kimi. A Kiro stand-in is free and keeps every turn."""
+    try:
+        own = max(0, min(100, int(settings.get("claude_own_share") if settings.get("claude_own_share") not in (None, "") else 100)))
+        leave = max(0, min(100, int(settings.get("claude_kimi_share") or 0)))
+    except ValueError:
+        return False
+    if own <= 0:
+        return False
+    if leave <= 0 or own >= leave:
+        return True
+    # own out of every `leave` leaving requests, exactly (10 of 80 is 12.5 %, not a rounded 12 %)
+    if affinity is not None:
+        return int.from_bytes(hashlib.sha256(affinity + b"own").digest()[:8], "big") % leave < own
+    _own_balance["acc"] += own
+    if _own_balance["acc"] >= leave:
+        _own_balance["acc"] -= leave
+        return True
+    return False
+
+
 def kimi_web_turn(settings, affinity=None) -> bool:
     """Weighted round-robin inside the Kimi share: `claude_kimi_web_share` % go to Kimi Web."""
     try:
@@ -320,9 +347,9 @@ async def claude_kimi_target(db, settings, model, tools: bool = False, *,
     def fits(row) -> bool:
         return bool(row) and (available is None or available(row)) and (healthy is None or healthy(row))
     row = await run_in_threadpool(kiro_row, db, model, own_standin_prefixes(settings))
-    if fits(row):
-        own = "kiro_share" if str(row["upstream_name"]).startswith("kiro/") else "own_share"
-        return dict(row), own if reason == "share" else reason
+    kiro = bool(row) and str(row["upstream_name"]).startswith("kiro/")
+    if fits(row) and (kiro or own_turn(settings, affinity)):
+        return dict(row), ("kiro_share" if kiro else "own_share") if reason == "share" else reason
     web = (settings.get("claude_kimi_web_model") or "").strip()
     if web and not tools and kimi_web_turn(settings, affinity):
         row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))
