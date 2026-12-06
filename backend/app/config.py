@@ -120,6 +120,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # % of ALL Claude requests that go to that own stand-in (not Kiro); the rest of the
     # claude_kimi_share goes to Kimi. 100 = the whole leaving share.
     "claude_own_share": "100",
+    # "1" when the claude_kimi_web_model lane can call tools, so agent turns take it too.
+    "claude_kimi_web_tools": "0",
     "min_topup_micro": "10000000000",  # 10 000 UZS
     # Catalog pricing (app/fx.py). Models carry a reference price in micro-USD;
     # what a client pays is that price times `price_ref_pct` at `fx_usd_uzs`.

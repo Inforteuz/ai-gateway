@@ -351,7 +351,10 @@ async def claude_kimi_target(db, settings, model, tools: bool = False, *,
     if fits(row) and (kiro or own_turn(settings, affinity)):
         return dict(row), ("kiro_share" if kiro else "own_share") if reason == "share" else reason
     web = (settings.get("claude_kimi_web_model") or "").strip()
-    if web and not tools and kimi_web_turn(settings, affinity):
+    # Kimi Web cannot call tools; a second lane that can (2026-12-06: MiniMax M3.1-Flash) takes
+    # agent turns too when `claude_kimi_web_tools` is "1".
+    web_tools = str(settings.get("claude_kimi_web_tools") or "0").strip() == "1"
+    if web and (not tools or web_tools) and kimi_web_turn(settings, affinity):
         row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (web,))
         if fits(row):
             return dict(row), "kimi_web_share" if reason == "share" else reason

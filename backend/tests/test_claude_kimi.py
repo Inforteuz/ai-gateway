@@ -498,3 +498,32 @@ def test_with_an_own_share_of_zero_kimi_takes_every_turn(env):
     env.db.set_setting("claude_own_share", "0")
     _ask_sonnet(env, key)
     assert calls["models"] == ["kimi-coding/k3.1-pro"]
+
+
+def _with_second_lane(env):
+    add_model(env, "claude-minimax-zaxira", upstream="mmweb/MiniMax-M3.1-Flash", provider="omni", listed=0,
+              display="Claude (zaxira)", price_in=1, price_out=1)
+    env.db.set_setting("claude_kimi_web_model", "claude-minimax-zaxira")
+    env.db.set_setting("claude_kimi_web_share", "100")
+
+
+def _ask_with_tools(env, key):
+    tools = [{"type": "function", "function": {"name": "f", "parameters": {"type": "object", "properties": {}}}}]
+    return env.client.post("/v1/chat/completions", headers=bearer(key),
+                           json={"model": "claude-sonnet-5-5", "messages": [{"role": "user", "content": "hi"}], "tools": tools})
+
+
+def test_a_tool_turn_skips_a_second_lane_that_cannot_call_tools(env):
+    calls, key = _env(env, share="100", cap="0")
+    _with_second_lane(env)
+    _ask_with_tools(env, key)
+    assert calls["models"] == ["kimi-coding/k3.1-pro"]
+
+
+def test_a_second_lane_that_calls_tools_takes_agent_turns(env):
+    # 2026-12-06: MiniMax M3.1-Flash replaces Kimi Web in the 30% lane and calls tools
+    calls, key = _env(env, share="100", cap="0")
+    _with_second_lane(env)
+    env.db.set_setting("claude_kimi_web_tools", "1")
+    _ask_with_tools(env, key)
+    assert calls["models"] == ["mmweb/MiniMax-M3.1-Flash"]
