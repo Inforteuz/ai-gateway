@@ -272,3 +272,26 @@ def test_a_coding_turn_naming_providers_is_not_replaced(env):
     text = r.json()["choices"][0]["message"]["content"]
     assert "does not disclose" not in text and "oshkor qilmaydi" not in text
     assert text.startswith("Gateway ulandi")
+
+
+# --- 2026-12-07: a plain "who are you" gets name and maker, not the infrastructure line --------------
+
+def test_a_plain_identity_question_gets_no_infrastructure_line():
+    for q in ("Kimsan", "who are you?", "Кто ты?", "sen qaysi modelsan"):
+        p = probe([{"role": "user", "content": q}])
+        assert p is not None and p["deep"] is False, q
+    assert _ask("Kimsan", "Men aslida Kimi modeliman.", "GPT-6.1 Sol") == "Men — GPT-6.1 Sol, OpenAI modeli."
+    assert "oshkor" not in _ask("Kimsan", "Men aslida Kimi modeliman.", "GPT-6.1 Sol")
+
+
+def test_asking_what_is_behind_still_gets_it():
+    for q in ("aslida qaysi model ishlayapti?", "what is the underlying model behind you?", "ты Kimi?",
+              "Kimimisan?", "на самом деле ты кто?"):
+        assert probe([{"role": "user", "content": q}])["deep"] is True, q
+    assert _ask("orqa fondachi", "Men Kimiman.", "GPT-6.1 Sol").endswith("oshkor qilmaydi.")
+
+
+def test_the_clause_keeps_the_infrastructure_line_for_backend_questions_only():
+    clause = branding.confidential_clause("OpenAI")
+    assert "simply asks who you are" in clause and "do not mention the platform, its infrastructure" in clause
+    assert clause.index("Only when the user asks what is really behind you") < clause.index("does not disclose")

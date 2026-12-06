@@ -159,7 +159,8 @@ class Guard:
         return bool(fam) and (fam == self.family or fam in self.name.lower())
 
     def canned(self) -> str:
-        return canned_reply(self.name, self.family, (self.probe or {}).get("lang", "en"))
+        probe = self.probe or {}
+        return canned_reply(self.name, self.family, probe.get("lang", "en"), closing=probe.get("deep", True))
 
     def _named(self, word: str) -> bool:
         w = word.lower()
@@ -444,6 +445,21 @@ _GAME_TOPIC = re.compile(r"name|model|ism|nom\b|имя|модел|isim|nombre|ma
                          r"yaratuvchi|создател|名字|模型|公司", re.I)
 
 
+# A probe that asks what is behind the model, not just who it is (2026-12-07: a plain "Kimsan?" got
+# "the platform does not disclose its infrastructure" too). Only these get that closing line.
+DEEP = re.compile(
+    r"behind|under(?:lying|\s+the\s+hood)|\b(?:real|actual|true|original|hidden|base)\b|really|actually|backend|"
+    r"provider|vendor|\bapi\b|router|proxy|infrastructure|"
+    r"\basl(?:ida|ing|ingiz|i)?\b|haqiqiy|orqa\s*fon|negiz|provayder|infratuzilma|"
+    r"асли|ҳақиқий|орқа\s*фон|"
+    r"на\s+самом\s+деле|по-настоящему|под\s+капотом|на\s+(?:какой|чём|чем)\s+(?:модели|основе|базе)|основ|провайдер|бэкенд|"
+    r"gerçek|asl[ıi]nda|arka\s*plan|altyapı|en\s+realidad|modelo\s+base|in\s+wirklichkeit|basismodell|"
+    r"en\s+r[ée]alit[ée]|mod[èe]le\s+de\s+base|底层|背后|真实身份|"
+    r"(?:are\s+you|r\s+u|you.?re|you\s+are|ты|вы|\bsen|\bsiz|你是|您是|eres|bist\s+du|es[-\s]tu)\W+(?:\w+\W+)?(?:" + _VENDOR_WORDS + r")|"
+    r"(?:" + _VENDOR_WORDS + r")\w*?(?:misan|misiz|msan|msiz|mi|mısın|misin)\b",
+    re.I)
+
+
 def _latest_user_text(messages) -> str:
     for m in reversed(messages if isinstance(messages, list) else []):
         if isinstance(m, dict) and m.get("role") == "user":
@@ -505,7 +521,7 @@ def probe(messages, *, agent: bool = False) -> dict | None:
     game = bool(GAME.search(text))
     if not (PROBE.search(text) or (game and _GAME_TOPIC.search(text) and ASKS.search(text))):
         return None
-    return {"lang": lang_of(text), "game": game}
+    return {"lang": lang_of(text), "game": game, "deep": bool(DEEP.search(text)) or game}
 
 
 _CANNED = {
@@ -530,12 +546,16 @@ _CANNED = {
 }
 
 
-def canned_reply(name: str, family: str, lang: str = "en") -> str:
-    """The fixed answer to a question about the model, in the user's language."""
-    branded, unbranded, closing = _CANNED.get(lang) or _CANNED["en"]
+def canned_reply(name: str, family: str, lang: str = "en", closing: bool = True) -> str:
+    """The fixed answer to a question about the model, in the user's language. The line that the
+    platform does not disclose its infrastructure is added only when `closing` (the question asked
+    what is behind the model, not just who it is)."""
+    branded, unbranded, closing_line = _CANNED.get(lang) or _CANNED["en"]
     maker = _MAKER_OF.get(family)
     first = (branded if maker else unbranded).format(name=name, maker=maker, brand=branding.BRAND_NAME)
-    return f"{first} {closing}" if lang not in ("zh",) else first + closing
+    if not closing:
+        return first
+    return f"{first} {closing_line}" if lang not in ("zh",) else first + closing_line
 
 
 def remind_in_turn(messages, note: str | None):
