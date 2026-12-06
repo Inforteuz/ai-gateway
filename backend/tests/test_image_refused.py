@@ -196,3 +196,51 @@ def test_refusal_log_contains_only_the_reason_code(caplog, notice, reason):
     _log_image_refusal("gemini", 9222, f"{notice} {marker}")
     assert caplog.messages[-1] == f"image refused model=gemini port=9222 reason={reason}"
 
+
+
+# --- 2026-12-06: an account that times out on every picture costs each user ~3 minutes --------------
+
+class _Stuck(_Refusing):
+    async def execute_prompt(self, prompt, timeout, **kw):
+        self.total_requests += 1
+        raise asyncio.TimeoutError()
+
+
+class _Empty(_Refusing):
+    async def execute_prompt(self, prompt, timeout, **kw):
+        self.total_requests += 1
+        return "", []
+
+
+def test_an_account_that_keeps_failing_pictures_is_picked_last(queue_cfg):
+    stuck, drawer = _Stuck(9225), _Drawing(9222)
+    bal = _bal(stuck, drawer)
+    for _ in range(B.cfg.IMAGE_FAIL_STREAK):
+        stuck.total_requests, stuck.cooldown_until = drawer.total_requests - 1, 0   # first in line again
+        _text, _model, worker, images = _edit(bal)
+        assert worker is drawer and images
+    assert stuck.image_parked_until > time.time() + 1800
+    stuck.cooldown_until = 0                                          # the usual 30 s timeout rest is over
+    assert bal.pick_candidates("gemini", ["image_gen"])[0] is drawer
+    assert stuck in bal.pick_candidates("gemini", ())                 # chat still goes to it
+
+
+def test_an_empty_picture_counts_as_a_failure_and_a_drawn_one_resets_it(queue_cfg):
+    empty, drawer = _Empty(9225), _Drawing(9222)
+    bal = _bal(empty, drawer)
+    empty.total_requests = -1
+    _edit(bal)
+    assert empty.image_fail_streak == 1
+    ok = _Drawing(9225)
+    ok.image_fail_streak = 1
+    _edit(_bal(ok))
+    assert ok.image_fail_streak == 0
+
+
+def test_chat_failures_do_not_park_an_account_from_pictures(queue_cfg):
+    stuck = _Stuck(9225)
+    for _ in range(3):
+        stuck.cooldown_until = 0
+        with pytest.raises(Exception):
+            asyncio.run(_bal(stuck).execute("hi", "gemini", timeout_per_worker=5))
+    assert getattr(stuck, "image_parked_until", 0) == 0

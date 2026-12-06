@@ -427,10 +427,30 @@ class ClusterBalancer:
         queue_deadline = time.monotonic() + min(cfg.QUEUE_WAIT_SECONDS, max(0, self._remaining(t0) - 1))
         attempted = set()
 
+        picture = bool(want_images or images_only)
+
         def untried(model):
             now = time.time()
             return [w for w in self.pick_candidates(model, require)
                     if id(w) not in attempted and w.browser_port not in refused_by and now >= w.cooldown_until]
+
+        def picture_failed(worker) -> None:
+            """A picture timed out or came back empty: an account that keeps doing it is parked
+            (picked last for pictures, as one that refuses them) for IMAGE_STUCK_COOLDOWN."""
+            if not picture:
+                return
+            siblings = self._account_tabs(worker) or [worker]
+            streak = max(getattr(tab, "image_fail_streak", 0) for tab in siblings) + 1
+            if streak >= max(1, cfg.IMAGE_FAIL_STREAK):
+                parked_until = time.time() + cfg.IMAGE_STUCK_COOLDOWN
+                for tab in siblings:
+                    tab.image_parked_until = max(getattr(tab, "image_parked_until", 0.0), parked_until)
+                streak = 0
+                log.warning("%s (port %d) failed %d pictures in a row: picked last for pictures for %ds",
+                            worker.model_name, worker.browser_port, max(1, cfg.IMAGE_FAIL_STREAK),
+                            cfg.IMAGE_STUCK_COOLDOWN)
+            for tab in siblings:
+                tab.image_fail_streak = streak
 
         while self._remaining(t0) > 0:
             if _stream_committed():
@@ -459,6 +479,8 @@ class ClusterBalancer:
                     return result
             if not candidates:
                 break
+            if picture and tried and self._remaining(t0) < cfg.IMAGE_MIN_ATTEMPT_SECONDS:
+                break       # too little time left for another picture: it could only time out
             if worker is None:
                 waited_busy = True
                 async with self._queue_slot(requested_model):
@@ -525,6 +547,8 @@ class ClusterBalancer:
                     )
                     if (ans and ans.strip()) or images:
                         if images:
+                            for tab in self._account_tabs(worker) or [worker]:
+                                tab.image_fail_streak = 0
                             self._note_drawn(worker, refused_by.values())
                         latency = (time.monotonic() - t0) * 1000
                         self.circuits.record_success(_circuit_key(worker))
@@ -534,6 +558,7 @@ class ClusterBalancer:
                                 worker, images)
                     last_error = f"{worker.model_name}: empty answer"
                     log.warning("worker_failed %s (port %d)", last_error, worker.browser_port)
+                    picture_failed(worker)
                     self.circuits.record_failure(_circuit_key(worker))
                     self.metrics.record_failure(worker.model_name)
                 except asyncio.CancelledError:
@@ -546,6 +571,7 @@ class ClusterBalancer:
                     # full timeout; unavailable stand-ins still fall through to Gemini.
                     gemini_timed_out = requested_model.lower() == "gemini"
                     worker.set_cooldown(30, reason="timeout")
+                    picture_failed(worker)
                     last_error = f"{worker.model_name} (port {worker.browser_port}): timeout"
                     log.warning(last_error)
                     self.circuits.record_failure(_circuit_key(worker))

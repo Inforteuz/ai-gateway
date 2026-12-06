@@ -416,6 +416,15 @@ IMAGE_REFUSAL_SETTLE = float(os.getenv("SF_CLUSTER_IMAGE_REFUSAL_SETTLE", "6"))
 # another drew 11 of 12; a refusal can belong to the account, not the request. A
 # second account is tried once; two refusals mean the request itself is refused.
 IMAGE_REFUSAL_TRIES = int(os.getenv("SF_CLUSTER_IMAGE_REFUSAL_TRIES", "2"))
+# An account whose picture requests fail this many times in a row (timeout or empty answer) is
+# parked like one that refuses pictures (picked last) for IMAGE_STUCK_COOLDOWN seconds; chat is not affected.
+# 2026-12-06: one Gemini account (an unrecognised daily limit) failed every Image Pro edit of the
+# day and cost each user about three minutes before the error.
+IMAGE_FAIL_STREAK = int(os.getenv("SF_CLUSTER_IMAGE_FAIL_STREAK", "2"))
+IMAGE_STUCK_COOLDOWN = int(os.getenv("SF_CLUSTER_IMAGE_STUCK_COOLDOWN", "3600"))
+# A picture attempt is not started with less than this many seconds of the request left: it could
+# only time out (images take 25-145 s).
+IMAGE_MIN_ATTEMPT_SECONDS = int(os.getenv("SF_CLUSTER_IMAGE_MIN_ATTEMPT_SECONDS", "30"))
 # An account that refused this many requests that another account then drew is kept
 # out of image work for IMAGE_PARK_SECONDS (it still answers chat).
 IMAGE_PARK_AFTER = int(os.getenv("SF_CLUSTER_IMAGE_PARK_AFTER", "2"))
