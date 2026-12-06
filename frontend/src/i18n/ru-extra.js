@@ -2313,4 +2313,8 @@ export default {
   "IP": "IP",
   "Ichki tarmoq": "Внутренняя сеть",
   "IP joylashuvi:": "Местоположение IP:",
+  "Rasm va video uchun zaxira akkaunt": "Резервный аккаунт для изображений и видео",
+  "Shu manbaning ikkinchi akkaunti. Birinchisi kvota, kalit yoki server xatosi bersa, rasm va video shu akkauntda yaratiladi.": "Второй аккаунт того же источника. Если первый вернёт ошибку квоты, ключа или сервера, изображения и видео создаются в этом аккаунте.",
+  "Zaxira manzili (https)": "Резервный адрес (https)",
+  "Zaxira kaliti": "Резервный ключ",
 }

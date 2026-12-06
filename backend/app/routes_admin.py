@@ -651,6 +651,9 @@ class SettingsIn(BaseModel):
     external_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https://[^\s]+)?$")
     external_api_key: str | None = Field(default=None, max_length=300)
     clear_external_api_key: bool = False
+    external_backup_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https://[^\s]+)?$")
+    external_backup_api_key: str | None = Field(default=None, max_length=300)
+    clear_external_backup_api_key: bool = False
     refiner_model: str | None = Field(default=None, max_length=240)
     refine_timeout: int | None = Field(default=None, ge=3, le=120)
     cluster_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https?://[^\s]+)?$")
@@ -703,7 +706,8 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
     s = db.get_settings()
     cfg = request.app.state.config
     text_keys = ("registration_open", "free_mode", "payment_info", "default_reasoning_effort", "alert_telegram_token", "alert_telegram_chat_id",
-                 "last_daily_report", "external_base_url", "external_api_key", "refiner_model",
+                 "last_daily_report", "external_base_url", "external_api_key", "external_backup_base_url",
+                 "external_backup_api_key", "refiner_model",
                  "cluster_base_url", "cluster_api_key", "pool_base_url", "pool_api_key", "omni_base_url", "omni_api_key", "omni_manage_key",
                  "site_base_url", "google_client_id", "google_client_secret",
                  "telegram_login_token", "telegram_login_bot", "telegram_login_enabled",
@@ -717,6 +721,8 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "alert_telegram_token_set": bool(s.get("alert_telegram_token")),   # the token itself is never returned
             "external_base_url": s.get("external_base_url", ""), "refiner_model": s.get("refiner_model", ""),
             "external_api_key_set": bool(s.get("external_api_key")),         # nor is the key itself
+            "external_backup_base_url": s.get("external_backup_base_url", ""),
+            "external_backup_api_key_set": bool(s.get("external_backup_api_key")),
             "cluster_base_url": s.get("cluster_base_url", ""),
             "cluster_api_key_set": bool(s.get("cluster_api_key")),
             "pool_base_url": s.get("pool_base_url", ""),
@@ -777,6 +783,8 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
         changes["alert_telegram_token"] = ""
     if changes.pop("clear_external_api_key", False):
         changes["external_api_key"] = ""
+    if changes.pop("clear_external_backup_api_key", False):
+        changes["external_backup_api_key"] = ""
     if changes.pop("clear_cluster_api_key", False):
         changes["cluster_api_key"] = ""
     if changes.pop("clear_pool_api_key", False):
@@ -802,7 +810,8 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
     if changes.get("recaptcha_secret") == "" and "recaptcha_secret" in body.model_fields_set \
             and not body.clear_recaptcha_secret:
         changes.pop("recaptcha_secret")  # an empty field must not erase the stored secret
-    for k in ("external_base_url", "external_api_key", "refiner_model", "cluster_base_url", "cluster_api_key",
+    for k in ("external_base_url", "external_api_key", "external_backup_base_url", "external_backup_api_key",
+              "refiner_model", "cluster_base_url", "cluster_api_key",
               "site_base_url", "google_client_id", "google_client_secret"):
         if k in changes:
             changes[k] = changes[k].strip()
@@ -822,6 +831,9 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
         changes.pop("google_client_secret")
     if changes.get("external_api_key") == "" and "external_api_key" in body.model_fields_set and not body.clear_external_api_key:
         changes.pop("external_api_key")  # an empty field must not erase the existing key
+    if changes.get("external_backup_api_key") == "" and "external_backup_api_key" in body.model_fields_set \
+            and not body.clear_external_backup_api_key:
+        changes.pop("external_backup_api_key")
     if changes.get("cluster_api_key") == "" and "cluster_api_key" in body.model_fields_set and not body.clear_cluster_api_key:
         changes.pop("cluster_api_key")
     for k in ("alert_telegram_token", "alert_telegram_chat_id"):

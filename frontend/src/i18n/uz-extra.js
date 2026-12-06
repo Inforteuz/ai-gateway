@@ -2313,4 +2313,8 @@ export default {
   "IP": "IP",
   "Ichki tarmoq": "Ichki tarmoq",
   "IP joylashuvi:": "IP joylashuvi:",
+  "Rasm va video uchun zaxira akkaunt": "Rasm va video uchun zaxira akkaunt",
+  "Shu manbaning ikkinchi akkaunti. Birinchisi kvota, kalit yoki server xatosi bersa, rasm va video shu akkauntda yaratiladi.": "Shu manbaning ikkinchi akkaunti. Birinchisi kvota, kalit yoki server xatosi bersa, rasm va video shu akkauntda yaratiladi.",
+  "Zaxira manzili (https)": "Zaxira manzili (https)",
+  "Zaxira kaliti": "Zaxira kaliti",
 }

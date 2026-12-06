@@ -131,6 +131,10 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "default_reasoning_effort": "low",   # when neither the request nor the key sets it: none|low|medium|high; "" = the model decides
     "external_base_url": "",  # external provider (OpenAI-compatible)
     "external_api_key": "",         # external provider key (write-only, never returned)
+    # A second account of the same source for pictures and clips only (owner's call 2026-12-07): used
+    # when the first refuses with a quota/auth/server error. Key write-only, never returned.
+    "external_backup_base_url": "",
+    "external_backup_api_key": "",
     # Key pool (provider "pool"): an OpenAI-compatible service on the gateway's own
     # Docker network that spreads requests over several upstream API keys. Separate
     # from "external", which the answer verifier (refine) uses.

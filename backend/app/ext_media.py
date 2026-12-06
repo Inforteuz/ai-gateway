@@ -87,6 +87,24 @@ def _headers(settings: dict, extra: dict | None = None) -> dict:
             "Content-Type": "application/json", **(extra or {})}
 
 
+def _backup(settings: dict) -> dict | None:
+    """The second account (`external_backup_*`) as settings of its own, or None when not set.
+    2026-12-07: a second account of the same source was bought for pictures and clips."""
+    base = (settings.get("external_backup_base_url") or "").strip()
+    key = (settings.get("external_backup_api_key") or "").strip()
+    parts = urlsplit(base)
+    if not key or not parts.scheme or not parts.netloc:
+        return None
+    return {**settings, "external_base_url": base, "external_api_key": key}
+
+
+def _try_backup(exc: ApiError) -> bool:
+    """A refusal that belongs to the account (quota, auth, overload, server error), not the request:
+    the second account is asked. A content refusal (400) or a face refusal is the client's answer, and
+    a timeout is not repeated: the client has already waited the full time once."""
+    return exc.status >= 500 and exc.code != "upstream_timeout"
+
+
 def image_size(value) -> str:
     if value in (None, ""):
         return IMAGE_SIZES[DEFAULT_IMAGE_SIZE]
@@ -156,7 +174,20 @@ async def _download(url: str, *, limit: int = MAX_FILE_BYTES) -> bytes:
 
 async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
                          size: str, n: int) -> dict:
-    """One synchronous picture request. Returns an OpenAI images response with `b64_json` items."""
+    """One synchronous picture request. Returns an OpenAI images response with `b64_json` items.
+    When the first account refuses for its own reasons, the second one (`external_backup_*`) draws it."""
+    try:
+        return await _generate_image(client, settings, upstream, prompt, size, n)
+    except ApiError as exc:
+        backup = _backup(settings)
+        if backup is None or not _try_backup(exc):
+            raise
+        log.warning("external media: picture goes to the second account after %s", exc.code)
+        return await _generate_image(client, backup, upstream, prompt, size, n)
+
+
+async def _generate_image(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
+                          size: str, n: int) -> dict:
     body = {"model": upstream,
             "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
             "parameters": {"size": size, "n": n, "watermark": False}}
@@ -213,17 +244,32 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
             "parameters": {"resolution": "720P", "duration": int(VIDEO_SECONDS), "ratio": ratio, "watermark": False}}
     if media_type:
         body["input"]["media"] = [{"type": media_type, "url": image}]
+
+    async def start(account: dict) -> httpx.Response:
+        try:
+            resp = await client.post(_host(account) + VIDEO_PATH, json=body,
+                                     headers=_headers(account, {"X-DashScope-Async": "enable"}),
+                                     timeout=httpx.Timeout(60.0, connect=10.0))
+        except httpx.HTTPError:
+            raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
+                           en="The video model is offline.")
+        if resp.status_code != 200:
+            code = _upstream_code(resp)
+            log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
+            raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
+        return resp
+
     try:
-        resp = await client.post(host + VIDEO_PATH, json=body,
-                                 headers=_headers(settings, {"X-DashScope-Async": "enable"}),
-                                 timeout=httpx.Timeout(60.0, connect=10.0))
-    except httpx.HTTPError:
-        raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
-                       en="The video model is offline.")
-    if resp.status_code != 200:
-        code = _upstream_code(resp)
-        log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
-        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
+        resp = await start(settings)
+    except ApiError as exc:
+        # The clip is started on the second account when the first refuses for its own reasons
+        # (quota, auth, overload); the task is then polled on the account that runs it.
+        backup = _backup(settings)
+        if backup is None or not _try_backup(exc):
+            raise
+        log.warning("external media: clip goes to the second account after %s", exc.code)
+        settings, host = backup, _host(backup)
+        resp = await start(settings)
     try:
         task_id = resp.json()["output"]["task_id"]
         if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):

@@ -2313,4 +2313,8 @@ export default {
   "IP": "IP",
   "Ichki tarmoq": "Local network",
   "IP joylashuvi:": "IP location:",
+  "Rasm va video uchun zaxira akkaunt": "Backup account for images and video",
+  "Shu manbaning ikkinchi akkaunti. Birinchisi kvota, kalit yoki server xatosi bersa, rasm va video shu akkauntda yaratiladi.": "A second account of the same source. If the first one returns a quota, key or server error, images and video are made on this account.",
+  "Zaxira manzili (https)": "Backup address (https)",
+  "Zaxira kaliti": "Backup key",
 }

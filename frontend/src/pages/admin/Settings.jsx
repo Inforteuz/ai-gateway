@@ -42,6 +42,7 @@ export default function Settings() {
       min: String(microToSom(data.min_topup_micro)), pay: data.payment_info || '', tgChat: data.alert_telegram_chat_id || '',
       tgToken: '', tgSet: data.alert_telegram_token_set, reasoning: data.default_reasoning_effort || '',
       extBase: data.external_base_url || '', extKey: '', extSet: data.external_api_key_set,
+      extBackupBase: data.external_backup_base_url || '', extBackupKey: '', extBackupSet: data.external_backup_api_key_set,
       refModel: data.refiner_model || '', refTimeout: String(data.refine_timeout ?? 25),
       clBase: data.cluster_base_url || '', clKey: '', clSet: data.cluster_api_key_set,
       clFallback: !!data.cluster_fallback_enabled,
@@ -73,6 +74,7 @@ export default function Settings() {
         alert_telegram_chat_id: f.tgChat, ...(f.tgToken ? { alert_telegram_token: f.tgToken } : {}),
         external_base_url: f.extBase, refiner_model: f.refModel, refine_timeout: Number(f.refTimeout) || 25,
         ...(f.extKey ? { external_api_key: f.extKey } : {}),
+        external_backup_base_url: f.extBackupBase, ...(f.extBackupKey ? { external_backup_api_key: f.extBackupKey } : {}),
         cluster_base_url: f.clBase, ...(f.clKey ? { cluster_api_key: f.clKey } : {}),
         pool_base_url: f.poolBase, ...(f.poolKey ? { pool_api_key: f.poolKey } : {}), pool_spill_model: f.poolSpill,
         omni_base_url: f.omniBase, ...(f.omniKey ? { omni_api_key: f.omniKey } : {}), ...(f.omniManageKey ? { omni_manage_key: f.omniManageKey } : {}), omni_share: String(f.omniShare || '0'), omni_cover_local: f.omniCoverLocal ? '1' : '0', omni_image_share: String(f.omniImageShare || '0'),
@@ -109,6 +111,10 @@ export default function Settings() {
                              : tr("Ulanish ishlayapti ({v0} ta model), lekin \"{v1}\" ro'yxatda yo'q.", { v0: (r.models), v1: (r.refiner_model) }),
         r.refiner_found ? 'ok' : 'error')
     } catch (err) { toast(err, 'error') }
+  }
+  const clearExternalBackupKey = async () => {
+    try { await _api.put('/portal/admin/settings', { clear_external_backup_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
+    catch (err) { toast(err, 'error') }
   }
   const clearExternalKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_external_api_key: true }); toast(tr("Kalit o'chirildi")); reload() }
@@ -238,6 +244,12 @@ export default function Settings() {
               <button type="button" className="btn btn--small" onClick={testExternal} disabled={!f.extSet && !f.extKey}>{tr("Ulanishni sinash")}</button>
               {f.extSet && <button type="button" className="btn btn--small btn--danger" onClick={clearExternalKey}>{tr("Kalitni o'chirish")}</button>}
             </div>
+            <h3 style={{ marginTop: 18 }}>{tr("Rasm va video uchun zaxira akkaunt")}</h3>
+            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Shu manbaning ikkinchi akkaunti. Birinchisi kvota, kalit yoki server xatosi bersa, rasm va video shu akkauntda yaratiladi.")}</p>
+            <label className="field">{tr("Zaxira manzili (https)")}<input className="input" value={f.extBackupBase} onChange={set('extBackupBase')} placeholder="https://.../compatible-mode/v1" /></label>
+            <label className="field" style={{ marginTop: 12 }}>{tr("Zaxira kaliti")} <PasswordInput autoComplete="off" value={f.extBackupKey} onChange={set('extBackupKey')} placeholder={f.extBackupSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : 'sk-...'} />
+            </label>
+            {f.extBackupSet && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearExternalBackupKey}>{tr("Kalitni o'chirish")}</button></div>}
           </div>
 
           <div className="panel">
