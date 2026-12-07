@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, geoip, captcha, fx, model_gate, password_reset, paybot, security, topup_telegram, topups
+from . import audit, geoip, captcha, fx, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -229,7 +229,16 @@ def user_detail(user_id: int, db: Database = Depends(get_db)):
         "usage": [usage_out(r, admin=True) for r in usage],
         "ledger": [{"id": r["id"], "kind": r["kind"], "amount": r["amount"], "balance_after": r["balance_after"],
                     "note": r["note"], "created_at": r["created_at"]} for r in ledger],
+        "logins": login_guard.history(db, user_id=user_id, limit=15),
+        "totp": _totp_state(db, user_id),
     }
+
+
+def _totp_state(db: Database, user_id: int) -> dict:
+    r = db.one("SELECT totp_secret, totp_enabled_at, totp_recovery FROM users WHERE id=?", (user_id,))
+    on = bool(r) and login_guard.totp_on(r)
+    return {"on": on, "enabled_at": r["totp_enabled_at"] if on else None,
+            "recovery_left": login_guard.recovery_left(r) if on else 0}
 
 
 # --- keys ----------------------------------------------------------------------------------------------------------
@@ -699,6 +708,14 @@ class SettingsIn(BaseModel):
     topup_tg_enabled: bool | None = None
     topup_tg_chat_id: str | None = Field(default=None, pattern=r"^\s*(-?\d{1,20})?\s*$")
     topup_tg_admin_ids: str | None = Field(default=None, max_length=300, pattern=r"^[\d,\s]*$")
+    # --- Email codes at sign-in and the mail sender (mailer.py, login_guard.py) ---
+    login_email_after_days: int | None = Field(default=None, ge=0, le=365)
+    smtp_host: str | None = Field(default=None, max_length=200, pattern=r"^\s*[A-Za-z0-9.-]*\s*$")
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
+    smtp_user: str | None = Field(default=None, max_length=200)
+    smtp_password: str | None = Field(default=None, max_length=200)
+    clear_smtp_password: bool = False
+    smtp_from: str | None = Field(default=None, max_length=200)
 
 
 @router.get("/settings")
@@ -714,7 +731,8 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
                  "telegram_login_enabled", "telegram_login_bot",
                  "captcha_enabled", "recaptcha_site_key", "recaptcha_secret",
                  "captcha_min_score", "captcha_hostnames", "cluster_fallback_enabled",
-                 "topup_tg_enabled", "topup_tg_chat_id", "topup_tg_admin_ids", "topup_tg_webhook_secret")
+                 "topup_tg_enabled", "topup_tg_chat_id", "topup_tg_admin_ids", "topup_tg_webhook_secret",
+                 "smtp_host", "smtp_user", "smtp_password", "smtp_from")
     return {"registration_open": s["registration_open"] == "1", "free_mode": s.get("free_mode") == "1", "payment_info": s.get("payment_info", ""),
             "default_reasoning_effort": s.get("default_reasoning_effort", ""),
             "alert_telegram_chat_id": s.get("alert_telegram_chat_id", ""),
@@ -759,6 +777,10 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "topup_tg_chat_id": s.get("topup_tg_chat_id", ""),
             "topup_tg_admin_ids": s.get("topup_tg_admin_ids", ""),
             "topup_tg_webhook_set": bool(s.get("topup_tg_webhook_secret")),   # the secret itself is never returned
+            "smtp_host": s.get("smtp_host", ""), "smtp_user": s.get("smtp_user", ""),
+            "smtp_from": s.get("smtp_from", ""),
+            "smtp_password_set": bool(s.get("smtp_password")),               # the password itself is never returned
+            "mail_ready": mailer.configured(db),
             # Remaining settings: only values that REALLY are integers are
             # converted. A "not in the list means number" rule would make
             # every new text setting crash this page with a 500.
@@ -799,6 +821,16 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
             changes.pop("omni_manage_key")   # an empty field must not erase the stored key
     if changes.pop("clear_google_client_secret", False):
         changes["google_client_secret"] = ""
+    if changes.pop("clear_smtp_password", False):
+        changes["smtp_password"] = ""
+    elif "smtp_password" in changes:
+        # Gmail shows App Passwords in groups of four with spaces; the spaces are not part of it
+        changes["smtp_password"] = changes["smtp_password"].replace(" ", "").strip()
+        if not changes["smtp_password"]:
+            changes.pop("smtp_password")   # an empty field must not erase the stored password
+    for k in ("smtp_host", "smtp_user", "smtp_from"):
+        if k in changes:
+            changes[k] = changes[k].strip()
     if changes.pop("clear_recaptcha_secret", False):
         changes["recaptcha_secret"] = ""
     for k in ("recaptcha_site_key", "recaptcha_secret"):

@@ -7,6 +7,7 @@ import { CopyButton, Empty, ErrorNote, Loading, Modal, useLoad, useToast } from 
 import { fmtAgo, fmtDateTime, fmtSom, somToMicro, ledgerNote } from '../../format.js'
 import { LevelSelect } from '../../reasoning.jsx'
 import { IconTrash } from '../../components/icons.jsx'
+import { LoginRows } from './Logins.jsx'
 
 const KINDS = [['topup', 'To\'ldirish (+)'], ['bonus', 'Sovg\'a (+)'], ['refund', 'Qaytarish (+)'], ['adjustment', 'Tuzatish (+ yoki -)']]
 const LEDGER_KIND = { topup: 'To\'ldirish', usage: 'So\'rov', adjustment: 'Tuzatish', refund: 'Qaytarish', bonus: 'Sovg\'a', referral: 'Taklif mukofoti' }
@@ -81,6 +82,16 @@ function Detail({ id, onClose, onChanged, onSecret }) {
             <dt>{tr("Hisob")}</dt><dd><b>{fmtSom(u.balance)}</b>{u.held > 0 && <span className="dim"> {tr("(band:")} {fmtSom(u.held)})</span>}</dd>
             <dt>{tr("Shu oy")}</dt><dd>{fmtSom(u.month_cost)}, {tr(u.month_requests)} {tr("ta so'rov")}</dd>
             <dt>{tr("Ro'yxatdan o'tgan")}</dt><dd>{fmtDateTime(u.created_at)}{tr(", oxirgi kirish:")} {fmtAgo(u.last_login_at)}</dd>
+            <dt>{tr("Ikki bosqichli kirish")}</dt>
+            <dd>
+              {data.totp?.on
+                ? <><span className="tag tag--ok">{tr("yoqilgan")}</span> <span className="dim">{fmtDateTime(data.totp.enabled_at)}, {tr("{v0} ta zaxira kod qoldi", { v0: data.totp.recovery_left })}</span>{' '}
+                    <button type="button" className="btn btn--small btn--danger" disabled={busy} onClick={() => {
+                      if (!window.confirm(tr("{v0} uchun ikki bosqichli kirish o‘chirilsinmi? Telefoni va zaxira kodlari yo‘qolgan bo‘lsa shunday qiling. Keyin u faqat parol bilan kiradi.", { v0: u.email }))) return
+                      run(() => api.post(`/portal/admin/users/${id}/2fa/disable`), tr("Ikki bosqichli kirish o‘chirildi."))
+                    }}>{tr("O‘chirish")}</button></>
+                : <span className="dim">{tr("o‘chiq")}</span>}
+            </dd>
           </dl>
 
           <form className="form form--row" onSubmit={addFunds}>
@@ -140,6 +151,11 @@ function Detail({ id, onClose, onChanged, onSecret }) {
                 ))}
               </tbody></table></div>
             )}
+          </div>
+
+          <div>
+            <h3 style={{ marginBottom: 8 }}>{tr("Oxirgi kirishlar")}</h3>
+            {data.logins?.length ? <LoginRows items={data.logins} compact /> : <p className="muted">{tr("Kirish yozuvi yo‘q.")}</p>}
           </div>
 
           <div><h3 style={{ marginBottom: 10 }}>{tr("Oxirgi so'rovlar")}</h3><Tape items={data.usage} empty={tr("So'rov yo'q.")} /></div>

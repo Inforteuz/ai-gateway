@@ -17,7 +17,7 @@ import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import {
   IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
   IconChat, IconGift, IconHeadset, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
-  IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconUsers, IconWallet, IconX, IconZap,
+  IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconShield, IconUsers, IconWallet, IconX, IconZap,
 } from '../components/icons.jsx'
 
 const RAIL_KEY = 'sf-rail'
@@ -161,6 +161,7 @@ export default function Shell() {
               <SideLink collapsed={c} to="/app/admin/usage" icon={<IconList />}>{tr("So‘rovlar va tokenlar")}</SideLink>
               <SideLink collapsed={c} to="/app/admin/instances" icon={<IconServer />}>{t('shell.adminInstances')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/users" icon={<IconUsers />}>{t('shell.adminUsers')}</SideLink>
+              <SideLink collapsed={c} to="/app/admin/logins" icon={<IconShield />}>{tr("Kirish tarixi")}</SideLink>
               <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconInbox />}>{t('shell.adminTopups')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/support" badge={support} icon={<IconChat />}>{t('support.adminNav')}</SideLink>
               <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconGift />}>{t('shell.adminReferrals')}</SideLink>

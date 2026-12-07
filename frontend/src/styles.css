@@ -2924,7 +2924,17 @@ button.pel-card:focus-visible { outline: 2px solid var(--primary); outline-offse
   text-decoration-color: color-mix(in oklab, var(--primary) 40%, transparent);
 }
 .auth-link:hover { color: var(--primary-hover); text-decoration-color: currentColor; }
+.auth-link:disabled { color: var(--fg-subtle); cursor: default; text-decoration-color: transparent; }
 .auth-submit { width: 100%; }
+/* Second step of a sign-in (code from the app or the email) */
+.auth-step-icon {
+  display: grid; place-items: center; width: 48px; height: 48px; border-radius: 14px;
+  background: var(--primary-wash); color: var(--primary);
+}
+.auth-step-icon svg { width: 24px; height: 24px; }
+.in-wrap .auth-code { font: 600 1.15rem var(--font-mono); letter-spacing: 0.18em; }
+.in-wrap .auth-code::placeholder { letter-spacing: 0.08em; font-weight: 400; }
+.auth-row--step { font-size: 0.9rem; }
 .auth-foot { text-align: center; color: var(--fg-muted); font-size: 0.9rem; margin: 0; }
 
 .social { margin-top: 0; gap: 10px; }
@@ -3867,6 +3877,30 @@ button.key-analytics-row:hover { background: var(--bg-sunken); }
 .account-card .kv dd { overflow-wrap: anywhere; }
 .account-card .kv dd.account-cur { display: grid; gap: 6px; justify-items: start; }
 @media (max-width: 900px) { .account-grid { grid-template-columns: minmax(0, 1fr); } }
+/* Two-step sign-in: the whole row under the two cards */
+.tfa { grid-column: 1 / -1; }
+.tfa .panel-head { align-items: center; }
+.tfa-lead { display: flex; gap: 10px; align-items: flex-start; color: var(--fg-muted); line-height: 1.55; max-width: 68ch; margin: 0; }
+.tfa-lead svg { flex: none; width: 20px; height: 20px; color: var(--ok); margin-top: 1px; }
+.tfa-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.tfa-steps { margin: 0; padding-left: 1.3em; display: grid; gap: 6px; color: var(--fg-muted); line-height: 1.5; max-width: 68ch; }
+.tfa-qr { display: flex; flex-wrap: wrap; gap: 22px; align-items: center; }
+.tfa-qr img { width: 200px; height: 200px; border-radius: 12px; border: 1px solid var(--border); background: #fff; flex: none; }
+.tfa-secret { display: grid; gap: 8px; justify-items: start; min-width: 0; }
+.tfa-secret code { font: 600 0.98rem var(--font-mono); letter-spacing: 0.06em; overflow-wrap: anywhere; user-select: all; }
+.tfa-code { max-width: 260px; font: 600 1.1rem var(--font-mono); letter-spacing: 0.14em; }
+.tfa-code::placeholder { letter-spacing: 0.06em; font-weight: 400; }
+.tfa-codes { display: grid; gap: 14px; }
+.tfa-codes .hint { max-width: 68ch; }
+.tfa-codes__list {
+  margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 8px; max-width: 620px;
+}
+.tfa-codes__list code {
+  display: block; padding: 9px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev);
+  font: 600 0.98rem var(--font-mono); letter-spacing: 0.06em; text-align: center;
+}
+.tfa-note { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid var(--border); max-width: 68ch; }
 
 /* ---------- Playground: settings breathe (grid gap does not reach into <details>) ---------- */
 .pg-bench__fold { padding: 18px 18px 20px; }
@@ -4157,3 +4191,30 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
 .mv video.mv__media { aspect-ratio: 16 / 9; }
 .mv__frame.is-portrait video.mv__media { aspect-ratio: 9 / 16; }
 .vs-row { flex-wrap: wrap; row-gap: 4px; }
+
+/* ---------- Admin: sign-in history ---------- */
+.logins td { vertical-align: top; }
+.logins code { font-size: 0.86rem; }
+.logins__who { min-width: 140px; overflow-wrap: anywhere; }
+.logins__ua { min-width: 110px; }
+.logins .tag { white-space: normal; }
+.logins__more { display: flex; justify-content: center; padding: 14px 0 4px; }
+@media (max-width: 640px) {
+  /* Phones: one card per sign-in instead of a table that scrolls sideways */
+  .logins thead { display: none; }
+  .logins, .logins tbody { display: block; }
+  .logins tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px;
+    grid-template-areas: "who res" "time time" "ip ua";
+    padding: 14px 0; border-bottom: 1px solid var(--border);
+  }
+  .logins--compact tr { grid-template-areas: "time res" "ip ua"; }
+  .logins td, .console .table.logins td:first-child { display: block; padding: 0; border: 0; min-width: 0; white-space: normal; }
+  .logins__who { grid-area: who; overflow-wrap: anywhere; }
+  .logins__res { grid-area: res; justify-self: end; }
+  .logins__time { grid-area: time; }
+  .logins__time > .small { display: inline; margin-left: 6px; }
+  .logins--compact .logins__time > .small { display: block; margin-left: 0; }
+  .logins__ip { grid-area: ip; }
+  .logins__ua { grid-area: ua; text-align: right; }
+}

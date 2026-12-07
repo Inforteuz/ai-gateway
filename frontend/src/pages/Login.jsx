@@ -1,5 +1,5 @@
-import { translateText as tr, useLang as useLocaleRefresh, getUsdRate } from '../i18n/index.jsx'
-import { useState } from 'react'
+import { translateText as tr, useLang as useLocaleRefresh, getUsdRate, getLang } from '../i18n/index.jsx'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
@@ -9,7 +9,7 @@ import AuthArt from '../components/AuthArt.jsx'
 import SocialLogin, { oauthErrorText } from '../components/SocialLogin.jsx'
 import { TermsDialog } from '../components/TermsDialog.jsx'
 import { CaptchaNotice, useCaptcha } from '../components/Captcha.jsx'
-import { IconArrowRight, IconCheck, IconLock, IconMail, IconUser } from '../components/icons.jsx'
+import { IconArrowRight, IconCheck, IconLock, IconMail, IconShield, IconUser } from '../components/icons.jsx'
 
 
 const POINTS = ['login.point1', 'login.point2', 'login.point3']
@@ -34,6 +34,81 @@ function CurrencyPick() {
   )
 }
 
+/** Second step of a sign-in: the authenticator code, or the code emailed after a long absence.
+ * `step` is what the server sent: { kind: 'totp' | 'email', email, resend_in }. */
+function CodeStep({ step, onStep, onDone, onCancel }) {
+  useLocaleRefresh()
+  const [code, setCode] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [wait, setWait] = useState(step.resend_in || 0)
+  const email = step.kind === 'email'
+
+  useEffect(() => { setWait(step.resend_in || 0) }, [step])
+  useEffect(() => {
+    if (wait <= 0) return undefined
+    const id = setTimeout(() => setWait((w) => w - 1), 1000)
+    return () => clearTimeout(id)
+  }, [wait])
+
+  const submit = async (e) => {
+    e.preventDefault()
+    setBusy(true); setError('')
+    try {
+      await api.post('/portal/auth/login/verify', { code })
+      await onDone()
+    } catch (err) {
+      if (err.code === 'login_step_expired') { onCancel(err.message); return }
+      setError(err.message); setCode('')
+    } finally { setBusy(false) }
+  }
+
+  const resend = async () => {
+    setBusy(true); setError('')
+    try { const r = await api.post('/portal/auth/login/resend', { lang: getLang() }); onStep(r.step) }
+    catch (err) {
+      if (err.code === 'login_step_expired' || err.code === 'code_send_limit') { onCancel(err.message); return }
+      setError(err.message)
+    } finally { setBusy(false) }
+  }
+
+  return (
+    <form className="auth-box" onSubmit={submit}>
+      <div className="auth-box__head">
+        <span className="auth-step-icon" aria-hidden="true">{email ? <IconMail /> : <IconShield />}</span>
+        <h1>{tr(email ? 'Emailingizni tekshiring' : 'Ilovadagi kodni kiriting')}</h1>
+        <p>
+          {email
+            ? tr('Bir necha kundan beri kirmagansiz, shuning uchun {v0} manziliga 6 xonali kod yubordik. Kod 10 daqiqa amal qiladi.', { v0: step.email })
+            : tr('Autentifikator ilovasini oching va 6 xonali kodni kiriting. Telefon yonida bo‘lmasa, zaxira kodlardan birini kiriting.')}
+        </p>
+      </div>
+      {error && <div className="alert alert--error" role="alert">{error}</div>}
+      <label className="auth-field">
+        <span className="lbl">{tr(email ? 'Emaildagi kod' : 'Kod')}</span>
+        <span className="in-wrap">
+          <IconLock className="lead" />
+          <input className="input auth-code" value={code} onChange={(e) => setCode(e.target.value)} required autoFocus
+                 autoComplete="one-time-code" inputMode={email ? 'numeric' : 'text'} maxLength={email ? 6 : 12}
+                 placeholder={email ? '123456' : tr('123456 yoki zaxira kod')} spellCheck={false} />
+        </span>
+      </label>
+      <button className="btn btn--primary btn--large auth-submit" disabled={busy || code.trim().length < 6}>
+        {tr(busy ? 'Tekshirilmoqda…' : 'Kirish')} {!busy && <IconArrowRight />}
+      </button>
+      <div className="auth-row auth-row--step">
+        {email
+          ? <button type="button" className="auth-link" disabled={busy || wait > 0} onClick={resend}>
+              {wait > 0 ? tr('Kodni qayta yuborish ({v0} s)', { v0: wait }) : tr('Kodni qayta yuborish')}
+            </button>
+          : <span />}
+        <button type="button" className="auth-link" disabled={busy} onClick={() => onCancel('')}>{tr('Boshqa hisob bilan kirish')}</button>
+      </div>
+      {email && <p className="auth-foot dim">{tr('Xat kelmasa, Spam papkasini tekshiring.')}</p>}
+    </form>
+  )
+}
+
 export default function Login() {
   const { currency } = useLocaleRefresh()
   const { user, loading, registrationOpen, refresh } = useAuth()
@@ -53,7 +128,16 @@ export default function Login() {
   const [oauthCode, setOauthCode] = useState(() => params.get('oauth_error'))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  // A sign-in waiting for its second step (code from the app or from the email)
+  const [step, setStep] = useState(null)
   const register = mode === 'register'
+
+  // After a Google/Telegram redirect (?step=1) or a reload, ask whether a second step is waiting.
+  useEffect(() => {
+    let alive = true
+    api.get('/portal/auth/login/step').then((r) => { if (alive && r.step) setStep(r.step) }).catch(() => {})
+    return () => { alive = false }
+  }, [])
   // reCAPTCHA v3 (invisible): a token is fetched on every submit. For sign-in
   // the server decides whether to check it (always, or after N failures).
   const captcha = useCaptcha()
@@ -61,6 +145,15 @@ export default function Login() {
   if (!loading && user) return <Navigate to={loc.state?.from?.startsWith('/app') ? loc.state.from : '/app'} replace />
 
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }))
+  const finish = async () => {
+    await refresh()
+    nav(loc.state?.from?.startsWith('/app') ? loc.state.from : '/app', { replace: true })
+  }
+  const cancelStep = async (message) => {
+    setStep(null); setError(message || ''); setOauthCode(null)
+    setForm((f) => ({ ...f, password: '' }))
+    try { await api.post('/portal/auth/login/cancel') } catch { /* the cookie runs out anyway */ }
+  }
   const toggleMode = () => {
     setMode(register ? 'login' : 'register')
     setError(''); setOauthCode(null)
@@ -78,10 +171,10 @@ export default function Login() {
         // `remember` is not read by the server yet: session lifetime comes from
         // settings. It is sent ahead of time so the frontend needs no change
         // once the backend supports it.
-        : { email: form.email, password: form.password, remember, ...extra }
-      await api.post(register ? '/portal/auth/register' : '/portal/auth/login', body)
-      await refresh()
-      nav(loc.state?.from?.startsWith('/app') ? loc.state.from : '/app', { replace: true })
+        : { email: form.email, password: form.password, remember, lang: getLang(), ...extra }
+      const r = await api.post(register ? '/portal/auth/register' : '/portal/auth/login', body)
+      if (r?.step) { setStep(r.step); return }
+      await finish()
     } catch (err) {
       setError(err.message)
     } finally {
@@ -115,6 +208,7 @@ export default function Login() {
 
       <div className="auth-form">
         <div className="auth-lang"><LangSwitch /></div>
+        {step ? <CodeStep step={step} onStep={setStep} onDone={finish} onCancel={cancelStep} /> : (
         <form className="auth-box" onSubmit={submit}>
           <div className="auth-box__head">
             <h1>{tr(register ? t('login.register') : t('login.signIn'))}</h1>
@@ -212,6 +306,7 @@ export default function Login() {
             </p>
           )}
         </form>
+        )}
         {showTerms && <TermsDialog onClose={() => setShowTerms(false)} onAccept={() => { setAgree(true); setShowTerms(false) }} />}
       </div>
     </div>

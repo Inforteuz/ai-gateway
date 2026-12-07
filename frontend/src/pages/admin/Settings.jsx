@@ -58,6 +58,8 @@ export default function Settings() {
       capScore: String(data.captcha_min_score ?? 0.5), capHosts: data.captcha_hostnames ?? '',
       statusSince: data.status_public_since || '',
       topupTg: !!data.topup_tg_enabled, topupChat: data.topup_tg_chat_id || '', topupAdmins: data.topup_tg_admin_ids || '',
+      mailDays: String(data.login_email_after_days ?? 3), smtpHost: data.smtp_host || '', smtpPort: String(data.smtp_port ?? 587),
+      smtpUser: data.smtp_user || '', smtpPass: '', smtpSet: !!data.smtp_password_set, smtpFrom: data.smtp_from || '',
     })
   }, [data])
 
@@ -86,6 +88,8 @@ export default function Settings() {
         captcha_min_score: Number(f.capScore), captcha_hostnames: f.capHosts,
         ...(f.capSecret ? { recaptcha_secret: f.capSecret } : {}),
         topup_tg_enabled: f.topupTg, topup_tg_chat_id: f.topupChat, topup_tg_admin_ids: f.topupAdmins,
+        login_email_after_days: Number(f.mailDays) || 0, smtp_host: f.smtpHost, smtp_port: Number(f.smtpPort) || 587,
+        smtp_user: f.smtpUser, smtp_from: f.smtpFrom, ...(f.smtpPass ? { smtp_password: f.smtpPass } : {}),
       })
       toast(tr("Sozlamalar saqlandi")); reload()
     } catch (err) { toast(err, 'error') } finally { setBusy(false) }
@@ -126,6 +130,14 @@ export default function Settings() {
   }
   const clearCaptchaSecret = async () => {
     try { await _api.put('/portal/admin/settings', { clear_recaptcha_secret: true }); toast(tr("Captcha siri o'chirildi")); reload() }
+    catch (err) { toast(err, 'error') }
+  }
+  const testMail = async () => {
+    try { const r = await _api.post('/portal/admin/settings/mail-test'); toast(tr("Sinov xati {v0} manziliga yuborildi.", { v0: r.to })) }
+    catch (err) { toast(err, 'error') }
+  }
+  const clearSmtpPassword = async () => {
+    try { await _api.put('/portal/admin/settings', { clear_smtp_password: true }); toast(tr("Parol o'chirildi")); reload() }
     catch (err) { toast(err, 'error') }
   }
   const clearGoogleSecret = async () => {
@@ -428,6 +440,42 @@ export default function Settings() {
                 <button type="button" className="btn btn--small btn--danger" onClick={clearCaptchaSecret}>{tr("Sirni o'chirish")}</button>
               </div>
             )}
+          </div>
+
+          <div className="panel">
+            <div className="panel-head">
+              <h2>{tr("Email va kirish kodi")}</h2>
+              <span className={`tag ${data.mail_ready ? 'tag--ok' : ''}`}>{tr(data.mail_ready ? 'ishlayapti' : "o'chiq")}</span>
+            </div>
+            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Foydalanuvchi bir necha kun kirmasa, parol bilan kirishda emailiga 6 xonali kod yuboriladi (ikki bosqichli kirish yoqilmagan bo'lsa ham). Gmail uchun: Google hisobida ikki bosqichli tasdiqlashni yoqing, keyin myaccount.google.com/apppasswords sahifasida App Password yarating va uni parol maydoniga kiriting.")}</p>
+            {!data.mail_ready && <p className="hint">{tr("Email sozlanmaguncha kod yuborilmaydi va foydalanuvchilar odatdagidek kiradi.")}</p>}
+            <label className="field" style={{ marginTop: 12 }}>{tr("Necha kun kirmasa kod so'ralsin")}
+              <input className="input" type="number" min="0" max="365" value={f.mailDays} onChange={set('mailDays')} />
+              <span className="hint">{tr("0 — hech qachon so'ralmaydi.")}</span>
+            </label>
+            <div className="form--row" style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 12 }}>
+              <label className="field" style={{ flex: '2 1 220px' }}>{tr("SMTP server")}
+                <input className="input" autoComplete="off" value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.gmail.com" />
+              </label>
+              <label className="field" style={{ flex: '1 1 100px' }}>{tr("Port")}
+                <input className="input" type="number" min="1" max="65535" value={f.smtpPort} onChange={set('smtpPort')} />
+              </label>
+            </div>
+            <label className="field" style={{ marginTop: 12 }}>{tr("Gmail manzili (login)")}
+              <input className="input" type="email" autoComplete="off" value={f.smtpUser} onChange={set('smtpUser')} placeholder="name@gmail.com" />
+            </label>
+            <label className="field" style={{ marginTop: 12 }}>{tr("App Password")}
+              <PasswordInput autoComplete="new-password" value={f.smtpPass} onChange={set('smtpPass')} placeholder={f.smtpSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : 'xxxx xxxx xxxx xxxx'} />
+            </label>
+            <label className="field" style={{ marginTop: 12 }}>{tr("Kimdan (ixtiyoriy)")}
+              <input className="input" type="email" autoComplete="off" value={f.smtpFrom} onChange={set('smtpFrom')} placeholder={f.smtpUser || 'name@gmail.com'} />
+              <span className="hint">{tr("Bo'sh bo'lsa, Gmail manzilining o'zi.")}</span>
+            </label>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14 }}>
+              <button type="button" className="btn btn--small" disabled={!data.mail_ready} onClick={testMail}>{tr("Sinov xati yuborish")}</button>
+              {f.smtpSet && <button type="button" className="btn btn--small btn--danger" onClick={clearSmtpPassword}>{tr("Parolni o'chirish")}</button>}
+            </div>
+            <span className="hint">{tr("Sinov xati sizning emailingizga boradi. Avval sozlamalarni saqlang.")}</span>
           </div>
 
           <div className="panel">

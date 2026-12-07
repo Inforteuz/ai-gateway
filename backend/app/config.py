@@ -219,6 +219,18 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Captcha on login: 0 = always; N = after N failed attempts per IP or email within
     # 15 minutes. Signup and password reset always require it.
     "captcha_login_after_fails": "0",
+    # --- Email codes at sign-in (mailer.py, login_guard.py) ---
+    # A password sign-in after this many days without signing in asks for a code sent to the
+    # account's email, also when two-step sign-in is off. 0 = never. The check runs only once
+    # the mail sender below is set up.
+    "login_email_after_days": "3",
+    # Outgoing mail (SMTP). For Gmail: smtp.gmail.com, port 587, the Gmail address as the
+    # user and an App Password (Google account > Security > App passwords) as the password.
+    "smtp_host": "smtp.gmail.com",
+    "smtp_port": "587",
+    "smtp_user": "",
+    "smtp_password": "",             # write-only, never returned
+    "smtp_from": "",                 # empty = smtp_user
     # --- Referral program (referral.py) ---
     # The referrer gets this percentage of every deposit by an invited user (decimals allowed: "2.5").
     "referral_enabled": "1",        # 0 = program paused: no new referral links and no rewards

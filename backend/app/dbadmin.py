@@ -59,7 +59,11 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
                        # means the terms are shown again after the next upgrade
                        ("users", "terms_version"), ("users", "terms_accepted_at"),
                        # v28: only stops the payment bot telling a user the outcome twice
-                       ("topup_requests", "tg_user_notified_at")}
+                       ("topup_requests", "tg_user_notified_at"),
+                       # v29: two-step sign-in; the old code has none, so it is simply off after
+                       # a rollback and the user turns it on again after the next upgrade
+                       ("users", "totp_secret"), ("users", "totp_pending"), ("users", "totp_enabled_at"),
+                       ("users", "totp_last_step"), ("users", "totp_recovery")}
 # Whole tables dropped in an export when the old schema lacks them.
 # Video jobs and clips (v12): what a finished clip cost is already in usage_logs and the
 # ledger, and the clips themselves expire in a day. A job still queued loses its hold:
@@ -70,7 +74,9 @@ DROPPABLE_ON_EXPORT = {("usage_logs", "attribution"),("users", "ref_code"), ("us
 # Payment bot (v28): link tokens expire in minutes, the relay map and the bot state only route
 # chat messages; the accounts' telegram_id and the top-up requests themselves are exported.
 DROPPABLE_TABLES_ON_EXPORT = {"video_jobs", "video_files", "model_probes", "pelican_runs", "playground_media",
-                              "paybot_links", "paybot_relay", "paybot_state"}
+                              "paybot_links", "paybot_relay", "paybot_state",
+                              # v29: sign-in history (a record only) and second-step challenges (minutes)
+                              "login_events", "login_challenges"}
 
 
 class Abort(Exception):

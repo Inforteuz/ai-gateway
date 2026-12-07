@@ -11,7 +11,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from . import branding
-from . import abuse, avatar, captcha, oauth, password_reset, referral, security
+from . import abuse, avatar, captcha, login_guard, mailer, oauth, password_reset, referral, security
 from .common import (CURRENCIES, SESSION_COOKIE, TERMS_VERSION, ApiError, client_ip, create_user, csrf_guard, get_db,
                      optional_user, public_user, require_user)
 from .db import Database, now
@@ -36,6 +36,21 @@ class LoginIn(BaseModel):
     # pydantic would silently drop it and the checkbox would do nothing.
     remember: bool = True
     captcha_token: str = CaptchaField
+    # Interface language, for the emailed sign-in code
+    lang: Literal["uz", "ru", "en"] = "uz"
+
+
+class CodeIn(BaseModel):
+    code: str = Field(min_length=4, max_length=20)
+
+
+class ResendIn(BaseModel):
+    lang: Literal["uz", "ru", "en"] = "uz"
+
+
+# Wrong second-step codes per account in LOGIN_WINDOW, across challenges: whoever knows the
+# password can start new challenges, so the per-challenge limit alone is not enough.
+MAX_BAD_CODES_PER_USER = 10
 
 
 class RegisterIn(BaseModel):
@@ -106,6 +121,31 @@ def _start_session(request: Request, response: Response, db: Database, user_id: 
     )
 
 
+def _ua(request: Request) -> str:
+    return (request.headers.get("user-agent") or "")[:300]
+
+
+def _history(request: Request, db: Database, *, method: str, result: str, user_id: int | None = None,
+             email: str = "") -> None:
+    login_guard.record(db, method=method, result=result, ip=client_ip(request), user_agent=_ua(request),
+                       user_id=user_id, email=email)
+
+
+def _step_cookie(request: Request, response: Response, token: str) -> None:
+    response.set_cookie(login_guard.CHALLENGE_COOKIE, token, max_age=login_guard.CHALLENGE_TTL, httponly=True,
+                        secure=request.app.state.config.cookie_secure, samesite="lax", path="/portal/auth")
+
+
+def _send_email_code(db: Database, token: str, email: str, lang: str) -> None:
+    code = login_guard.issue_email_code(db, token)
+    subject, text = login_guard.email_message(code, lang)
+    try:
+        mailer.send(db, email, subject, text)
+    except mailer.MailError:
+        raise ApiError(503, "code_not_sent", "Kodni emailga yuborib bo'lmadi. Birozdan keyin qayta urinib ko'ring.",
+                       "api_error") from None
+
+
 @router.post("/login")
 def login(body: LoginIn, request: Request, response: Response, db: Database = Depends(get_db)):
     limiter = request.app.state.auth_limiter
@@ -126,16 +166,110 @@ def login(body: LoginIn, request: Request, response: Response, db: Database = De
     finally:
         limiter.finish(limits, failed=failed)
     if failed:
+        _history(request, db, method="password", result="bad_password" if row else "no_account",
+                 user_id=row["id"] if row else None, email=email)
         raise ApiError(401, "invalid_credentials", "Email yoki parol noto'g'ri.", "authentication_error")
+    if row["status"] != "active":
+        _history(request, db, method="password", result="blocked", user_id=row["id"], email=email)
     if row["status"] == "blocked":
         raise ApiError(403, "account_blocked", "Hisobingiz bloklangan. Administrator bilan bog'laning.",
                        "permission_error")
     if row["status"] != "active":
         raise ApiError(403, "account_suspended", "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.",
                        "permission_error")
-    _start_session(request, response, db, row["id"], remember=body.remember, password_hash=row["password_hash"])
     limiter.reset(("email", email))
+    # Second step: the authenticator code when it is on, else an emailed code after a long absence.
+    kind = "totp" if login_guard.totp_on(row) else ("email" if login_guard.needs_email_code(db, row) else None)
+    if kind:
+        token = login_guard.create_challenge(db, user_id=row["id"], kind=kind, method="password",
+                                             remember=body.remember, password_hash=row["password_hash"])
+        if kind == "email":
+            try:
+                _send_email_code(db, token, row["email"], body.lang)
+            except ApiError:
+                login_guard.drop_challenge(db, token)
+                _history(request, db, method="password", result="mail_failed", user_id=row["id"], email=email)
+                raise
+        _history(request, db, method="password", result="code_sent" if kind == "email" else "totp_asked",
+                 user_id=row["id"], email=email)
+        _step_cookie(request, response, token)
+        return {"user": None, "step": _step_info(db, login_guard.get_challenge(db, token))}
+    _start_session(request, response, db, row["id"], remember=body.remember, password_hash=row["password_hash"])
+    _history(request, db, method="password", result="ok", user_id=row["id"], email=email)
     return {"user": public_user(row)}
+
+
+def _step_info(db: Database, ch) -> dict:
+    user = login_guard.pending_user(db, ch)
+    return {"kind": ch["kind"],
+            "email": login_guard.mask_email(user["email"]) if user and ch["kind"] == "email" else "",
+            "resend_in": login_guard.wait_seconds(ch) if ch["kind"] == "email" else 0}
+
+
+@router.get("/login/step")
+def login_step(request: Request, db: Database = Depends(get_db)):
+    """The second step waiting in this browser, if any (the login page asks after a Google or
+    Telegram redirect, and after a reload)."""
+    ch = login_guard.get_challenge(db, request.cookies.get(login_guard.CHALLENGE_COOKIE))
+    return {"step": _step_info(db, ch) if ch else None}
+
+
+@router.post("/login/verify")
+def login_verify(body: CodeIn, request: Request, response: Response, db: Database = Depends(get_db)):
+    token = request.cookies.get(login_guard.CHALLENGE_COOKIE) or ""
+    ch = login_guard.get_challenge(db, token)
+    if ch is None:
+        raise ApiError(400, "login_step_expired", "Kirish vaqti tugadi. Qaytadan kiring.")
+    limiter = request.app.state.auth_limiter
+    limits = {("code", str(ch["user_id"])): MAX_BAD_CODES_PER_USER, ("ip", client_ip(request)): MAX_FAILS_PER_IP}
+    allowed, retry_after = limiter.reserve(limits)
+    if not allowed:
+        raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
+                       "rate_limit_error", {"Retry-After": str(retry_after)})
+    failed = True
+    try:
+        try:
+            ch = login_guard.check_challenge(db, token, body.code)
+        except ApiError as exc:
+            user = login_guard.pending_user(db, ch)
+            _history(request, db, method=ch["method"],
+                     result="code_expired" if exc.code == "login_step_expired" else "bad_code",
+                     user_id=ch["user_id"], email=user["email"] if user else "")
+            raise
+        failed = False
+    finally:
+        limiter.finish(limits, failed=failed)
+    user = db.one("SELECT * FROM users WHERE id=?", (ch["user_id"],))
+    if not user or user["status"] != "active":
+        raise ApiError(403, "account_suspended", "Hisobingiz to'xtatilgan. Administrator bilan bog'laning.",
+                       "permission_error")
+    _start_session(request, response, db, user["id"], remember=bool(ch["remember"]),
+                   password_hash=ch["password_hash"])
+    response.delete_cookie(login_guard.CHALLENGE_COOKIE, path="/portal/auth")
+    _history(request, db, method=ch["method"], result="ok", user_id=user["id"], email=user["email"])
+    return {"user": public_user(user)}
+
+
+@router.post("/login/resend")
+def login_resend(body: ResendIn, request: Request, db: Database = Depends(get_db)):
+    token = request.cookies.get(login_guard.CHALLENGE_COOKIE) or ""
+    ch = login_guard.get_challenge(db, token)
+    if ch is None or ch["kind"] != "email":
+        raise ApiError(400, "login_step_expired", "Kirish vaqti tugadi. Qaytadan kiring.")
+    user = login_guard.pending_user(db, ch)
+    if not user or user["status"] != "active":
+        raise ApiError(400, "login_step_expired", "Kirish vaqti tugadi. Qaytadan kiring.")
+    _send_email_code(db, token, user["email"], body.lang)
+    return {"step": _step_info(db, login_guard.get_challenge(db, token))}
+
+
+@router.post("/login/cancel")
+def login_cancel(request: Request, response: Response, db: Database = Depends(get_db)):
+    token = request.cookies.get(login_guard.CHALLENGE_COOKIE)
+    if token:
+        login_guard.drop_challenge(db, token)
+    response.delete_cookie(login_guard.CHALLENGE_COOKIE, path="/portal/auth")
+    return {"ok": True}
 
 
 def _login_captcha(request: Request, db: Database, token: str, ip: str, email: str) -> None:
@@ -345,9 +479,19 @@ async def password_reset_apply(body: ResetIn, db: Database = Depends(get_db)):
 #
 # Both flows return an internal redirect with a public error code on failure.
 
-def _oauth_done(request: Request, db: Database, user_id: int) -> RedirectResponse:
-    response = RedirectResponse("/app", status_code=303)
-    _start_session(request, response, db, user_id)
+def _oauth_done(request: Request, db: Database, user_id: int, method: str) -> RedirectResponse:
+    row = db.one("SELECT id, email, totp_secret, totp_enabled_at FROM users WHERE id=?", (user_id,))
+    if row and login_guard.totp_on(row):
+        # Two-step sign-in is on: the login page asks for the authenticator code first.
+        token = login_guard.create_challenge(db, user_id=user_id, kind="totp", method=method, remember=True,
+                                             password_hash=None)
+        response = RedirectResponse("/login?step=1", status_code=303)
+        _step_cookie(request, response, token)
+        _history(request, db, method=method, result="totp_asked", user_id=user_id, email=row["email"])
+    else:
+        response = RedirectResponse("/app", status_code=303)
+        _start_session(request, response, db, user_id)
+        _history(request, db, method=method, result="ok", user_id=user_id, email=row["email"] if row else "")
     response.delete_cookie(oauth.OAUTH_COOKIE, path="/")
     response.delete_cookie(referral.REF_COOKIE, path="/")
     return response
@@ -409,7 +553,7 @@ async def google_callback(request: Request, db: Database = Depends(get_db)):
             referral_code=_ref_code(request), device=_device(request), currency=_currency(request))
     except ApiError as exc:
         return _oauth_fail(exc.code)
-    return _oauth_done(request, db, uid)
+    return _oauth_done(request, db, uid, "google")
 
 
 @router.post("/telegram/callback")
@@ -432,6 +576,6 @@ def telegram_callback(body: dict[str, str | int], request: Request, db: Database
                 db, provider="telegram", external_id=str(fields["id"]), email="",
                 name=oauth.telegram_name(fields)[:80], ip=client_ip(request),
                 referral_code=_ref_code(request), device=_device(request), currency=_currency(request))
-            return _oauth_done(request, db, uid)
+            return _oauth_done(request, db, uid, "telegram")
     except ApiError as exc:
         return _oauth_fail(exc.code)

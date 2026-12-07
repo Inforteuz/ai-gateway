@@ -23,6 +23,7 @@ const Catalog = lazy(() => import('./pages/Catalog.jsx'))
 const ModelDetail = lazy(() => import('./pages/ModelDetail.jsx'))
 const AdminOverview = lazy(() => import('./pages/admin/Overview.jsx'))
 const AdminUsers = lazy(() => import('./pages/admin/Users.jsx'))
+const AdminLogins = lazy(() => import('./pages/admin/Logins.jsx'))
 const AdminTopups = lazy(() => import('./pages/admin/Topups.jsx'))
 const AdminModels = lazy(() => import('./pages/admin/Models.jsx'))
 const AdminSettings = lazy(() => import('./pages/admin/Settings.jsx'))
@@ -132,6 +133,7 @@ export default function App() {
                 <Route path="instances" element={<AdminInstances />} />
                 <Route path="vnc/:n" element={<AdminVnc />} />
                 <Route path="users" element={<AdminUsers />} />
+                <Route path="logins" element={<AdminLogins />} />
                 <Route path="topups" element={<AdminTopups />} />
                 <Route path="referrals" element={<AdminReferrals />} />
                 <Route path="notifications" element={<AdminNotifications />} />
