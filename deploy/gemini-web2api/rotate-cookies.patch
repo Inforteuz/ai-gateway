@@ -1,0 +1,620 @@
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 9b8ee40..be0444d 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -29,6 +29,8 @@ type Config struct {
+ 	KeepRecentMessages     int      `json:"keep_recent_messages"`
+ 	SessionTTLSec          int      `json:"session_ttl_sec"`
+ 	MaxSessions            int      `json:"max_sessions"`
++	// Minutes between RotateCookies calls that keep __Secure-1PSIDTS fresh; 0 turns it off.
++	CookieRotateMin int `json:"cookie_rotate_min"`
+ }
+ 
+ func Default() Config {
+@@ -55,6 +57,7 @@ func Default() Config {
+ 		KeepRecentMessages:     6,
+ 		SessionTTLSec:          3600,
+ 		MaxSessions:            1024,
++		CookieRotateMin:        10,
+ 	}
+ }
+ 
+@@ -95,6 +98,7 @@ func Load(path string) (Config, error) {
+ 		KeepRecentMessages     *int      `json:"keep_recent_messages"`
+ 		SessionTTLSec          *int      `json:"session_ttl_sec"`
+ 		MaxSessions            *int      `json:"max_sessions"`
++		CookieRotateMin        *int      `json:"cookie_rotate_min"`
+ 	}
+ 
+ 	if err := json.Unmarshal(data, &aux); err != nil {
+@@ -170,6 +174,9 @@ func Load(path string) (Config, error) {
+ 	if aux.MaxSessions != nil && *aux.MaxSessions > 0 {
+ 		cfg.MaxSessions = *aux.MaxSessions
+ 	}
++	if aux.CookieRotateMin != nil && *aux.CookieRotateMin >= 0 {
++		cfg.CookieRotateMin = *aux.CookieRotateMin
++	}
+ 
+ 	return cfg, nil
+ }
+diff --git a/internal/gemini/rotate.go b/internal/gemini/rotate.go
+new file mode 100644
+index 0000000..4b7e039
+--- /dev/null
++++ b/internal/gemini/rotate.go
+@@ -0,0 +1,327 @@
++package gemini
++
++// Keeps the short-lived __Secure-1PSIDTS cookie fresh the way a signed-in browser does
++// (accounts.google.com/RotateCookies), and writes the new values back to the cookie file,
++// so the session outlives the first few days and survives a restart. CookieCache notices
++// the changed file and picks the new values up on the next request.
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"log"
++	"net/http"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++	"sync"
++	"time"
++)
++
++const rotateURL = "https://accounts.google.com/RotateCookies"
++
++// The body Chrome sends; Google ignores its contents.
++const rotateBody = `[000,"-0000000000000000000"]`
++
++// ErrSessionExpired means Google no longer accepts the cookies: they must be exported again.
++var ErrSessionExpired = errors.New("google session expired: export the cookies again")
++
++// RotateStatus is what the account endpoint reports. It never holds cookie values.
++type RotateStatus struct {
++	Enabled     bool      `json:"enabled"`
++	LastAttempt time.Time `json:"last_attempt,omitempty"`
++	LastOK      time.Time `json:"last_ok,omitempty"`
++	LastWrite   time.Time `json:"last_write,omitempty"`
++	LastError   string    `json:"last_error,omitempty"`
++	Updated     []string  `json:"updated,omitempty"` // cookie names only
++	SessionDead bool      `json:"session_dead"`
++}
++
++type Rotator struct {
++	url   string // rotateURL; tests point it at a local server
++	file  string
++	http  Requester
++	every time.Duration
++
++	mu     sync.Mutex
++	status RotateStatus
++}
++
++func NewRotator(file string, req Requester, every time.Duration) *Rotator {
++	r := &Rotator{url: rotateURL, file: file, http: req, every: every}
++	r.status.Enabled = file != "" && every > 0
++	return r
++}
++
++func (r *Rotator) Status() RotateStatus {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	s := r.status
++	s.Updated = append([]string(nil), r.status.Updated...)
++	return s
++}
++
++// Run rotates once shortly after start and then every r.every until ctx ends.
++func (r *Rotator) Run(ctx context.Context) {
++	if !r.status.Enabled {
++		return
++	}
++	timer := time.NewTimer(20 * time.Second)
++	defer timer.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-timer.C:
++		}
++		if err := r.RotateOnce(ctx); err != nil {
++			log.Printf("Cookie rotation: %v", err)
++		}
++		timer.Reset(r.every)
++	}
++}
++
++func (r *Rotator) RotateOnce(ctx context.Context) error {
++	r.mu.Lock()
++	r.status.LastAttempt = time.Now()
++	r.mu.Unlock()
++
++	updated, wrote, err := r.rotate(ctx)
++
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if err != nil {
++		r.status.LastError = err.Error()
++		r.status.SessionDead = errors.Is(err, ErrSessionExpired)
++		return err
++	}
++	r.status.LastOK = time.Now()
++	r.status.LastError = ""
++	r.status.SessionDead = false
++	r.status.Updated = updated
++	if wrote {
++		r.status.LastWrite = time.Now()
++	}
++	return nil
++}
++
++func (r *Rotator) rotate(ctx context.Context) ([]string, bool, error) {
++	before, err := os.Stat(r.file)
++	if err != nil {
++		return nil, false, fmt.Errorf("cookie file: %w", err)
++	}
++	raw, err := os.ReadFile(r.file)
++	if err != nil {
++		return nil, false, fmt.Errorf("cookie file: %w", err)
++	}
++	info, err := parseCookieContent(strings.TrimSpace(string(raw)))
++	if err != nil {
++		return nil, false, err
++	}
++	if info.Cookie == "" {
++		return nil, false, errors.New("cookie file has no google cookies")
++	}
++
++	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
++	defer cancel()
++	req, err := http.NewRequestWithContext(reqCtx, "POST", r.url, strings.NewReader(rotateBody))
++	if err != nil {
++		return nil, false, err
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Origin", "https://accounts.google.com")
++	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
++	req.Header.Set("Cookie", info.Cookie)
++
++	resp, err := r.http.Do(req)
++	if err != nil {
++		return nil, false, fmt.Errorf("rotate request: %w", err)
++	}
++	defer func() { _ = resp.Body.Close() }()
++	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
++
++	switch {
++	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
++		return nil, false, ErrSessionExpired
++	case resp.StatusCode != http.StatusOK:
++		return nil, false, fmt.Errorf("rotate answered HTTP %d", resp.StatusCode)
++	}
++
++	upd := freshCookies(resp)
++	if len(upd) == 0 {
++		return nil, false, nil // Google only re-issues the cookie when it is due
++	}
++	content, names, err := applyCookieUpdates(string(raw), upd)
++	if err != nil {
++		return nil, false, err
++	}
++	if len(names) == 0 {
++		return nil, false, nil
++	}
++
++	// The owner may have dropped in a fresh export meanwhile: theirs wins.
++	if now, err := os.Stat(r.file); err != nil || !now.ModTime().Equal(before.ModTime()) || now.Size() != before.Size() {
++		return names, false, errors.New("cookie file changed during rotation, keeping the new file")
++	}
++	if err := writeFileAtomic(r.file, []byte(content), before.Mode().Perm()); err != nil {
++		return names, false, err
++	}
++	return names, true, nil
++}
++
++// freshCookies returns name -> value for the cookies the response sets (deletions skipped).
++func freshCookies(resp *http.Response) map[string]string {
++	out := map[string]string{}
++	for _, c := range resp.Cookies() {
++		if c.Name == "" || c.Value == "" || c.MaxAge < 0 {
++			continue
++		}
++		if !c.Expires.IsZero() && c.Expires.Before(time.Now()) {
++			continue
++		}
++		if c.Domain != "" && !isGoogleCookieDomain(c.Domain) {
++			continue
++		}
++		out[c.Name] = c.Value
++	}
++	return out
++}
++
++// applyCookieUpdates puts the new values into the file content, keeping its format
++// (Cookie-Editor array, {"cookie": "..."} object, or a plain header line).
++// It returns the names whose value actually changed.
++func applyCookieUpdates(content string, upd map[string]string) (string, []string, error) {
++	trimmed := strings.TrimSpace(content)
++	switch {
++	case strings.HasPrefix(trimmed, "["):
++		var entries []map[string]any
++		if err := json.Unmarshal([]byte(trimmed), &entries); err != nil {
++			return "", nil, fmt.Errorf("invalid cookie JSON array: %w", err)
++		}
++		changed := []string{}
++		seen := map[string]bool{}
++		for _, e := range entries {
++			name, _ := e["name"].(string)
++			domain, _ := e["domain"].(string)
++			val, ok := upd[name]
++			if !ok || !isGoogleCookieDomain(domain) {
++				continue
++			}
++			// A name can sit on several google domains; the account cookies live on .google.com.
++			if old, _ := e["value"].(string); old != val {
++				e["value"] = val
++				if !seen[name] {
++					changed = append(changed, name)
++				}
++			}
++			seen[name] = true
++		}
++		for _, name := range sortedKeys(upd) {
++			if seen[name] {
++				continue
++			}
++			entries = append(entries, map[string]any{
++				"domain": ".google.com", "name": name, "value": upd[name],
++				"path": "/", "secure": true, "httpOnly": true, "hostOnly": false, "session": false,
++			})
++			changed = append(changed, name)
++		}
++		if len(changed) == 0 {
++			return content, nil, nil
++		}
++		out, err := json.MarshalIndent(entries, "", "  ")
++		if err != nil {
++			return "", nil, err
++		}
++		return string(out) + "\n", changed, nil
++
++	case strings.HasPrefix(trimmed, "{"):
++		var obj map[string]any
++		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
++			return "", nil, fmt.Errorf("invalid cookie JSON object: %w", err)
++		}
++		header, _ := obj["cookie"].(string)
++		newHeader, changed := replacePairs(header, upd)
++		if len(changed) == 0 {
++			return content, nil, nil
++		}
++		obj["cookie"] = newHeader
++		out, err := json.MarshalIndent(obj, "", "  ")
++		if err != nil {
++			return "", nil, err
++		}
++		return string(out) + "\n", changed, nil
++
++	default:
++		newHeader, changed := replacePairs(trimmed, upd)
++		if len(changed) == 0 {
++			return content, nil, nil
++		}
++		return newHeader + "\n", changed, nil
++	}
++}
++
++func replacePairs(header string, upd map[string]string) (string, []string) {
++	parts := []string{}
++	seen := map[string]bool{}
++	changed := []string{}
++	for _, p := range strings.Split(header, ";") {
++		p = strings.TrimSpace(p)
++		if p == "" {
++			continue
++		}
++		name, old, _ := strings.Cut(p, "=")
++		if val, ok := upd[name]; ok {
++			seen[name] = true
++			if old != val {
++				p = name + "=" + val
++				changed = append(changed, name)
++			}
++		}
++		parts = append(parts, p)
++	}
++	for _, name := range sortedKeys(upd) {
++		if !seen[name] {
++			parts = append(parts, name+"="+upd[name])
++			changed = append(changed, name)
++		}
++	}
++	return strings.Join(parts, "; "), changed
++}
++
++func sortedKeys(m map[string]string) []string {
++	keys := make([]string, 0, len(m))
++	for k := range m {
++		keys = append(keys, k)
++	}
++	sort.Strings(keys)
++	return keys
++}
++
++func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
++	tmp, err := os.CreateTemp(filepath.Dir(path), ".cookie-*.tmp")
++	if err != nil {
++		return err
++	}
++	name := tmp.Name()
++	defer func() { _ = os.Remove(name) }()
++	if err := tmp.Chmod(perm); err != nil {
++		_ = tmp.Close()
++		return err
++	}
++	if _, err := tmp.Write(data); err != nil {
++		_ = tmp.Close()
++		return err
++	}
++	if err := tmp.Sync(); err != nil {
++		_ = tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	return os.Rename(name, path)
++}
+diff --git a/internal/gemini/rotate_test.go b/internal/gemini/rotate_test.go
+new file mode 100644
+index 0000000..3e7c023
+--- /dev/null
++++ b/internal/gemini/rotate_test.go
+@@ -0,0 +1,179 @@
++package gemini
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++const arrayFile = `[
++  {"domain": ".google.com", "name": "__Secure-1PSID", "value": "psid", "path": "/"},
++  {"domain": ".google.com", "name": "__Secure-1PSIDTS", "value": "old-ts", "path": "/"},
++  {"domain": ".youtube.com", "name": "__Secure-1PSIDTS", "value": "yt-keep"},
++  {"domain": ".google.com", "name": "SAPISID", "value": "sap"}
++]`
++
++func rotServer(t *testing.T, status int, setCookies ...string) (*httptest.Server, *string) {
++	t.Helper()
++	var gotCookie string
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method != "POST" {
++			t.Errorf("method %s", r.Method)
++		}
++		gotCookie = r.Header.Get("Cookie")
++		for _, c := range setCookies {
++			w.Header().Add("Set-Cookie", c)
++		}
++		w.WriteHeader(status)
++	}))
++	t.Cleanup(srv.Close)
++	return srv, &gotCookie
++}
++
++func writeTemp(t *testing.T, content string) string {
++	t.Helper()
++	p := filepath.Join(t.TempDir(), "cookie.json")
++	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	return p
++}
++
++func newTestRotator(srv *httptest.Server, file string) *Rotator {
++	r := NewRotator(file, srv.Client(), time.Minute)
++	r.url = srv.URL
++	return r
++}
++
++func TestRotateWritesNewTSBackToArrayFile(t *testing.T) {
++	srv, got := rotServer(t, 200,
++		"__Secure-1PSIDTS=new-ts; Domain=.google.com; Path=/; Secure; HttpOnly",
++		"__Secure-3PSIDTS=new-3ts; Domain=.google.com; Path=/; Secure; HttpOnly")
++	file := writeTemp(t, arrayFile)
++	r := newTestRotator(srv, file)
++
++	if err := r.RotateOnce(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	if !strings.Contains(*got, "__Secure-1PSIDTS=old-ts") || strings.Contains(*got, "yt-keep") {
++		t.Fatalf("request cookie header = %q", *got)
++	}
++	raw, _ := os.ReadFile(file)
++	var entries []map[string]any
++	if err := json.Unmarshal(raw, &entries); err != nil {
++		t.Fatal(err)
++	}
++	vals := map[string]string{}
++	for _, e := range entries {
++		vals[e["domain"].(string)+"|"+e["name"].(string)] = e["value"].(string)
++	}
++	if vals[".google.com|__Secure-1PSIDTS"] != "new-ts" {
++		t.Fatalf("1PSIDTS not updated: %v", vals)
++	}
++	if vals[".youtube.com|__Secure-1PSIDTS"] != "yt-keep" {
++		t.Fatalf("non-google entry touched: %v", vals)
++	}
++	if vals[".google.com|__Secure-3PSIDTS"] != "new-3ts" {
++		t.Fatalf("new cookie not added: %v", vals)
++	}
++	st, _ := os.Stat(file)
++	if st.Mode().Perm() != 0o600 {
++		t.Fatalf("mode %v", st.Mode().Perm())
++	}
++	s := r.Status()
++	if s.LastOK.IsZero() || s.LastWrite.IsZero() || s.SessionDead || len(s.Updated) != 2 {
++		t.Fatalf("status %+v", s)
++	}
++
++	// The cache must serve the new value on the next request.
++	info, err := NewCookieCache(file).Load()
++	if err != nil || !strings.Contains(info.Cookie, "__Secure-1PSIDTS=new-ts") {
++		t.Fatalf("cache: %v %q", err, info.Cookie)
++	}
++}
++
++func TestRotateNoNewCookieLeavesFileAlone(t *testing.T) {
++	srv, _ := rotServer(t, 200)
++	file := writeTemp(t, arrayFile)
++	before, _ := os.Stat(file)
++	r := newTestRotator(srv, file)
++	if err := r.RotateOnce(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	after, _ := os.Stat(file)
++	if !after.ModTime().Equal(before.ModTime()) {
++		t.Fatal("file rewritten without changes")
++	}
++	if r.Status().LastOK.IsZero() || !r.Status().LastWrite.IsZero() {
++		t.Fatalf("status %+v", r.Status())
++	}
++}
++
++func TestRotate401MarksSessionDead(t *testing.T) {
++	srv, _ := rotServer(t, 401)
++	file := writeTemp(t, arrayFile)
++	r := newTestRotator(srv, file)
++	err := r.RotateOnce(context.Background())
++	if !errors.Is(err, ErrSessionExpired) || !r.Status().SessionDead {
++		t.Fatalf("err=%v status=%+v", err, r.Status())
++	}
++	raw, _ := os.ReadFile(file)
++	if string(raw) != arrayFile {
++		t.Fatal("file changed on 401")
++	}
++	// A later success clears the flag.
++	srv2, _ := rotServer(t, 200)
++	r.url = srv2.URL
++	r.http = srv2.Client()
++	if err := r.RotateOnce(context.Background()); err != nil || r.Status().SessionDead {
++		t.Fatalf("err=%v status=%+v", err, r.Status())
++	}
++}
++
++func TestRotateDeletionCookieIgnored(t *testing.T) {
++	srv, _ := rotServer(t, 200, "__Secure-1PSIDTS=gone; Max-Age=0; Domain=.google.com")
++	file := writeTemp(t, arrayFile)
++	r := newTestRotator(srv, file)
++	if err := r.RotateOnce(context.Background()); err != nil {
++		t.Fatal(err)
++	}
++	raw, _ := os.ReadFile(file)
++	if string(raw) != arrayFile {
++		t.Fatal("deletion cookie was written")
++	}
++}
++
++func TestApplyCookieUpdatesHeaderAndObject(t *testing.T) {
++	upd := map[string]string{"__Secure-1PSIDTS": "N", "NEW": "x"}
++	out, names, err := applyCookieUpdates("SID=a; __Secure-1PSIDTS=O; HSID=b", upd)
++	if err != nil || out != "SID=a; __Secure-1PSIDTS=N; HSID=b; NEW=x\n" || len(names) != 2 {
++		t.Fatalf("header: %q %v %v", out, names, err)
++	}
++	obj := `{"cookie": "SID=a; __Secure-1PSIDTS=O", "auth_user": "1"}`
++	out, names, err = applyCookieUpdates(obj, map[string]string{"__Secure-1PSIDTS": "N"})
++	if err != nil || len(names) != 1 {
++		t.Fatalf("object: %v %v", names, err)
++	}
++	var back map[string]any
++	_ = json.Unmarshal([]byte(out), &back)
++	if back["cookie"] != "SID=a; __Secure-1PSIDTS=N" || back["auth_user"] != "1" {
++		t.Fatalf("object result %v", back)
++	}
++	same, names, _ := applyCookieUpdates("SID=a; __Secure-1PSIDTS=N", map[string]string{"__Secure-1PSIDTS": "N"})
++	if len(names) != 0 || same != "SID=a; __Secure-1PSIDTS=N" {
++		t.Fatalf("no-op changed: %q %v", same, names)
++	}
++}
++
++func TestRotatorDisabledWithoutFileOrInterval(t *testing.T) {
++	if NewRotator("", nil, time.Minute).Status().Enabled || NewRotator("x", nil, 0).Status().Enabled {
++		t.Fatal("should be disabled")
++	}
++}
+diff --git a/internal/server/handlers.go b/internal/server/handlers.go
+index d57f390..238a1b9 100644
+--- a/internal/server/handlers.go
++++ b/internal/server/handlers.go
+@@ -77,3 +77,17 @@ func (a *App) handleGoogleModels(w http.ResponseWriter, r *http.Request) {
+ 		"models": modelList,
+ 	})
+ }
++
++// handleAccount reports whether the Google session still works, for an outside monitor.
++// It never returns cookie values.
++func (a *App) handleAccount(w http.ResponseWriter, r *http.Request) {
++	info, err := a.Gem.Cookies.Load()
++	status := map[string]any{
++		"cookie_loaded": err == nil && info.Cookie != "",
++		"rotation":      a.Rotator.Status(),
++	}
++	if err != nil {
++		status["cookie_error"] = err.Error()
++	}
++	writeJSON(w, http.StatusOK, status)
++}
+diff --git a/internal/server/server.go b/internal/server/server.go
+index cc138a7..b0d3f1d 100644
+--- a/internal/server/server.go
++++ b/internal/server/server.go
+@@ -19,6 +19,7 @@ type App struct {
+ 	HTTPClient *http.Client
+ 	Logf       func(format string, args ...any)
+ 	Version    string
++	Rotator    *gemini.Rotator
+ }
+ 
+ func createHTTPClient(cfg config.Config) *http.Client {
+@@ -55,6 +56,7 @@ func New(cfg config.Config, version string) *App {
+ 		HTTPClient: httpClient,
+ 		Logf:       logFn,
+ 		Version:    version,
++		Rotator:    gemini.NewRotator(cfg.CookieFile, gemClient.HTTP, time.Duration(cfg.CookieRotateMin)*time.Minute),
+ 	}
+ 
+ 	return app
+@@ -65,6 +67,7 @@ func (a *App) Handler() http.Handler {
+ 
+ 	mux.HandleFunc("GET /{$}", a.handleHealth)
+ 	mux.HandleFunc("GET /v1/models", a.handleModels)
++	mux.HandleFunc("GET /v1/account", a.handleAccount)
+ 	mux.HandleFunc("POST /v1/chat/completions", a.handleChat)
+ 	mux.HandleFunc("POST /v1/messages", a.handleMessages)
+ 	mux.HandleFunc("POST /v1/messages/count_tokens", a.handleCountTokens)
+diff --git a/main.go b/main.go
+index cbf701c..ce79fea 100644
+--- a/main.go
++++ b/main.go
+@@ -134,6 +134,8 @@ func main() {
+ 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+ 	defer stop()
+ 
++	go app.Rotator.Run(stopCtx)
++
+ 	go func() {
+ 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+ 			log.Fatalf("Server failed: %v", err)
