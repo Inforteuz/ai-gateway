@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import access_log, billing, branding, fastpath, fx, gemini_web_watch, model_probe, pelican
+from . import access_log, billing, branding, fastpath, fx, gemini_web_watch, model_probe, or_web_watch, pelican
 from . import gateway, monitor, routes_account, routes_admin, routes_auth, routes_instances, routes_monitor, routes_playground, routes_referral
 from . import avatar, geoip, image_jobs, inactive_accounts, notifications, support, videos
 from . import topup_telegram
@@ -82,6 +82,8 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
             tasks.append(asyncio.create_task(model_probe.loop(app)))
             # the owner's Gemini web accounts behind the pool: Telegram when one needs new cookies
             tasks.append(asyncio.create_task(gemini_web_watch.loop(app)))
+            # signed-in web accounts in the background router: Telegram when one is signed out
+            tasks.append(asyncio.create_task(or_web_watch.loop(app)))
             # the flagships draw the same picture every hour (app/pelican.py)
             tasks.append(asyncio.create_task(pelican.loop(app)))
             # Cluster providers can fail independently — monitor them
