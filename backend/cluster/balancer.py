@@ -418,6 +418,7 @@ class ClusterBalancer:
         tried = 0
         failed_ports: set[int] = set()
         gemini_timed_out = False
+        broke = 0           # attempts that failed for a technical reason (timeout, error, empty answer)
         if refused_by is None:
             refused_by = {}
 
@@ -558,6 +559,7 @@ class ClusterBalancer:
                                 worker, images)
                     last_error = f"{worker.model_name}: empty answer"
                     log.warning("worker_failed %s (port %d)", last_error, worker.browser_port)
+                    broke += 1
                     picture_failed(worker)
                     self.circuits.record_failure(_circuit_key(worker))
                     self.metrics.record_failure(worker.model_name)
@@ -565,6 +567,7 @@ class ClusterBalancer:
                     self.circuits.get(_circuit_key(worker)).release_probe()
                     raise
                 except asyncio.TimeoutError:
+                    broke += 1
                     failed_ports.add(worker.browser_port)
                     # A second Gemini account often hits the same first-token delay.
                     # If a compatible stand-in is already configured, avoid another
@@ -586,6 +589,7 @@ class ClusterBalancer:
                     log.warning("image refused by %s (port %d): trying another account",
                                 worker.model_name, worker.browser_port)
                 except Exception as e:
+                    broke += 1
                     failed_ports.add(worker.browser_port)
                     last_error = f"{worker.model_name}: {e}"
                     log.warning("worker_failed %s", last_error)
@@ -602,9 +606,17 @@ class ClusterBalancer:
                         and not any(self._waiting.get(m) for m in (requested_model, worker.model_name, "auto"))):
                     worker.prewarm_task = asyncio.get_event_loop().create_task(worker.prewarm())
 
+        if refused_by and broke:
+            # 2026-12-07: one account refused two photo edits, the next three could not attach the
+            # file or timed out, and the client read "the model refused" though only one account
+            # had. A refusal is final only when two accounts refuse (above) or no other one was
+            # left; otherwise the request failed, and the client is told to try again.
+            log.warning("image refused by %d account(s), %d other attempt(s) failed: not a refusal",
+                        len(refused_by), broke)
+            raise UpstreamFailed("The model did not return an answer. Try again shortly.")
         if refused_by:
-            # An account refused and no other account could take it (none left, or the
-            # rest failed): the refusal is the answer the client can act on.
+            # An account refused and no other account could take it: the refusal is the answer
+            # the client can act on.
             log.warning("image refused by %d account(s), no other account drew it", len(refused_by))
             raise Refused(REFUSED_MESSAGE)
 

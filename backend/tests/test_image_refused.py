@@ -244,3 +244,27 @@ def test_chat_failures_do_not_park_an_account_from_pictures(queue_cfg):
         with pytest.raises(Exception):
             asyncio.run(_bal(stuck).execute("hi", "gemini", timeout_per_worker=5))
     assert getattr(stuck, "image_parked_until", 0) == 0
+
+
+class _Broken(_Refusing):
+    async def execute_prompt(self, prompt, timeout, **kw):
+        self.total_requests += 1
+        raise RuntimeError("gemini: could not attach file")
+
+
+def test_one_refusal_and_broken_accounts_is_a_failure_not_a_refusal(queue_cfg):
+    # 2026-12-07: one account refused, the next could not attach the file; the client was told
+    # "the model refused" and changed nothing. Only one account refused, so it is a failure.
+    refuser, broken = _Refusing(9238), _Broken(9223)
+    refuser.total_requests = -1     # picked first
+    with pytest.raises(B.UpstreamFailed) as err:
+        _edit(_bal(refuser, broken))
+    assert err.value.status == 502
+    assert refuser.total_requests == 0 and broken.total_requests >= 1
+
+
+def test_a_refusal_after_a_broken_account_is_still_final_when_two_refuse(queue_cfg):
+    broken, first, second = _Broken(9223), _Refusing(9238), _Refusing(9240)
+    broken.total_requests, first.total_requests = -2, -1
+    with pytest.raises(B.Refused):
+        _edit(_bal(broken, first, second))
