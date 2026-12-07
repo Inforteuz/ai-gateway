@@ -13,6 +13,7 @@ import uuid
 from dataclasses import dataclass, field
 
 import anyio
+from typing import NoReturn
 import httpx
 from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
@@ -1376,6 +1377,100 @@ def _guard_answer(data, ticket: Ticket) -> None:
             identity_guard.mask_message(ch["message"], guard)
 
 
+# Streams whose failure before the first word should still reach the fallback (2026-12-08). OR
+# opens the stream at once and keeps retrying a dead provider inside it: claude-haiku-5-5 on
+# api.17.wtf sent `200`, then an error chunk after ~2 minutes, and with the headers already out the
+# gateway could only pass the error on; Claude Desktop sat on "Thinking" and the backup row was
+# never tried. The cluster has its own stand-in inside the stream, local models their own guard.
+PEEK_PROVIDERS = ("omni", "pool", "external")
+
+
+def _has_output(obj: dict) -> bool:
+    """True once a stream chunk carries the model's own words, reasoning, a tool call or an end."""
+    for ch in obj.get("choices") or []:
+        if not isinstance(ch, dict):
+            continue
+        if ch.get("finish_reason"):
+            return True
+        d = ch.get("delta") or {}
+        reasoning = d.get("reasoning") or d.get("reasoning_content") or ""
+        if isinstance(reasoning, str) and reasoning.startswith(GATEWAY_PLACEHOLDER):
+            reasoning = ""
+        if any(isinstance(x, str) and x.strip() for x in (d.get("content"), d.get("refusal"), reasoning)):
+            return True
+        if d.get("tool_calls"):
+            return True
+    return False
+
+
+class _Replayed:
+    """The upstream stream with the lines read while peeking put back in front."""
+
+    def __init__(self, resp: httpx.Response, held: list[str], iterator):
+        self._resp, self._held, self._iterator = resp, held, iterator
+
+    async def aiter_lines(self):
+        for line in self._held:
+            yield line
+        self._held = []
+        async for line in self._iterator:
+            yield line
+
+    async def aclose(self):
+        await self._resp.aclose()
+
+
+async def _peek_stream(resp: httpx.Response, wait: float):
+    """Holds the response headers until the model's first output (at most `wait` seconds).
+
+    An error chunk, or the end of the stream, before that output raises ApiError(502) while the
+    client has seen nothing yet, so _proxy_attempts can still hand the request to the fallback.
+    Silence is bounded by the stream read timeout (stream_idle_timeout). Past `wait` the stream
+    goes out as before. Returns the stream to send, the lines read so far replayed first.
+    """
+    iterator = resp.aiter_lines().__aiter__()
+    held: list[str] = []
+    started = time.monotonic()
+
+    async def fail(status: int, code: str) -> NoReturn:
+        with anyio.CancelScope(shield=True):
+            try:
+                await resp.aclose()
+            except Exception:
+                pass
+        uz, en = upstream_errors.MESSAGES.get(code) or upstream_errors.MESSAGES["upstream_error"]
+        raise ApiError(status, code, uz, "server_error", en=en)
+
+    while time.monotonic() - started < wait:
+        try:
+            line = await anext(iterator)
+        except StopAsyncIteration:
+            await fail(502, "upstream_error")
+        except httpx.TimeoutException:
+            await fail(504, "upstream_timeout")
+        except (httpx.HTTPError, OSError):
+            await fail(502, "upstream_error")
+        held.append(line)
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            await fail(502, "upstream_error")
+        try:
+            obj = json.loads(data)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if "error" in obj:
+            log.info("stream failed before its first output: %s",
+                     str((obj["error"] or {}).get("code") if isinstance(obj["error"], dict) else "")[:40] or "error")
+            await fail(502, "upstream_error")
+        if _has_output(obj):
+            break
+    return _Replayed(resp, held, iterator)
+
+
 async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, model, max_out: int, stream: bool):
     state = request.app.state
     request_id = ticket.request_id
@@ -1505,6 +1600,9 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             resp = await _retry_if_starved(state, ticket, client, f"{base}/{endpoint}", headers, payload, model, resp)
             return await _respond_json(resp, ticket, _public_id(model))
         ticket.resp = resp
+        if endpoint == "chat/completions" and model["provider"] in PEEK_PROVIDERS:
+            resp = await _peek_stream(resp, state.config.first_output_wait)
+            ticket.resp = resp
         return StreamingResponse(
             _stream_body(resp, ticket, wants_usage, _public_id(model)),
             media_type="text/event-stream",
@@ -1825,7 +1923,7 @@ def _held_text(shield, meta: dict, public_model: str) -> list[bytes]:
             for idx, delta in shield.pending().items()]
 
 
-async def _stream_body(resp: httpx.Response, ticket: Ticket, wants_usage: bool, public_model: str):
+async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants_usage: bool, public_model: str):
     usage: tuple[int, int] | None = None
     chars = 0
     first = True

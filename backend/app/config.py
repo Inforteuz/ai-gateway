@@ -34,6 +34,9 @@ class Config:
     upstream_read_timeout: int = field(default_factory=lambda: int(os.getenv("SF_UPSTREAM_TIMEOUT", "300")))   # non-streaming request: time to wait for the answer
     stream_idle_timeout: int = field(default_factory=lambda: int(os.getenv("SF_STREAM_IDLE", "90")))        # stream: aborted after this many seconds without data
     max_stream_seconds: int = field(default_factory=lambda: int(os.getenv("SF_MAX_STREAM", "600")))        # overall stream duration limit
+    # OR / pool / external streams: how long the gateway holds the response headers waiting for the
+    # model's first output, so a stream that fails before it can still go to the fallback (gateway.py).
+    first_output_wait: int = field(default_factory=lambda: int(os.getenv("SF_FIRST_OUTPUT_WAIT", "180")))
     # Opt in by concrete upstream route, e.g. provider:model. Empty keeps the
     # adapter neutral and still measures cache tokens reported automatically.
     prompt_cache_openai_routes: frozenset[str] = field(default_factory=lambda: frozenset(
