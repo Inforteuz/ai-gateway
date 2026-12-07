@@ -2410,4 +2410,10 @@ export default {
   "Sozlash vaqti tugadi. Qaytadan boshlang.": "Sozlash vaqti tugadi. Qaytadan boshlang.",
   "Sizning hisobingizda email yo'q.": "Sizning hisobingizda email yo'q.",
   "Qurilma va usul": "Qurilma va usul",
+  "Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi.": "Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi.",
+  "Email o'zgartirildi": "Email o'zgartirildi",
+  "O'zgartirish": "O'zgartirish",
+  "Sinov xati manzili": "Sinov xati manzili",
+  "Manzil bo'sh bo'lsa, xat admin hisobingizdagi emailga boradi. Avval sozlamalarni saqlang.": "Manzil bo'sh bo'lsa, xat admin hisobingizdagi emailga boradi. Avval sozlamalarni saqlang.",
+  "Bu email boshqa hisobda ishlatilgan.": "Bu email boshqa hisobda ishlatilgan.",
 }

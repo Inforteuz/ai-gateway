@@ -2410,4 +2410,10 @@ export default {
   "Sozlash vaqti tugadi. Qaytadan boshlang.": "Setup timed out. Start again.",
   "Sizning hisobingizda email yo'q.": "Your account has no email.",
   "Qurilma va usul": "Device and method",
+  "Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi.": "New email. Sign-in uses this address, and sign-in codes go to it too.",
+  "Email o'zgartirildi": "Email changed",
+  "O'zgartirish": "Change",
+  "Sinov xati manzili": "Test email address",
+  "Manzil bo'sh bo'lsa, xat admin hisobingizdagi emailga boradi. Avval sozlamalarni saqlang.": "If empty, it goes to your admin account's email. Save the settings first.",
+  "Bu email boshqa hisobda ishlatilgan.": "This email is already used by another account.",
 }

@@ -78,7 +78,13 @@ function Detail({ id, onClose, onChanged, onSecret }) {
       {u && (
         <>
           <dl className="kv">
-            <dt>{tr("Email")}</dt><dd>{tr(u.email)} {u.role === 'admin' && <span className="tag">{tr("administrator")}</span>} {u.status === 'blocked' ? <span className="tag tag--bad">{tr("bloklangan")}</span> : u.status !== 'active' && <span className="tag tag--bad">{tr("to'xtatilgan")}</span>}</dd>
+            <dt>{tr("Email")}</dt><dd>{tr(u.email)}{' '}
+              <button type="button" className="btn btn--small" disabled={busy} onClick={() => {
+                const next = window.prompt(tr("Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi."), u.email)
+                if (!next || next.trim().toLowerCase() === u.email.toLowerCase()) return
+                run(() => api.patch(`/portal/admin/users/${id}`, { email: next.trim() }), tr("Email o'zgartirildi"))
+              }}>{tr("O'zgartirish")}</button>{' '}
+              {u.role === 'admin' && <span className="tag">{tr("administrator")}</span>} {u.status === 'blocked' ? <span className="tag tag--bad">{tr("bloklangan")}</span> : u.status !== 'active' && <span className="tag tag--bad">{tr("to'xtatilgan")}</span>}</dd>
             <dt>{tr("Hisob")}</dt><dd><b>{fmtSom(u.balance)}</b>{u.held > 0 && <span className="dim"> {tr("(band:")} {fmtSom(u.held)})</span>}</dd>
             <dt>{tr("Shu oy")}</dt><dd>{fmtSom(u.month_cost)}, {tr(u.month_requests)} {tr("ta so'rov")}</dd>
             <dt>{tr("Ro'yxatdan o'tgan")}</dt><dd>{fmtDateTime(u.created_at)}{tr(", oxirgi kirish:")} {fmtAgo(u.last_login_at)}</dd>

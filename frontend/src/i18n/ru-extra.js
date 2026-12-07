@@ -2410,4 +2410,10 @@ export default {
   "Sozlash vaqti tugadi. Qaytadan boshlang.": "Время настройки истекло. Начните заново.",
   "Sizning hisobingizda email yo'q.": "В вашем аккаунте нет email.",
   "Qurilma va usul": "Устройство и способ",
+  "Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi.": "Новый email. Вход будет по этому адресу, и коды входа тоже придут на него.",
+  "Email o'zgartirildi": "Email изменён",
+  "O'zgartirish": "Изменить",
+  "Sinov xati manzili": "Адрес для тестового письма",
+  "Manzil bo'sh bo'lsa, xat admin hisobingizdagi emailga boradi. Avval sozlamalarni saqlang.": "Если адрес пуст, письмо придёт на email вашего аккаунта администратора. Сначала сохраните настройки.",
+  "Bu email boshqa hisobda ishlatilgan.": "Этот email уже используется другим аккаунтом.",
 }

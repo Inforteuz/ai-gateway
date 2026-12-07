@@ -59,7 +59,7 @@ export default function Settings() {
       statusSince: data.status_public_since || '',
       topupTg: !!data.topup_tg_enabled, topupChat: data.topup_tg_chat_id || '', topupAdmins: data.topup_tg_admin_ids || '',
       mailDays: String(data.login_email_after_days ?? 3), smtpHost: data.smtp_host || '', smtpPort: String(data.smtp_port ?? 587),
-      smtpUser: data.smtp_user || '', smtpPass: '', smtpSet: !!data.smtp_password_set, smtpFrom: data.smtp_from || '',
+      smtpUser: data.smtp_user || '', smtpPass: '', smtpSet: !!data.smtp_password_set, smtpFrom: data.smtp_from || '', mailTo: '',
     })
   }, [data])
 
@@ -133,7 +133,7 @@ export default function Settings() {
     catch (err) { toast(err, 'error') }
   }
   const testMail = async () => {
-    try { const r = await _api.post('/portal/admin/settings/mail-test'); toast(tr("Sinov xati {v0} manziliga yuborildi.", { v0: r.to })) }
+    try { const r = await _api.post('/portal/admin/settings/mail-test', f.mailTo.trim() ? { to: f.mailTo.trim() } : {}); toast(tr("Sinov xati {v0} manziliga yuborildi.", { v0: r.to })) }
     catch (err) { toast(err, 'error') }
   }
   const clearSmtpPassword = async () => {
@@ -471,11 +471,14 @@ export default function Settings() {
               <input className="input" type="email" autoComplete="off" value={f.smtpFrom} onChange={set('smtpFrom')} placeholder={f.smtpUser || 'name@gmail.com'} />
               <span className="hint">{tr("Bo'sh bo'lsa, Gmail manzilining o'zi.")}</span>
             </label>
+            <label className="field" style={{ marginTop: 12 }}>{tr("Sinov xati manzili")}
+              <input className="input" type="email" autoComplete="off" value={f.mailTo} onChange={set('mailTo')} placeholder={f.smtpUser || 'name@gmail.com'} />
+            </label>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14 }}>
               <button type="button" className="btn btn--small" disabled={!data.mail_ready} onClick={testMail}>{tr("Sinov xati yuborish")}</button>
               {f.smtpSet && <button type="button" className="btn btn--small btn--danger" onClick={clearSmtpPassword}>{tr("Parolni o'chirish")}</button>}
             </div>
-            <span className="hint">{tr("Sinov xati sizning emailingizga boradi. Avval sozlamalarni saqlang.")}</span>
+            <span className="hint">{tr("Manzil bo'sh bo'lsa, xat admin hisobingizdagi emailga boradi. Avval sozlamalarni saqlang.")}</span>
           </div>
 
           <div className="panel">

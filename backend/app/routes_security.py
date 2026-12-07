@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from . import audit, branding, login_guard, mailer, security, totp
 from .common import ApiError, client_ip, csrf_guard, get_db, require_admin, require_user
@@ -151,15 +151,20 @@ def admin_disable(user_id: int, request: Request, admin=Depends(require_admin), 
     return {"ok": True}
 
 
+class MailTestIn(BaseModel):
+    to: EmailStr | None = None   # empty = the admin's own email
+
+
 @admin_router.post("/settings/mail-test")
-async def mail_test(admin=Depends(require_admin), db: Database = Depends(get_db)):
-    """Sends a test message to the admin's own email, so a wrong App Password shows up here
-    and not when a user is waiting for a code."""
-    if not login_guard.can_email(admin["email"]):
+async def mail_test(body: MailTestIn | None = None, admin=Depends(require_admin), db: Database = Depends(get_db)):
+    """Sends a test message (to the given address, else the admin's own), so a wrong App
+    Password shows up here and not when a user is waiting for a code."""
+    to = str(body.to) if body and body.to else admin["email"]
+    if not login_guard.can_email(to):
         raise ApiError(400, "mail_no_address", "Sizning hisobingizda email yo'q.")
     try:
-        await run_in_threadpool(mailer.send, db, admin["email"], f"{branding.BRAND_NAME}: test",
+        await run_in_threadpool(mailer.send, db, to, f"{branding.BRAND_NAME}: test",
                                 "Email yuborish ishlayapti. / Отправка почты работает. / Mail sending works.")
     except mailer.MailError as e:
         raise ApiError(502, "mail_failed", f"Email yuborilmadi: {e}") from None
-    return {"ok": True, "to": admin["email"]}
+    return {"ok": True, "to": to}

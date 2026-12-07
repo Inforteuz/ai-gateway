@@ -240,3 +240,18 @@ def test_smtp_password_is_write_only(env):
     assert env.db.get_settings()["smtp_password"] == "abcdefghijklmnop"
     env.client.put("/portal/admin/settings", headers=CSRF, json={"smtp_password": ""})
     assert env.db.get_settings()["smtp_password"] == "abcdefghijklmnop"
+
+
+def test_admin_changes_email_and_tests_mail_to_any_address(env, outbox):
+    add_user(env, "boss@test.uz", role="admin")
+    uid = add_user(env, "old@test.uz")
+    other = add_user(env, "taken@test.uz")
+    _login(env.client, "boss@test.uz")
+    assert env.client.patch(f"/portal/admin/users/{uid}", headers=CSRF, json={"email": "Taken@test.uz"}).status_code == 409
+    assert env.client.patch(f"/portal/admin/users/{uid}", headers=CSRF, json={"email": "New@Gmail.com"}).status_code == 200
+    assert env.db.scalar("SELECT email FROM users WHERE id=?", (uid,)) == "new@gmail.com"
+    assert env.db.scalar("SELECT email FROM users WHERE id=?", (other,)) == "taken@test.uz"
+    r = env.client.post("/portal/admin/settings/mail-test", headers=CSRF, json={"to": "owner@gmail.com"})
+    assert r.status_code == 200 and r.json()["to"] == "owner@gmail.com" and outbox[-1][0] == "owner@gmail.com"
+    r = env.client.post("/portal/admin/settings/mail-test", headers=CSRF, json={})
+    assert r.json()["to"] == "boss@test.uz"

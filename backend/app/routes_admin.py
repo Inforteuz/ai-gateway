@@ -72,6 +72,9 @@ class UserPatch(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     status: str | None = Field(default=None, pattern="^(active|suspended)$")
     role: str | None = Field(default=None, pattern="^(user|admin)$")
+    # The sign-in address, and where sign-in codes go (login_guard.py): an account whose
+    # email nobody reads would be locked out by the emailed code after a long absence.
+    email: EmailStr | None = None
 
 
 def _admin_count(db: Database) -> int:
@@ -91,6 +94,13 @@ def patch_user(user_id: int, body: UserPatch, admin=Depends(require_admin), db: 
             raise ApiError(400, "last_admin", "Oxirgi faol administratorni o'chirib yoki to'xtatib bo'lmaydi.")
         c.execute("UPDATE users SET name=?, status=?, role=? WHERE id=?",
                   (body.name.strip() if body.name is not None else row["name"], new_status, new_role, user_id))
+        if body.email is not None and body.email.lower() != str(row["email"]).lower():
+            if db.one("SELECT 1 FROM users WHERE email=? AND id<>?", (body.email, user_id)):
+                raise ApiError(409, "email_taken", "Bu email boshqa hisobda ishlatilgan.")
+            c.execute("UPDATE users SET email=? WHERE id=?", (body.email.lower(), user_id))
+            # A reset link sent to the old address must not work any more
+            password_reset.invalidate_pending(c, user_id)
+            c.execute("DELETE FROM login_challenges WHERE user_id=?", (user_id,))
         if new_status != "active":
             c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         if row["status"] != "active" or new_status != "active":
