@@ -5,6 +5,7 @@ about two minutes inside it, then sent an error chunk. The headers were already 
 gateway passed the error on and never tried the model's backup row; Claude Desktop sat on
 "Thinking" and then failed. Now OR/pool/external streams are held until the model's first output.
 """
+import asyncio
 import dataclasses
 import json
 
@@ -12,6 +13,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
+from app import gateway
 from app.common import FALLBACK_SUFFIX
 
 from .conftest import add_key, add_model, add_user, bearer
@@ -37,18 +39,24 @@ PRIMARY = {
              "data: [DONE]\n\n"],
     "reasoning_first": [_chunk(role="assistant"), _chunk(reasoning_content="thinking..."), _chunk("done"),
                         _chunk(finish="stop"), USAGE, "data: [DONE]\n\n"],
+    "tool_then_error": [_chunk(role="assistant"),
+                        _chunk(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{\"p"}}]),
+                        ERROR, "data: [DONE]\n\n"],
 }
+BODIES: list = []
 
 
-def _env(env, primary):
+def _env(env, primary, backup="good"):
     calls = []
+    BODIES.clear()
     ext = FastAPI()
 
     @ext.post("/v1/chat/completions")
     async def chat(request: Request):
         body = await request.json()
         calls.append(body["model"])
-        lines = GOOD if body["model"].startswith("backup/") else PRIMARY[primary]
+        BODIES.append(body)
+        lines = (GOOD if backup == "good" else PRIMARY[backup]) if body["model"].startswith("backup/") else PRIMARY[primary]
 
         async def gen():
             for line in lines:
@@ -108,12 +116,57 @@ def test_a_stream_that_ends_empty_goes_to_the_backup(env):
     assert _text(r) == "from-backup" and calls == ["claude-x", "backup/claude-x"]
 
 
-def test_an_error_after_the_model_spoke_is_passed_on(env):
-    # The client already has part of the answer: no silent restart on another model.
+def test_a_break_after_words_continues_on_the_stand_in(env):
+    # The client keeps the half it has; the stand-in writes the rest in the same stream.
     calls, key = _env(env, "words_then_error")
     r = _stream(env, key)
-    assert _text(r) == "half an answer" and '"error"' in r.text
-    assert calls == ["claude-x"]
+    assert r.status_code == 200
+    assert _text(r) == "half an answerfrom-backup" and '"error"' not in r.text
+    assert calls == ["claude-x", "backup/claude-x"]
+    tail = [m for m in BODIES[1]["messages"] if m["role"] in ("assistant", "user")][-2:]
+    assert tail[0] == {"role": "assistant", "content": "half an answer"}
+    assert tail[1]["content"] == gateway.RESUME_NOTE
+    assert r.text.count("[DONE]") == 1
+
+
+def test_a_break_inside_a_tool_call_is_passed_on(env):
+    # The client already holds part of a tool call: it cannot be taken back, so no continuation.
+    calls, key = _env(env, "tool_then_error")
+    r = _stream(env, key)
+    assert '"error"' in r.text and calls == ["claude-x"]
+
+
+def test_if_the_stand_in_fails_too_the_original_error_reaches_the_client(env):
+    calls, key = _env(env, "words_then_error", backup="error_first")
+    r = _stream(env, key)
+    assert _text(r) == "half an answer" and '"error"' in r.text and r.text.count("[DONE]") == 1
+    assert calls == ["claude-x", "backup/claude-x"]
+
+
+def test_claude_desktop_stream_is_continued_too(env):
+    calls, key = _env(env, "words_then_error")
+    r = env.client.post("/v1/messages", headers=bearer(key),
+                        json={"model": "claude-x", "max_tokens": 50, "stream": True,
+                              "messages": [{"role": "user", "content": "hello there"}]})
+    text = "".join(json.loads(line[5:])["delta"].get("text", "") for line in r.text.splitlines()
+                   if line.startswith("data:") and '"content_block_delta"' in line)
+    assert text == "half an answerfrom-backup" and "event: error" not in r.text
+
+
+def test_errors_about_the_answer_itself_are_not_continued():
+    async def lines():
+        yield _chunk("some text").encode()
+        yield b'data: {"error":{"message":"too long","type":"server_error","code":"stream_too_long"}}\n\n'
+        yield b"data: [DONE]\n\n"
+
+    async def resume(_):
+        raise AssertionError("must not resume")
+        yield b""                                          # pragma: no cover
+
+    async def collect():
+        return [c async for c in gateway._resumable(lines(), resume)]
+    out = asyncio.run(collect())
+    assert any(b"stream_too_long" in c for c in out)
 
 
 def test_a_good_stream_reaches_the_client_whole(env):

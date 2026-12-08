@@ -577,6 +577,10 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
     try:
         response = await _execute(request, endpoint, ticket, body, model, max_out, stream)
         capacity.route_ok(state, model)
+        if (stream and endpoint == "chat/completions" and isinstance(response, StreamingResponse)
+                and model["provider"] in PEEK_PROVIDERS):
+            response.body_iterator = _resumable(
+                response.body_iterator, _stand_in_resume(request, endpoint, key, request_id, t0, ctx, model, body))
     except ApiError as exc:
         capacity.route_failed(state, model, exc)
         covers_private = False
@@ -664,6 +668,90 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
     for k, v in extra.items():
         response.headers[k] = v
     return response
+
+
+# A stream that breaks after the model has started writing (2026-12-08, owner's call: "close every
+# remaining risk"). Before the first word _peek_stream hands the request to the fallback; after it,
+# the client already holds part of the answer, so the stand-in is asked to continue that text and
+# its stream goes on in the same response. Only while the model has written plain text: a tool call
+# already handed to the client cannot be taken back (the Messages path holds tool calls until the
+# end, so for Claude clients this is every break). Errors that are about the answer itself (too
+# long, a reasoning loop) are passed on as before.
+RESUME_NOTE = ("Your previous reply was cut off by a connection error. Continue it exactly from the point where it "
+               "stopped: do not repeat anything already written and do not add any preface or comment.")
+_NOT_RESUMABLE = {"stream_too_long", "generation_budget_exceeded", "reasoning_budget_exceeded", "reasoning_loop"}
+
+
+def _stand_in_resume(request: Request, endpoint: str, key: dict, request_id: str, t0: float, ctx: dict, model, body: dict):
+    async def resume(partial: str):
+        state = request.app.state
+        stand_in = model.get("fallback_to") or await run_in_threadpool(capacity.omni_stand_in, state.db, model)
+        if not stand_in or stand_in == model.get("id"):
+            raise RuntimeError("no stand-in")
+        cont = {**body, "stream": True, "messages": list(body.get("messages") or []) + [
+            {"role": "assistant", "content": partial}, {"role": "user", "content": RESUME_NOTE}]}
+        request.state.translated_chat = cont
+        request.state.translated_body = json.dumps(cont, ensure_ascii=False).encode()
+        request.state.anthropic_cache_body = None        # it would put the original messages back
+        ticket2, body2, model2, max_out2, _ = await _prepare(
+            request, endpoint, key, request_id + "r", t0, ctx, force_model=stand_in,
+            price_source=ctx.get("requested_model_row"), route_reason="stream_resume")
+        log.info("stream resume: %s -> %s after %d chars (%s)", model["id"], stand_in, len(partial), request_id)
+        response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None}, max_out2, True)
+        async for chunk in response.body_iterator:
+            yield chunk
+    return resume
+
+
+async def _resumable(lines, resume):
+    """Passes the stream through; a break after plain text continues on the stand-in (see above)."""
+    text: list[str] = []
+    tools = False
+
+    def read(chunk: bytes):
+        """The chunk's error code (or None), noting the text and tool calls it carries."""
+        nonlocal tools
+        if not chunk.startswith(b"data: {"):
+            return None
+        try:
+            obj = json.loads(chunk[6:])
+        except ValueError:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        if obj.get("error"):
+            err = obj["error"]
+            return str(err.get("code") or "error") if isinstance(err, dict) else "error"
+        for ch in obj.get("choices") or []:
+            d = ch.get("delta") or {}
+            if d.get("content"):
+                text.append(str(d["content"]))
+            if d.get("tool_calls"):
+                tools = True
+        return None
+
+    async for chunk in lines:
+        code = read(chunk)
+        if code is None or code in _NOT_RESUMABLE:
+            yield chunk
+            continue
+        # Hold the error: the rest of the broken attempt may still carry text the identity guard held
+        # back (it is sent after the error); it goes to the client first. The attempt also settles its bill.
+        async for rest in lines:
+            if rest.startswith(b"data: [DONE]"):
+                continue
+            read(rest)
+            yield rest
+        if "".join(text).strip() and not tools:
+            try:
+                async for more in resume("".join(text)):
+                    yield more
+                return
+            except Exception as exc:
+                log.warning("stream resume failed: %s", type(exc).__name__)
+        yield chunk
+        yield b"data: [DONE]\n\n"
+        return
 
 
 def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions", actual_provider=None) -> str | None:
