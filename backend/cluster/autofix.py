@@ -111,12 +111,18 @@ CHAT_MEMORY = Screen(
     re.compile(r"introducing memory|memory is on|chatgpt can now remember|настройка памяти|память включена", re.I),
     frozenset({"got it", "close", "dismiss", "понятно", "закрыть", "tushunarli", "yopish"}),
 )
+# Qwen's video promo (2026-12-08, #7 #12 #14 after the VM restart): "Create videos up to 45 seconds
+# with HappyWan ... [Close] [Not now] [Try now]". Only "Not now": "Try now" opens the video product.
+QWEN_VIDEO_PROMO = Screen(
+    re.compile(r"create videos up to \d+ seconds|happywan is the world", re.I),
+    frozenset({"not now", "не сейчас", "hozir emas"}),
+)
 # Each provider starts with no permissions until a screen and its controls are verified.
 DIALOGS = {
     "flow": (FLOW_CONSENT,),
     "chatgpt": (CHAT_MEMORY,),
     "gemini": (),
-    "qwen": (),
+    "qwen": (QWEN_VIDEO_PROMO,),
     "deepseek": (),
     "grok": (),
     "venice": (),

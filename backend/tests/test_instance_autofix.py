@@ -39,6 +39,20 @@ on_flow = lambda url: af._host(url) == "flow.google.com"     # noqa: E731
 FLOW_CONSENT["dialog_text"] = FLOW_CONSENT["text"]
 
 
+QWEN_PROMO = {"url": "https://chat.qwen.ai/", "dialog": True,
+              "dialog_text": "Create videos up to 45 seconds with HappyWan HappyWan is the world's first model to "
+                             "generate long videos Close Not now Try now",
+              "text": "New chat Create videos up to 45 seconds with HappyWan",
+              "items": [item(0, "Close", in_dialog=True), item(1, "Not now", in_dialog=True),
+                        item(2, "Try now", in_dialog=True), item(3, "New chat")]}
+
+
+def test_qwen_video_promo_is_dismissed_with_not_now_only():
+    items, phrase = af.candidates("qwen", QWEN_PROMO)
+    assert [i["label"] for i in items] == ["Not now"] and phrase
+    assert af.candidates("gemini", QWEN_PROMO) == ([], None)          # a Qwen screen grants nothing elsewhere
+
+
 def test_known_flow_screens_allow_only_controls_from_their_own_policy():
     assert [i["label"] for i in af.candidates("flow", FLOW_ABOUT)[0]] == ["Create with Google Flow"]
     assert [i["label"] for i in af.candidates("flow", FLOW_CONSENT)[0]] == ["Next"]
