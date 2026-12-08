@@ -78,15 +78,15 @@ def _draw(env, key, edit=False):
     return env.client.post("/v1/images/edits" if edit else "/v1/images/generations", headers=bearer(key), json=body)
 
 
-def test_failed_image_pro_picture_is_drawn_by_or_at_2k(env):
+def test_failed_image_pro_picture_is_drawn_by_or_and_kept_at_2k(env):
     calls, key = _env(env, omni_picture=_picture(2048, 2048, "JPEG"))
     r = _draw(env, key)
     assert r.status_code == 200, r.text
     assert calls["cluster"] >= 1 and calls["omni"] == 1
-    assert calls["omni_body"]["image_size"] == "2K"
+    assert "image_size" not in calls["omni_body"]          # 2K did not start within OR's 30 s; ~1K is doubled
     assert calls["omni_body"]["model"] == "antigravity/gemini-3.1-flash-image"
     assert r.headers.get("x-fallback-model") == "reserve"
-    assert _size(r.json()["data"][0]["b64_json"]) == ("JPEG", (2048, 2048))     # already 2K: left as drawn
+    assert _size(r.json()["data"][0]["b64_json"]) == ("JPEG", (2048, 2048))     # a big picture is left as drawn
     row = env.db.one("SELECT model, completion_tokens FROM usage_logs WHERE status_code=200")
     assert row["model"] == "sable-image-pro" and row["completion_tokens"] > 0      # billed as Image Pro
 

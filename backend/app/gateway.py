@@ -1660,11 +1660,12 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             payload["model"] = settings.get("image_pro_base") or "gemini"
             payload["sf_post"] = "upscale2"
         if model.get("sf_image_pro") and endpoint == "images/generations":
-            # The backup for a failed Image Pro picture (OR's Gemini image row): the same richer prompt,
-            # and Gemini's own 2K output; an edit has no such size and is doubled after (image_upscale)
+            # The backup for a failed Image Pro picture (OR's Gemini image row): the same richer prompt.
+            # Drawn at Gemini's ~1K and doubled after, like an edit (image_upscale): asked for 2K, the
+            # antigravity source did not start answering within OR's fixed 30 s and the backup failed
+            # (2026-12-08 19:44, "Direct response did not start within 30000ms"); 1K takes ~10 s.
             payload["prompt"] = await prompt_boost.enhance(state, settings, str(payload.get("prompt") or ""),
                                                            prompt_boost.IMAGE_SYSTEM)
-            payload["image_size"] = "2K"
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
