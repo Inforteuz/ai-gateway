@@ -84,8 +84,12 @@ def _text(r):
 
 
 def _statuses(env):
-    return {r["request_id"].endswith(FALLBACK_SUFFIX): r["status_code"]
-            for r in env.db.all("SELECT request_id, status_code FROM usage_logs")}
+    """{is the fallback's row: status}. A fallback row's id is the first one's plus the suffix
+    (a random id may itself end in that letter, so the suffix alone is not enough)."""
+    rows = env.db.all("SELECT request_id, status_code FROM usage_logs")
+    ids = {r["request_id"] for r in rows}
+    return {(r["request_id"].endswith(FALLBACK_SUFFIX) and r["request_id"][:-len(FALLBACK_SUFFIX)] in ids): r["status_code"]
+            for r in rows}
 
 
 def test_error_before_the_first_word_goes_to_the_backup(env):

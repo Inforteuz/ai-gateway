@@ -19,7 +19,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, identity_guard, ext_media, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
+from . import admission, capacity, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -622,8 +622,10 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
             exc2.headers = {**exc2.headers, "X-Request-Id": retry_id}
             await _log_rejection(state, key, retry_id, endpoint, ctx, exc2, client_ip(request))
             raise
+        # Image Pro drawn by the backup: still a 2K picture (_execute, app/image_upscale.py)
+        pro = {"sf_image_pro": True} if endpoint in routing.IMAGE_ENDPOINTS and capacity.image_pro(model) else {}
         try:
-            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
+            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None, **pro},
                                       max_out2, stream2)
         except ApiError as exc2:
             # A second and last hop (owner's call 2026-11-29): when the stand-in fails the same way
@@ -1377,6 +1379,17 @@ def _guard_answer(data, ticket: Ticket) -> None:
             identity_guard.mask_message(ch["message"], guard)
 
 
+async def _image_pro_size(resp: httpx.Response) -> httpx.Response:
+    """The backup's picture at Image Pro size; a picture that cannot be brought there fails (502)."""
+    try:
+        data = await run_in_threadpool(image_upscale.to_pro_size, resp.json())
+    except (ValueError, image_upscale.UpscaleError) as e:
+        log.warning("image pro backup: %s", e)
+        uz, en = upstream_errors.MESSAGES["upstream_error"]
+        raise ApiError(502, "upstream_error", uz, "server_error", en=en)
+    return httpx.Response(200, json=data, request=resp.request)
+
+
 # Streams whose failure before the first word should still reach the fallback (2026-12-08). OR
 # opens the stream at once and keeps retrying a dead provider inside it: claude-haiku-5-5 on
 # api.17.wtf sent `200`, then an error chunk after ~2 minutes, and with the headers already out the
@@ -1557,6 +1570,12 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
                                                                prompt_boost.IMAGE_SYSTEM)
             payload["model"] = settings.get("image_pro_base") or "gemini"
             payload["sf_post"] = "upscale2"
+        if model.get("sf_image_pro") and endpoint == "images/generations":
+            # The backup for a failed Image Pro picture (OR's Gemini image row): the same richer prompt,
+            # and Gemini's own 2K output; an edit has no such size and is doubled after (image_upscale)
+            payload["prompt"] = await prompt_boost.enhance(state, settings, str(payload.get("prompt") or ""),
+                                                           prompt_boost.IMAGE_SYSTEM)
+            payload["image_size"] = "2K"
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)
@@ -1598,6 +1617,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         resp = await _send(state, ticket, client, f"{base}/{endpoint}", headers, payload, stream, model)
         if not stream:
             resp = await _retry_if_starved(state, ticket, client, f"{base}/{endpoint}", headers, payload, model, resp)
+            if model.get("sf_image_pro") and endpoint in routing.IMAGE_ENDPOINTS:
+                resp = await _image_pro_size(resp)
             return await _respond_json(resp, ticket, _public_id(model))
         ticket.resp = resp
         if endpoint == "chat/completions" and model["provider"] in PEEK_PROVIDERS:

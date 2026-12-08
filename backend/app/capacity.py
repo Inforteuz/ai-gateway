@@ -411,9 +411,16 @@ async def omni_image_target(state, db, settings, model) -> tuple[dict, str] | No
     return None
 
 
+def image_pro(model) -> bool:
+    """Image Pro: the cluster draws and doubles the picture (2K)."""
+    return (model or {}).get("provider") == "cluster" and str((model or {}).get("upstream_name") or "") == catalog.IMAGE_PRO_UPSTREAM
+
+
 def omni_image_stand_in(db, model) -> str | None:
-    """OR's picture row for a browser picture that failed."""
-    if not image_eligible(model or {}):
+    """OR's picture row for a browser picture that failed. Image Pro too (owner's call 2026-12-08:
+    27% of its requests failed with nothing behind them); gateway._execute then asks OR for 2K and
+    doubles an edit, so the backup still delivers what was paid for (app/image_upscale.py)."""
+    if not (image_eligible(model or {}) or image_pro(model)):
         return None
     s = db.get_settings()
     name = _image_row_name(s)

@@ -1,0 +1,130 @@
+"""A failed Image Pro picture is drawn by OR's Gemini image row, still at 2K (2026-12-08).
+
+In the week before, 36 of 132 Image Pro requests failed (502/503 from the cluster's browser
+accounts, besides refusals) with nothing behind them. OR's row asks Gemini for 2K on a new picture;
+an edit comes back at ~1024 px and the gateway doubles it, as the cluster does.
+"""
+import base64
+import io
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from PIL import Image
+
+from app import capacity, image_upscale
+from .conftest import add_key, add_model, add_user, bearer
+
+
+def _picture(w, h, fmt="PNG"):
+    out = io.BytesIO()
+    Image.new("RGB", (w, h), (40, 90, 200)).save(out, fmt)
+    return base64.b64encode(out.getvalue()).decode()
+
+
+def _size(b64):
+    with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
+        return im.format, im.size
+
+
+def _env(env, *, cluster_status=503, omni_picture=None, omni_status=200):
+    calls = {"cluster": 0, "omni": 0, "omni_body": None}
+    cluster = FastAPI()
+
+    @cluster.get("/cluster/status")
+    async def status():
+        return {"workers": [{"model": "image-pro", "available": True}]}
+
+    @cluster.post("/v1/images/generations")
+    @cluster.post("/v1/images/edits")
+    async def cluster_img(request: Request):
+        calls["cluster"] += 1
+        if cluster_status == 400:
+            return JSONResponse({"error": {"message": "refused", "code": "image_refused"}}, status_code=400)
+        if cluster_status != 200:
+            return JSONResponse({"error": {"message": "tab failed", "code": "upstream_failed"}}, status_code=cluster_status)
+        return {"data": [{"b64_json": _picture(2048, 2048, "JPEG")}], "usage": {"prompt_tokens": 10, "completion_tokens": 1000}}
+
+    ext = FastAPI()
+
+    @ext.post("/v1/images/generations")
+    @ext.post("/v1/images/edits")
+    async def omni_img(request: Request):
+        calls["omni"] += 1
+        calls["omni_body"] = await request.json()
+        if omni_status != 200:
+            return JSONResponse({"error": {"message": "no provider"}}, status_code=omni_status)
+        pic = omni_picture if omni_picture is not None else _picture(1024, 768)
+        return {"created": 1, "data": [pic] if isinstance(pic, dict) else [{"b64_json": pic}]}
+
+    env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cluster), base_url="http://cluster")
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://front-tunnel")
+    for k, v in {"cluster_base_url": "http://cluster/v1", "fastpath_enabled": "0", "pool_api_key": "",
+                 "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key", "omni_share": "0",
+                 "omni_image_model": "omni-rasm", "omni_image_share": "50"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "sable-image-pro", upstream="image-pro", provider="cluster")
+    add_model(env, "omni-rasm", upstream="antigravity/gemini-3.1-flash-image", provider="omni", listed=0,
+              price_in=1, price_out=1)
+    key, _ = add_key(env, add_user(env, balance_som=100000))
+    capacity._image_balance["acc"] = 0
+    return calls, key
+
+
+def _draw(env, key, edit=False):
+    body = {"model": "sable-image-pro", "prompt": "kulib turgan echki", "size": "1024x1024"}
+    if edit:
+        body["image"] = "data:image/png;base64," + _picture(512, 384)
+    return env.client.post("/v1/images/edits" if edit else "/v1/images/generations", headers=bearer(key), json=body)
+
+
+def test_failed_image_pro_picture_is_drawn_by_or_at_2k(env):
+    calls, key = _env(env, omni_picture=_picture(2048, 2048, "JPEG"))
+    r = _draw(env, key)
+    assert r.status_code == 200, r.text
+    assert calls["cluster"] >= 1 and calls["omni"] == 1
+    assert calls["omni_body"]["image_size"] == "2K"
+    assert calls["omni_body"]["model"] == "antigravity/gemini-3.1-flash-image"
+    assert r.headers.get("x-fallback-model") == "reserve"
+    assert _size(r.json()["data"][0]["b64_json"]) == ("JPEG", (2048, 2048))     # already 2K: left as drawn
+    row = env.db.one("SELECT model, completion_tokens FROM usage_logs WHERE status_code=200")
+    assert row["model"] == "sable-image-pro" and row["completion_tokens"] > 0      # billed as Image Pro
+
+
+def test_a_small_backup_picture_is_doubled(env):
+    calls, key = _env(env)                                    # OR answered at 1024x768
+    r = _draw(env, key)
+    assert r.status_code == 200 and _size(r.json()["data"][0]["b64_json"]) == ("JPEG", (2048, 1536))
+
+
+def test_failed_image_pro_edit_is_redrawn_and_doubled(env):
+    calls, key = _env(env, cluster_status=502)
+    r = _draw(env, key, edit=True)
+    assert r.status_code == 200, r.text
+    assert calls["omni"] == 1 and str(calls["omni_body"].get("image", "")).startswith("data:image/png")
+    assert "image_size" not in calls["omni_body"]
+    assert _size(r.json()["data"][0]["b64_json"]) == ("JPEG", (2048, 1536))
+
+
+def test_a_refusal_is_not_redrawn_elsewhere(env):
+    calls, key = _env(env, cluster_status=400)
+    r = _draw(env, key, edit=True)
+    assert r.status_code == 400 and calls["omni"] == 0
+
+
+def test_a_backup_picture_that_cannot_be_sized_fails_and_is_not_billed(env):
+    calls, key = _env(env, omni_picture={"url": "https://example.invalid/p.png"})
+    r = _draw(env, key, edit=True)
+    assert r.status_code == 502 and calls["omni"] == 1
+    assert env.db.one("SELECT COUNT(*) n FROM usage_logs WHERE status_code=200")["n"] == 0
+
+
+def test_a_working_image_pro_never_touches_or(env):
+    calls, key = _env(env, cluster_status=200)
+    r = _draw(env, key)
+    assert r.status_code == 200 and calls["omni"] == 0
+
+
+def test_upscale_keeps_the_shape_and_skips_big_pictures():
+    assert _size(image_upscale.upscale_b64(_picture(1000, 750))) == ("JPEG", (2000, 1500))
+    assert image_upscale.upscale_b64(_picture(1600, 900)) is None
