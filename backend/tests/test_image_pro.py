@@ -70,7 +70,9 @@ def test_image_pro_boosts_with_the_pool_first(env):
     assert r.status_code == 200, r.text
     assert seen[-1]["prompt"].startswith("A photograph of a cheerful smiling goat")
     assert asked[-1]["model"] == "gemini-3.5-flash" and asked[-1]["reasoning_effort"] == "low"
-    assert asked[-1]["messages"][-1]["content"] == "kulib turgan echki" and env.up.get("calls", 0) == 0
+    # the instruction rides in the user turn (a Gemini web account drops system messages; 2026-12-08)
+    assert [m["role"] for m in asked[-1]["messages"]] == ["user"]
+    assert asked[-1]["messages"][-1]["content"].endswith("kulib turgan echki") and env.up.get("calls", 0) == 0
 
 
 @pytest.mark.parametrize("pool", [{"answer": "", "status": 503},

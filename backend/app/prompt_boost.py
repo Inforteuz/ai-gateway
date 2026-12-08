@@ -53,8 +53,17 @@ async def _ask(client, url: str, headers: dict, body: dict, timeout: float) -> s
         return ""
 
 
+# A chat reply is not a prompt. 2026-12-08: with the pool's keys spent, the pool's Gemini web account
+# answered the rewrite like a consumer chat ("I can try to find an image like that for you, but can't
+# create...") and that sentence went to the image model as the prompt; the picture failed.
+_CHATTY = re.compile(
+    r"^\s*(i\s*(can|can't|cannot|am|'m|will|'ll|would|could)\b|sorry|unfortunately|as an ai|sure[,.!]|okay[,.!]|"
+    r"here(?:'s| is)\b)|\b(can'?t|cannot|unable to|not able to) (create|generate|draw|make|produce) (images?|pictures?|that|this)",
+    re.I)
+
+
 def _usable(text: str) -> bool:
-    return 20 <= len(text) <= 2000
+    return 20 <= len(text) <= 2000 and not _CHATTY.search(text)
 
 
 _ENGLISH = {"the", "a", "an", "of", "in", "on", "with", "and", "at", "is", "for", "from", "by", "under", "over"}
@@ -76,6 +85,9 @@ async def enhance(state, settings: dict, prompt: str, system: str) -> str:
     """The richer prompt; on failure the user's own prompt (with a style hint when it is not English)."""
     from . import gateway   # here, not at import time: gateway imports this module
     messages = [{"role": "system", "content": system}, {"role": "user", "content": prompt[:4000]}]
+    # The pool may answer from a Gemini web account, which drops system messages: the instruction rides
+    # in the user turn there (the API keys follow it the same way).
+    pool_messages = [{"role": "user", "content": f"{system}\n\nUser request:\n{prompt[:4000]}"}]
     if settings.get("pool_base_url") and settings.get("pool_api_key"):
         client, base, headers, _sem = gateway._target(state, {"provider": "pool"}, settings)
         first = settings.get("prompt_boost_model") or "gemini-3.5-flash"
@@ -85,7 +97,7 @@ async def enhance(state, settings: dict, prompt: str, system: str) -> str:
         for upstream in dict.fromkeys([first, "gemini-3-flash-preview"]):
             text = await _ask(client, f"{base}/chat/completions", headers, {
                 "model": upstream, "stream": False, "max_tokens": 2000, "temperature": 0.4,
-                "reasoning_effort": "low", "messages": messages}, 15.0)
+                "reasoning_effort": "low", "messages": pool_messages}, 15.0)
             if _usable(text):
                 return text
             log.warning("prompt enhancement: pool model %s gave no usable answer", upstream)
