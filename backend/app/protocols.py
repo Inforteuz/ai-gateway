@@ -146,6 +146,14 @@ def anthropic_to_chat(body: dict, *, cache_hints: bool = False) -> dict:
                                               "function": {"name": str(b.get("name") or ""),
                                                            "arguments": json.dumps(b.get("input") or {}, ensure_ascii=False)}},
                                              b, cache_hints))
+                elif t == "server_tool_use" and b.get("name") == SEARCH_TOOL:
+                    query = str((b.get("input") or {}).get("query") or "")
+                    text.append({"type": "text", "text": f"[Searched the web for: {query}]"})
+                elif t == "web_search_tool_result":
+                    rows = [f"- {r.get('title') or ''}: {r.get('url')}" for r in b.get("content") or []
+                            if isinstance(r, dict) and r.get("url")]
+                    if rows:
+                        text.append({"type": "text", "text": "[Search results]\n" + "\n".join(rows[:10])})
                 # thinking / redacted_thinking: not forwarded (see module docstring)
             msg: dict = {"role": "assistant", "content": _parts_content(text) if text else None}
             if calls:
@@ -255,6 +263,92 @@ def chat_to_anthropic(chat: dict, model: str) -> dict:
     return {"id": "msg_" + str(chat.get("id") or uuid.uuid4().hex)[-24:], "type": "message", "role": "assistant",
             "model": model, "content": content, "stop_reason": stop, "stop_sequence": None,
             "usage": _anthropic_usage(chat)}
+
+
+# --- Anthropic's web_search server tool (2026-12-08, owner's call) ----------------------------------
+# Claude Code's WebSearch and Claude Desktop's web search send {"type": "web_search_20250305", ...}:
+# a tool Anthropic's own servers run. Upstreams here only call functions, so the gateway offers the
+# model a `web_search` function, runs each search itself (the cluster's private SearXNG, then a
+# keyless public API; cluster/web_search.py) and answers with the blocks Anthropic's API would have:
+# server_tool_use + web_search_tool_result, then the model's answer.
+SEARCH_TOOL = "web_search"
+SEARCH_MAX_USES = 8
+# Claude Code's WebSearch sub-request ("Perform a web search for the query: ..."): search at once.
+_SEARCH_REQUEST = re.compile(r"^\s*perform a web search for the query", re.I)
+
+
+def anthropic_server_search(body: dict) -> dict | None:
+    """The web_search server tool's settings, or None (not asked for, or the client has its own
+    function of that name)."""
+    tools = [t for t in (body.get("tools") or []) if isinstance(t, dict)] if isinstance(body, dict) else []
+    if any(t.get("name") == SEARCH_TOOL and t.get("type") in (None, "custom") for t in tools):
+        return None
+    for t in tools:
+        if str(t.get("type") or "").startswith("web_search_"):
+            try:
+                uses = int(t.get("max_uses") or 5)
+            except (TypeError, ValueError):
+                uses = 5
+            domains = lambda key: [str(d).lower().strip(".") for d in (t.get(key) or []) if isinstance(d, str) and d][:20]  # noqa: E731
+            return {"max_uses": max(1, min(uses, SEARCH_MAX_USES)), "allowed": domains("allowed_domains"),
+                    "blocked": domains("blocked_domains")}
+    return None
+
+
+def search_function_tool() -> dict:
+    return {"type": "function", "function": {
+        "name": SEARCH_TOOL,
+        "description": "Search the web. Returns the titles, URLs and short snippets of current pages. "
+                       "Use it for recent events or facts you are not sure of, then cite the URLs you used.",
+        "parameters": {"type": "object", "properties": {"query": {"type": "string", "description": "The search query"}},
+                       "required": ["query"]}}}
+
+
+def anthropic_search_now(body: dict) -> bool:
+    """Claude Code's dedicated WebSearch request: its last user turn asks for exactly one search."""
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    last = next((m for m in reversed(msgs or []) if isinstance(m, dict) and m.get("role") == "user"), None)
+    content = (last or {}).get("content")
+    text = content if isinstance(content, str) else _text_of(content) if isinstance(content, list) else ""
+    return bool(_SEARCH_REQUEST.search(text or ""))
+
+
+def search_blocks(tool_id: str, query: str, sources: list[dict], error: str | None = None) -> list[dict]:
+    """The two blocks Anthropic's API returns for one search."""
+    use = {"type": "server_tool_use", "id": tool_id, "name": SEARCH_TOOL, "input": {"query": query}}
+    content: list | dict = ({"type": "web_search_tool_result_error", "error_code": error} if error else
+                            [{"type": "web_search_result", "title": s.get("title") or "", "url": s["url"],
+                              "encrypted_content": "", "page_age": None} for s in sources])
+    return [use, {"type": "web_search_tool_result", "tool_use_id": tool_id, "content": content}]
+
+
+def anthropic_message_events(msg: dict, *, start: bool = True) -> list[bytes]:
+    """A finished Messages answer as the SSE events a streaming client expects."""
+    events = []
+    if start:
+        events.append(_sse("message_start", {"type": "message_start", "message": {
+            **msg, "content": [], "stop_reason": None, "usage": {"input_tokens": msg["usage"].get("input_tokens", 0),
+                                                                 "output_tokens": 0}}}))
+    for i, b in enumerate(msg["content"]):
+        t = b.get("type")
+        if t == "text":
+            events.append(_sse("content_block_start", {"type": "content_block_start", "index": i,
+                                                       "content_block": {"type": "text", "text": ""}}))
+            events.append(_sse("content_block_delta", {"type": "content_block_delta", "index": i,
+                                                       "delta": {"type": "text_delta", "text": b.get("text") or ""}}))
+        elif t in ("tool_use", "server_tool_use"):
+            events.append(_sse("content_block_start", {"type": "content_block_start", "index": i,
+                                                       "content_block": {**b, "input": {}}}))
+            events.append(_sse("content_block_delta", {"type": "content_block_delta", "index": i, "delta": {
+                "type": "input_json_delta", "partial_json": json.dumps(b.get("input") or {}, ensure_ascii=False)}}))
+        else:
+            events.append(_sse("content_block_start", {"type": "content_block_start", "index": i, "content_block": b}))
+        events.append(_sse("content_block_stop", {"type": "content_block_stop", "index": i}))
+    usage = {k: v for k, v in msg["usage"].items() if k != "input_tokens"}
+    events.append(_sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": msg["stop_reason"],
+                                                                            "stop_sequence": None}, "usage": usage}))
+    events.append(_sse("message_stop", {"type": "message_stop"}))
+    return events
 
 
 def anthropic_wants_thinking(body: dict) -> bool:

@@ -3,6 +3,10 @@ services:
   cluster:
     environment:
       SF_CLUSTER_SEARCH_URL: http://search:8080/search
+  # The gateway runs Claude's web_search server tool itself (app/gateway.py, _web_search)
+  api:
+    environment:
+      SF_CLUSTER_SEARCH_URL: http://search:8080/search
   search:
     image: ghcr.io/searxng/searxng@sha256:23482d8ecf7ddf66029479468ea04c1bb11d2b65785a17a7e629e2ffd13296ca
     profiles: [search]
