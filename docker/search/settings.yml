@@ -2,7 +2,7 @@ use_default_settings:
   engines:
     # From a server address these get blocked in turn (Google "access denied", DuckDuckGo captcha,
     # Brave rate limits); more engines keep one answering. The cluster tops up from a public API.
-    keep_only: [google, bing, brave, duckduckgo]
+    keep_only: [bing, mojeek, yahoo, wikipedia, google, duckduckgo]
 server:
   limiter: false
   image_proxy: false
