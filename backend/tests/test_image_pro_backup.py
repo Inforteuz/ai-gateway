@@ -128,3 +128,30 @@ def test_a_working_image_pro_never_touches_or(env):
 def test_upscale_keeps_the_shape_and_skips_big_pictures():
     assert _size(image_upscale.upscale_b64(_picture(1000, 750))) == ("JPEG", (2000, 1500))
     assert image_upscale.upscale_b64(_picture(1600, 900)) is None
+
+
+# --- what Pillow may parse (security audit 2026-12-09) -------------------------------------------------------------
+
+def test_upscale_reads_the_four_picture_formats():
+    for fmt in image_upscale.FORMATS:
+        big = image_upscale.upscale_b64(_picture(300, 200, fmt))
+        assert _size(big) == ("JPEG", (600, 400)), fmt
+
+
+def test_upscale_refuses_other_formats():
+    """TIFF, BMP, PDF... are not drawn pictures: Pillow's decoders for them never run on a provider's bytes."""
+    for fmt in ("TIFF", "BMP", "PDF"):
+        try:
+            image_upscale.upscale_b64(_picture(300, 200, fmt))
+        except image_upscale.UpscaleError as e:
+            assert "unreadable picture" in str(e)
+        else:
+            raise AssertionError(f"{fmt} was parsed")
+
+
+def test_api_image_pins_a_pillow_without_known_advisories():
+    import pathlib
+    import re
+    dockerfile = pathlib.Path(__file__).resolve().parents[2] / "docker" / "api" / "Dockerfile"
+    (major,) = re.findall(r"pillow==(\d+)\.", dockerfile.read_text())
+    assert int(major) >= 13     # 12.0.0 had 100 published advisories

@@ -344,6 +344,9 @@ if [ "$CADDY" = y ]; then
       cat <<EOF
 $hosts {
 	encode gzip
+	# Browsers keep to HTTPS for a year. The app sets CSP, nosniff, Referrer-Policy and X-Frame-Options
+	# itself; HSTS belongs to the TLS end, i.e. here.
+	header Strict-Transport-Security "max-age=31536000"
 	request_body {
 		max_size 30MB
 	}

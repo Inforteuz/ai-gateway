@@ -22,8 +22,9 @@ WORKDIR /app
 COPY backend/requirements.txt ./requirements.txt
 RUN pip install -r requirements.txt
 # Image Pro backup pictures are doubled in the gateway (app/image_upscale.py). Its own layer, so
-# adding it did not re-download every package on the server's slow line.
-RUN pip install pillow==12.0.0
+# adding it did not re-download every package on the server's slow line. 13.0.0: 12.0.0 had 100
+# published advisories, several of them heap overflows in its decoders (security audit 2026-12-09).
+RUN pip install pillow==13.0.0
 
 COPY backend/app ./app
 # Adapter limits/capabilities and prompt composition are the routing source of

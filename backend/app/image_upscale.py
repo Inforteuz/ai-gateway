@@ -12,6 +12,10 @@ import base64
 import io
 
 MIN_SIDE = 1600          # a picture whose longer side is at least this is already Image Pro size
+# The formats a drawn picture comes in (the same four image_types.py recognises). Pillow tries no
+# other decoder, so TIFF, PSD, EPS, PDF and the like, where most of its advisories live, never
+# parse what a provider sent (security audit 2026-12-09).
+FORMATS = ("PNG", "JPEG", "WEBP", "GIF")
 
 
 class UpscaleError(Exception):
@@ -22,7 +26,7 @@ def upscale_b64(b64: str) -> str | None:
     """The picture doubled as a JPEG (base64), or None when it is already big enough."""
     from PIL import Image, ImageFilter
     try:
-        with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
+        with Image.open(io.BytesIO(base64.b64decode(b64)), formats=FORMATS) as im:
             if max(im.size) >= MIN_SIDE:
                 return None
             rgb = im.convert("RGB")
