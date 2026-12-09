@@ -1,10 +1,15 @@
 // Portal API client. The session lives in a cookie; mutating requests carry a CSRF header.
-import { translate, translateText, getLang } from './i18n/index.jsx'
+import { translate, translateServerTemplate, translateText, getLang } from './i18n/index.jsx'
 
+/** The server's Uzbek error text in the current language: by the text itself, by its shape when
+ *  it carries values, then by the error code (backend/tests/test_error_i18n.py keeps them covered). */
 function localize(code, message) {
   const translated = translateText(message)
+  if (getLang() === 'uz' || translated !== message) return translated
+  const filled = translateServerTemplate(code, message)
+  if (filled != null) return filled
   const known = translate(`api.err.${code}`)
-  return getLang() === 'uz' || translated !== message ? translated : (known !== `api.err.${code}` ? known : message)
+  return known !== `api.err.${code}` ? known : message
 }
 
 export class ApiError extends Error {

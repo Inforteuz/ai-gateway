@@ -6,6 +6,7 @@
 import { createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import uz from './uz.js'
 import uzExtra from './uz-extra.js'
+import { fillTemplate } from './serverText.js'
 
 const DICTS = { uz: { ...uzExtra, ...uz } }
 const pending = {}
@@ -188,6 +189,16 @@ export function useT() {
 }
 
 /** Translate static/dynamic interface labels; preserve numbers, markup and unknown data. */
+/**
+ * A server error message with values in it, in the current language (`api.tpl.<code>` holds its
+ * Uzbek shape, see serverText.js). Null when the code has no shape or the message does not fit it.
+ */
+export function translateServerTemplate(code, message) {
+  const key = `api.tpl.${code}`
+  const vars = fillTemplate(DICTS[FALLBACK_LANG][key], message)
+  return vars ? translate(key, vars) : null
+}
+
 export function translateText(value, vars) {
   if (Array.isArray(value)) return value.map((item) => translateText(item, vars))
   if (typeof value !== 'string') return value

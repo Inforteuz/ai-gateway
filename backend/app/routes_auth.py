@@ -380,7 +380,7 @@ def change_password(body: PasswordIn, request: Request, user=Depends(require_use
         raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
                        "rate_limit_error", {"Retry-After": str(retry)})
     if not security.verify_password(body.current, row["password_hash"]):
-        raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
+        raise ApiError(400, "password_mismatch", "Joriy parol noto'g'ri.")
     keep = security.sha256_hex(request.cookies.get(SESSION_COOKIE, ""))
     new_hash = security.hash_password(body.new)
     with db.tx() as c:
@@ -389,7 +389,7 @@ def change_password(body: PasswordIn, request: Request, user=Depends(require_use
         updated = c.execute("UPDATE users SET password_hash=? WHERE id=? AND password_hash=?",
                             (new_hash, user["id"], row["password_hash"]))
         if not updated.rowcount:
-            raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
+            raise ApiError(400, "password_mismatch", "Joriy parol noto'g'ri.")
         password_reset.invalidate_pending(c, user["id"])
         c.execute("DELETE FROM sessions WHERE user_id=? AND id<>?", (user["id"], keep))  # sign out other devices
     return {"ok": True}

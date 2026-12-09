@@ -308,3 +308,18 @@ def test_revoked_key_cannot_be_revealed(env, monkeypatch):
     assert env.client.get(path).json()["key"] == "fixture-value"
     assert env.client.post(f"/portal/keys/{key_id}/revoke", headers=CSRF).status_code == 200
     assert env.client.get(path).status_code == 404
+
+
+def test_wrong_current_password_uses_a_translated_code(env):
+    """`wrong_password` had no api.err entry, so English and Russian pages showed the Uzbek text."""
+    import pathlib
+    current = security.new_temp_password()
+    uid = add_user(env, password=current)
+    email = env.db.scalar("SELECT email FROM users WHERE id=?", (uid,))
+    login(env.client, email, current)
+    r = env.client.post("/portal/auth/password", headers=CSRF, json={"current": "notogri-parol", "new": "yangi-parol-123"})
+    assert r.status_code == 400
+    code = r.json()["error"]["code"]
+    i18n = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src" / "i18n"
+    for lang in ("en", "ru"):
+        assert f'"api.err.{code}"' in (i18n / f"{lang}-extra.js").read_text(encoding="utf-8")
