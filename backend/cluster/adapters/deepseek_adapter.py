@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 from typing import Optional
 
 from .. import cdp
@@ -9,6 +10,41 @@ from .base_adapter import READ_TEXT_JS, BaseAIAdapter, Capabilities
 #   - Input: textarea[placeholder*="DeepSeek"]
 #   - Send button: usually an icon button — dynamic class, sending via Enter is more reliable
 #   - Response: .ds-markdown (user and assistant messages)
+
+# Source badges of a search answer. On the page they are small chips after a sentence;
+# innerText turns each into a dash and its number on lines of their own (prod 2026-12-09,
+# playground, Sable 3.5 answered by DeepSeek): "6-sentabr.-\n15" and "etgan.-\n4\n-\n5\n-".
+# A lone "-" line under text is a Markdown setext underline, so the site showed the sentence
+# before it as a large heading. Only whole lines of a dash or a 1-3 digit number go, and only
+# when they hang off the end of a line of text; code fences are left alone.
+_DASH = "[-–—−]"
+_CITE_RUN = re.compile(
+    rf"(?<=\S)[ \t]*\n?{_DASH}(?:[ \t]*\n[ \t]*\d{{1,3}}[ \t]*\n[ \t]*{_DASH})*"
+    rf"[ \t]*\n[ \t]*\d{{1,3}}(?:[ \t]*\n[ \t]*{_DASH})?[ \t]*(?=\n|$)")
+_FENCE = re.compile(r"^[ \t]*(```|~~~)", re.M)
+
+
+def strip_source_badges(text: str) -> str:
+    """Remove the text DeepSeek's source chips leave in innerText (see _CITE_RUN)."""
+    if not text or "\n" not in text:
+        return text
+    chunks, cur, fenced = [], [], False     # (is code, lines); an unclosed fence stays code
+    for line in text.split("\n"):
+        if fenced:
+            cur.append(line)
+            if _FENCE.match(line):
+                chunks.append((True, cur))
+                cur, fenced = [], False
+        elif _FENCE.match(line):
+            if cur:
+                chunks.append((False, cur))
+            cur, fenced = [line], True
+        else:
+            cur.append(line)
+    if cur:
+        chunks.append((fenced, cur))
+    return "\n".join("\n".join(lines) if code else _CITE_RUN.sub("", "\n".join(lines))
+                     for code, lines in chunks)
 
 
 class DeepSeekAdapter(BaseAIAdapter):
@@ -35,6 +71,10 @@ class DeepSeekAdapter(BaseAIAdapter):
 
     def __init__(self):
         super().__init__("deepseek")
+
+    def clean_text(self, text: str) -> str:
+        # Used for the final answer and, through partial_text, for every live piece.
+        return strip_source_badges(super().clean_text(text))
 
     def get_direct_client(self, token: Optional[str] = None):
         """Returns DeepSeekDirectClient instance."""
