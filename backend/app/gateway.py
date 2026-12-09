@@ -366,12 +366,31 @@ def estimate_prompt_tokens(body: dict) -> int:
     return tokens + count_attachments(body) * ATTACHMENT_TOKEN_COST
 
 
+def _count_of(value) -> int:
+    return value if type(value) is int and 0 <= value < 2**63 else 0
+
+
+def unbilled_cache_writes(u: dict) -> int:
+    """Prompt tokens a provider wrote to its cache but left out of prompt_tokens.
+
+    OpenAI-style usage counts cached tokens inside prompt_tokens. OmniRoute's claude/ routes
+    count cache reads there but not cache writes: a 7 170-token prompt came back as
+    prompt_tokens 12 with cache_write_tokens 7 158 (2026-12-09), and was billed as 12 tokens.
+    Writes larger than the uncached part cannot be inside prompt_tokens, so they are added."""
+    details = u.get("prompt_tokens_details") if isinstance(u.get("prompt_tokens_details"), dict) else {}
+    written = _count_of(details.get("cache_write_tokens")) or _count_of(u.get("cache_creation_input_tokens"))
+    read = (_count_of(details.get("cached_tokens")) or _count_of(u.get("cache_read_input_tokens"))
+            or _count_of(u.get("prompt_cache_hit_tokens")))
+    prompt = _count_of(u.get("prompt_tokens"))
+    return written if written > max(prompt - read, 0) else 0
+
+
 def usage_of(obj: dict | None) -> tuple[int, int] | None:
     u = (obj or {}).get("usage")
     if isinstance(u, dict) and ("prompt_tokens" in u or "completion_tokens" in u):
         values = (u.get("prompt_tokens", 0), u.get("completion_tokens", 0))
         if all(type(value) is int and 0 <= value < 2**63 for value in values):
-            return values
+            return values[0] + unbilled_cache_writes(u), values[1]
     return None
 
 
@@ -1436,6 +1455,11 @@ def _public_usage(usage: dict, ticket: "Ticket | None") -> dict:
     for k, allowed in _USAGE_DETAILS.items():
         if isinstance(usage.get(k), dict):
             out[k] = {d: v for d, v in usage[k].items() if d in allowed and type(v) is int}
+    written = unbilled_cache_writes(usage)
+    if written and "prompt_tokens" in out:
+        # Shown as billed, and as OpenAI counts it: cache writes inside prompt_tokens
+        out["prompt_tokens"] += written
+        out["total_tokens"] = out["prompt_tokens"] + out.get("completion_tokens", 0)
     if ticket is not None and "prompt_tokens" in out:
         fair = ticket.fair((out["prompt_tokens"], out.get("completion_tokens", 0)))
         if fair[0] != out["prompt_tokens"]:
