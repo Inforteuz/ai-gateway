@@ -550,7 +550,14 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
             output = it.get("output")
             if not isinstance(output, str):
                 output = _text_of(output) if isinstance(output, list) else json.dumps(output, ensure_ascii=False)
-            out.append({"role": "tool", "tool_call_id": str(it.get("call_id") or ""), "content": output or ""})
+            if not it.get("call_id"):
+                # Codex desktop adds results of its own app tools with no call (Companion Page
+                # snapshots: codex_apps_open_page, namespace "agent"). As a tool message with
+                # tool_call_id "" ChatGPT refused the whole conversation ("Invalid
+                # 'input[236].call_id': empty string", 2026-12-09) and the route went resting.
+                out.append({"role": "user", "content": f"[{it.get('name') or 'tool'} result]\n{output or ''}"})
+                continue
+            out.append({"role": "tool", "tool_call_id": str(it.get("call_id")), "content": output or ""})
         # reasoning items and server tools (web_search_call, local_shell_call...) are not forwarded
     chat: dict = {"model": body.get("model"), "messages": out, "stream": bool(body.get("stream"))}
     if body.get("max_output_tokens") is not None:

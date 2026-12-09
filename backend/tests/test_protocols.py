@@ -184,6 +184,23 @@ def test_codex_payload_translates_to_chat():
     assert chat["reasoning_effort"] == "medium" and chat["parallel_tool_calls"] is False
 
 
+def test_codex_app_tool_result_without_call_id_becomes_user_text():
+    # Codex desktop adds Companion Page snapshots as function_call_output with no call_id;
+    # a tool message with tool_call_id "" made ChatGPT refuse the whole conversation.
+    body = {**CODEX_BODY, "input": CODEX_BODY["input"][:2] + [
+        {"type": "function_call_output", "id": "fco_1", "name": "codex_apps_open_page",
+         "namespace": "agent", "output": '{"page_id":null}'},
+        {"type": "function_call_output", "name": "codex_apps_selected_page_part_1_of_1",
+         "output": [{"type": "input_text", "text": "Companion Page snapshot"}]},
+    ] + CODEX_BODY["input"][2:]}
+    chat, _ = protocols.responses_to_chat(body)
+    roles = [m["role"] for m in chat["messages"]]
+    assert roles == ["system", "system", "user", "user", "user", "assistant", "tool", "assistant", "tool", "user"]
+    assert chat["messages"][3]["content"] == '[codex_apps_open_page result]\n{"page_id":null}'
+    assert chat["messages"][4]["content"] == "[codex_apps_selected_page_part_1_of_1 result]\nCompanion Page snapshot"
+    assert all(m["tool_call_id"] for m in chat["messages"] if m["role"] == "tool")
+
+
 def test_previous_response_id_is_refused_clearly():
     try:
         protocols.responses_to_chat({**CODEX_BODY, "previous_response_id": "resp_1"})
