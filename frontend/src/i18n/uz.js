@@ -34,6 +34,12 @@ export default {
   'theme.auto': 'Tizim',
   'theme.light': "Yorug'",
   'theme.dark': "Qorong'i",
+  'season.on': "{effect}: yoniq. O'chirish uchun bosing",
+  'season.off': "{effect}: o'chiq. Yoqish uchun bosing",
+  'season.fx.winter': "Qor yog'ishi",
+  'season.fx.spring': "O'rik gullari",
+  'season.fx.summer': "Yoz nurlari",
+  'season.fx.autumn': "Chinor barglari",
 
   'lang.label': 'Til',
   'lang.name.uz': "O'zbekcha",

@@ -34,6 +34,12 @@ export default {
   'theme.auto': 'Системная',
   'theme.light': 'Светлая',
   'theme.dark': 'Тёмная',
+  'season.on': "{effect}: включено. Нажмите, чтобы выключить",
+  'season.off': "{effect}: выключено. Нажмите, чтобы включить",
+  'season.fx.winter': "Снегопад",
+  'season.fx.spring': "Цветы урюка",
+  'season.fx.summer': "Летние блики",
+  'season.fx.autumn': "Листья чинары",
 
   'lang.label': 'Язык',
   'lang.name.uz': "O'zbekcha",

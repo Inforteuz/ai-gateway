@@ -4218,3 +4218,114 @@ html .cmp-warn > :first-child { font-family: var(--font-display); }
   .logins__ip { grid-area: ip; }
   .logins__ua { grid-area: ua; text-align: right; }
 }
+
+/* ============================================================================
+   SEASONS — season.js writes <html data-season> from the date in Tashkent.
+   The falling layer (components/SeasonSky.jsx) reads --season-p1..3, the
+   toggle uses --season-ink, the hero takes --season-glow, and the hero
+   receipt wears components/SeasonOrnament.jsx.
+   ============================================================================ */
+:root {
+  --season-p1: #8fb0cc;
+  --season-p2: #bcd3e6;
+  --season-p3: #6f97bd;
+  --season-ink: #3f78ad;
+  --season-glow: rgba(120, 175, 235, 0.18);
+  --snow: #ffffff;
+  --snow-shade: #c3d8ec;
+  --blossom: #f8bccd;
+  --blossom-deep: #e07c9b;
+  --blossom-heart: #b8476d;
+  --branch: #6e4b3a;
+  --chinor-amber: #e0892b;
+  --chinor-rust: #b9532a;
+  --chinor-vein: rgba(80, 36, 10, 0.42);
+}
+:root[data-season='spring'] {
+  --season-p1: #f4a7bb; --season-p2: #ffd3df; --season-p3: #ea8ba6;
+  --season-ink: #c0456c; --season-glow: rgba(244, 167, 187, 0.2);
+}
+:root[data-season='summer'] {
+  --season-p1: #f2b53b; --season-p2: #ffd98a; --season-p3: #ee9b2f;
+  --season-ink: #a36600; --season-glow: rgba(242, 181, 59, 0.18);
+}
+:root[data-season='autumn'] {
+  --season-p1: #d9782b; --season-p2: #e9a53f; --season-p3: #b5502a;
+  --season-ink: #ad4f1a; --season-glow: rgba(217, 120, 43, 0.18);
+}
+/* Dark: snow turns white, inks get lighter. Same values in both dark switches. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light'])[data-season='winter'] {
+    --season-p1: #ffffff; --season-p2: #dcecff; --season-p3: #b9d6f3;
+    --season-ink: #9fd0ff; --season-glow: rgba(110, 170, 240, 0.15); --snow-shade: #a9c6e2;
+  }
+  :root:not([data-theme='light'])[data-season='spring'] { --season-p2: #ffe4ec; --season-ink: #f6a5bd; --season-glow: rgba(240, 150, 180, 0.14); }
+  :root:not([data-theme='light'])[data-season='summer'] { --season-ink: #f2c14e; --season-glow: rgba(242, 181, 59, 0.12); }
+  :root:not([data-theme='light'])[data-season='autumn'] { --season-ink: #eb9a4c; --season-glow: rgba(217, 120, 43, 0.14); }
+}
+:root[data-theme='dark'][data-season='winter'] {
+  --season-p1: #ffffff; --season-p2: #dcecff; --season-p3: #b9d6f3;
+  --season-ink: #9fd0ff; --season-glow: rgba(110, 170, 240, 0.15); --snow-shade: #a9c6e2;
+}
+:root[data-theme='dark'][data-season='spring'] { --season-p2: #ffe4ec; --season-ink: #f6a5bd; --season-glow: rgba(240, 150, 180, 0.14); }
+:root[data-theme='dark'][data-season='summer'] { --season-ink: #f2c14e; --season-glow: rgba(242, 181, 59, 0.12); }
+:root[data-theme='dark'][data-season='autumn'] { --season-ink: #eb9a4c; --season-glow: rgba(217, 120, 43, 0.14); }
+
+.season-sky {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  z-index: 15; /* under the sticky bars (20+), dialogs and toasts */
+  pointer-events: none;
+  opacity: 0; transition: opacity 0.8s ease;
+}
+.season-sky.is-on { opacity: 1; }
+@media print { .season-sky, .season-ornament { display: none; } }
+
+.season-toggle.is-on { color: var(--season-ink); }
+.season-toggle.is-on:hover { color: var(--season-ink); }
+
+/* The season's light over the hero, beside the green floor glow */
+.hero-stage::before {
+  background:
+    radial-gradient(ellipse 55% 60% at 82% -6%, var(--season-glow), transparent 70%),
+    radial-gradient(ellipse 80% 50% at 50% 100%, var(--primary-wash), transparent 70%);
+  opacity: 0.9;
+}
+
+/* ---------- what the season leaves on the hero receipt ---------- */
+.hero-receipt .season-ornament { position: absolute; z-index: 3; pointer-events: none; overflow: visible; }
+
+.season-ornament--snow {
+  top: -22px; left: -7px; width: calc(100% + 14px); height: 34px;
+  transform: rotate(1.2deg); transform-origin: 50% 100%;
+  filter: drop-shadow(0 2px 2px rgba(40, 70, 110, 0.2));
+}
+.snow-body { fill: var(--snow); }
+.snow-shade { fill: var(--snow-shade); opacity: 0.7; }
+.snow-shine { fill: none; stroke: var(--snow-shade); stroke-width: 1.3; stroke-linecap: round; opacity: 0.8; }
+
+.season-ornament--sprig {
+  top: -46px; right: -20px; width: 136px; height: 100px;
+  filter: drop-shadow(0 6px 8px rgba(110, 40, 60, 0.18));
+}
+.sprig-branch { fill: none; stroke: var(--branch); stroke-width: 3; stroke-linecap: round; }
+.blossom-petals ellipse { fill: var(--blossom); stroke: var(--blossom-deep); stroke-width: 0.8; }
+.blossom-heart, .sprig-bud { fill: var(--blossom-heart); }
+
+.season-ornament--leaves {
+  top: -42px; left: -36px; width: 126px; height: 88px;
+  filter: drop-shadow(0 6px 8px rgba(60, 25, 5, 0.25));
+}
+.chinor--amber .chinor-blade { fill: var(--chinor-amber); }
+.chinor--rust .chinor-blade { fill: var(--chinor-rust); }
+.chinor-vein { fill: none; stroke: var(--chinor-vein); stroke-width: 0.7; stroke-linecap: round; }
+
+/* Summer leaves nothing on the paper; it only warms its corner */
+:root[data-season='summer'] .hero-receipt .receipt {
+  background-image: radial-gradient(120% 60% at 100% 0%, rgba(255, 196, 80, 0.22), transparent 60%);
+}
+
+@media (max-width: 980px) {
+  .season-ornament--snow { transform: none; }
+  .season-ornament--sprig { right: -12px; }
+  .season-ornament--leaves { left: -10px; }
+}

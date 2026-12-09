@@ -5,6 +5,7 @@ import { useAuth, useSite } from '../auth.js'
 import { useT } from '../i18n/index.jsx'
 import { LangSwitch, Logo, ThemeToggle } from './ui.jsx'
 import { IconArrowRight, IconMenu, IconX } from './icons.jsx'
+import SeasonToggle from './SeasonToggle.jsx'
 
 /** Floating top bar from the mockup. Same on public pages and in the panel. */
 export default function TopBar() {
@@ -46,6 +47,7 @@ export default function TopBar() {
             {open ? <IconX width="18" height="18" /> : <IconMenu width="18" height="18" />}
           </button>
           <LangSwitch />
+          <SeasonToggle />
           <ThemeToggle />
           {user
             ? (inPanel

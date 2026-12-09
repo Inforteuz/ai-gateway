@@ -1,3 +1,4 @@
+import SeasonOrnament from '../components/SeasonOrnament.jsx'
 import { useState } from 'react'
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
 import { Link } from 'react-router-dom'
@@ -283,6 +284,7 @@ export default function Landing() {
               </div>
               {/* The product's own proof: what that request costs, in so'm, as a receipt */}
               <div className="hero-receipt">
+                <SeasonOrnament />
                 <DemoReceipt priceIn={receiptModel.price_in_per_1m} priceOut={receiptModel.price_out_per_1m} model={receiptModel.id} free={freeMode} />
               </div>
             </div>

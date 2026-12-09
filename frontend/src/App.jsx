@@ -7,6 +7,7 @@ import { normalizeSite } from './site.js'
 import { LangProvider, setUsdRate } from './i18n/index.jsx'
 import { BrandLoader, ToastProvider } from './components/ui.jsx'
 import UpdateBanner from './components/UpdateBanner.jsx'
+import SeasonSky from './components/SeasonSky.jsx'
 import { TermsGate } from './components/TermsDialog.jsx'
 const AdminUsage = lazy(() => import('./pages/admin/Usage.jsx'))
 const Shell = lazy(() => import('./pages/Shell.jsx'))
@@ -92,6 +93,7 @@ export default function App() {
       <LangProvider defaultLang={auth.site.default_lang} accountCurrency={auth.user?.currency}>
       <ToastProvider>
         <UpdateBanner />
+        <SeasonSky />
         <Suspense fallback={<RouteLoading />}>
         <Routes>
           <Route element={<PublicLayout />}>

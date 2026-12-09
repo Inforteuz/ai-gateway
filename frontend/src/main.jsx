@@ -6,9 +6,11 @@ import './styles.css'
 import './console.css'
 import './landing.css'
 import { initTheme } from './theme.js'
+import { initSeason } from './season.js'
 import { captureReferral } from './referral.js'
 
 initTheme()
+initSeason()
 captureReferral()
 
 createRoot(document.getElementById('root')).render(

@@ -34,6 +34,12 @@ export default {
   'theme.auto': 'System',
   'theme.light': 'Light',
   'theme.dark': 'Dark',
+  'season.on': "{effect}: on. Click to turn off",
+  'season.off': "{effect}: off. Click to turn on",
+  'season.fx.winter': "Snowfall",
+  'season.fx.spring': "Apricot blossom",
+  'season.fx.summer': "Summer light",
+  'season.fx.autumn': "Plane-tree leaves",
 
   'lang.label': 'Language',
   'lang.name.uz': "O'zbekcha",

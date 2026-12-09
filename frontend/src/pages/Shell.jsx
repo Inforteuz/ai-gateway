@@ -14,6 +14,7 @@ import SupportAlerts from '../components/SupportAlerts.jsx'
 import MediaAlerts from '../components/MediaAlerts.jsx'
 import { useMediaActivity } from '../mediaActivity.js'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
+import SeasonToggle from '../components/SeasonToggle.jsx'
 import {
   IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
   IconChat, IconGift, IconHeadset, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
@@ -202,6 +203,7 @@ export default function Shell() {
             )}
             <CurrencySwitch className="cur-switch--top" />
             <LangSwitch />
+            <SeasonToggle />
             <NotificationBell />
             <UserMenu user={user} />
           </div>
