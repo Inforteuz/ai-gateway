@@ -16,6 +16,7 @@ model's. Long silences become `ping` events instead.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -357,6 +358,31 @@ def anthropic_wants_thinking(body: dict) -> bool:
     return isinstance(thinking, dict) and thinking.get("type") in ("enabled", "adaptive")
 
 
+class ToolCallIndex:
+    """Which call a streamed tool_calls delta belongs to. OpenAI deltas carry "index"; Google's
+    OpenAI-compatible API sends each parallel call whole, in its own chunk, without one. Read
+    as index 0, two calls merged into '{"city":"Paris"}{"city":"Tokyo"}' (2026-12-09). Without
+    an index, a new id starts the next call and a delta with no id continues the last one."""
+
+    def __init__(self):
+        self.ids: dict[str, int] = {}
+        self.last = -1
+
+    def index(self, tc: dict, position: int = 0) -> int:
+        if isinstance(tc.get("index"), int):
+            i = tc["index"]
+        elif tc.get("id"):
+            i = self.ids.get(tc["id"])
+            if i is None:
+                i = self.last + 1 if self.last >= 0 else position
+        else:
+            i = self.last if self.last >= 0 else position
+        if tc.get("id"):
+            self.ids.setdefault(tc["id"], i)
+        self.last = max(self.last, i)
+        return i
+
+
 class AnthropicStream:
     """Chat completion SSE data objects in, Anthropic Messages SSE events out."""
 
@@ -369,6 +395,7 @@ class AnthropicStream:
         self.started = False
         self.open: tuple[str, Any] | None = None
         self.tools: dict[int, dict] = {}
+        self.indexer = ToolCallIndex()
         self.index = -1
         self.stop = "end_turn"
         self.usage = {"input_tokens": 0, "output_tokens": 0}
@@ -433,7 +460,7 @@ class AnthropicStream:
                 fn = tc.get("function") or {}
                 # Chat providers can interleave arguments of different calls. A
                 # Messages client needs one contiguous, complete block per call.
-                call = self.tools.setdefault(tc.get("index", position), {"id": None, "name": "", "args": []})
+                call = self.tools.setdefault(self.indexer.index(tc, position), {"id": None, "name": "", "args": []})
                 if tc.get("id"):
                     call["id"] = tc["id"]
                 if fn.get("name") and fn["name"] != call["name"]:
@@ -494,8 +521,48 @@ def anthropic_error(status: int, message: str, code: str | None = None) -> dict:
 # =============================================================================================
 # OpenAI Responses
 # =============================================================================================
+class ToolNames(set):
+    """The chat names of `custom` (free-text input) tools, plus `namespaces`: chat name ->
+    (namespace, name) for tools Codex sent inside a namespace, so a call goes back to Codex
+    under its own namespace."""
+
+    def __init__(self, names=()):
+        super().__init__(names)
+        self.namespaces: dict[str, tuple[str, str]] = {}
+
+
+_CHAT_NAME_BAD = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def _chat_tool_name(namespace: str | None, name: str) -> str:
+    """Codex's "functions" namespace holds top-level tools: bare names. Any other namespace
+    (mcp__node_repl, collaboration, ...) is prefixed, since two namespaces can both have a "js".
+    Chat tool names allow [A-Za-z0-9_-] and 64 characters."""
+    if not namespace or namespace == "functions":
+        return name
+    full = _CHAT_NAME_BAD.sub("_", f"{namespace}__{name}")
+    if len(full) <= 64:
+        return full
+    return full[:55] + "_" + hashlib.sha1(full.encode()).hexdigest()[:8]
+
+
+def _flat_tools(tools, namespace: str | None = None):
+    """(namespace, tool) for every tool, namespaces unwrapped at any depth."""
+    for t in tools or []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("type") == "namespace" and isinstance(t.get("tools"), list):
+            yield from _flat_tools(t["tools"], t.get("name") or namespace)
+        else:
+            yield namespace, t
+
+
 def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
-    """Returns the chat body and the names of `custom` (free-text input) tools."""
+    """Returns the chat body and the names of `custom` (free-text input) tools (a ToolNames).
+
+    Codex sends tools at the top level and, in code mode (gpt-6.x, 2026-12), also as an
+    "additional_tools" input item, grouped in namespaces. Both are read: before, a Codex
+    session on gpt-6.1-sol reached the model with no tools at all ("I can't write files")."""
     if body.get("previous_response_id"):
         raise BadRequest("previous_response_id is not supported: send the whole conversation in `input` (store=false).")
     out: list[dict] = []
@@ -508,7 +575,15 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
         raise BadRequest("`input` must be a string or a non-empty list.")
     if _native_compaction(items) or _native_compaction(body.get("context_management")):
         raise BadRequest(_CLIENT_COMPACTION)
-    custom: set[str] = {t["name"] for t in body.get("tools") or [] if isinstance(t, dict) and t.get("type") == "custom" and t.get("name")}
+    declared = list(_flat_tools(body.get("tools")))
+    for it in items:
+        if isinstance(it, dict) and it.get("type") == "additional_tools":
+            declared += list(_flat_tools(it.get("tools")))
+    custom = ToolNames(_chat_tool_name(ns, t["name"]) for ns, t in declared
+                       if t.get("type") == "custom" and t.get("name"))
+    for ns, t in declared:
+        if t.get("name") and ns and ns != "functions":
+            custom.namespaces[_chat_tool_name(ns, t["name"])] = (ns, t["name"])
 
     def assistant_with_calls() -> dict:
         if out and out[-1]["role"] == "assistant" and "tool_calls" in out[-1]:
@@ -544,8 +619,9 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
                 out.append({"role": "user", "content": "\n".join(x["text"] for x in parts) if only_text else parts})
         elif t in ("function_call", "custom_tool_call"):
             args = it.get("arguments") if t == "function_call" else json.dumps({"input": it.get("input") or ""}, ensure_ascii=False)
+            name = _chat_tool_name(it.get("namespace"), str(it.get("name") or ""))
             assistant_with_calls()["tool_calls"].append({"id": str(it.get("call_id") or it.get("id") or _id("call")), "type": "function",
-                                                         "function": {"name": str(it.get("name") or ""), "arguments": args or "{}"}})
+                                                         "function": {"name": name, "arguments": args or "{}"}})
         elif t in ("function_call_output", "custom_tool_call_output"):
             output = it.get("output")
             if not isinstance(output, str):
@@ -569,15 +645,26 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
     if effort:
         chat["reasoning_effort"] = {"minimal": "low", "xhigh": "high"}.get(effort, effort)
     tools = []
-    for t in body.get("tools") or []:
-        if not isinstance(t, dict) or not t.get("name"):
+    seen: set[str] = set()
+    for ns, t in declared:
+        if not t.get("name") or t.get("type") not in ("function", "custom"):
+            continue      # web_search and other server tools are not forwarded
+        name = _chat_tool_name(ns, t["name"])
+        if name in seen:
             continue
+        seen.add(name)
         if t.get("type") == "function":
-            tools.append({"type": "function", "function": {"name": t["name"], "description": t.get("description") or "",
+            tools.append({"type": "function", "function": {"name": name, "description": t.get("description") or "",
                                                            "parameters": t.get("parameters") or {"type": "object", "properties": {}}}})
-        elif t.get("type") == "custom":
-            # Free-text tools (Codex's apply_patch): one string argument carries the text
-            tools.append({"type": "function", "function": {"name": t["name"], "description": t.get("description") or "",
+        else:
+            # Free-text tools (Codex's apply_patch, code mode's exec): one string argument carries
+            # the text. The grammar goes into the description: without it DeepSeek and Gemini
+            # wrote unified diffs ("--- /dev/null") instead of "*** Begin Patch".
+            description = t.get("description") or ""
+            fmt = t.get("format") if isinstance(t.get("format"), dict) else {}
+            if fmt.get("type") == "grammar" and fmt.get("definition"):
+                description += f"\n\nThe input must match this {fmt.get('syntax') or ''} grammar:\n{fmt['definition']}"
+            tools.append({"type": "function", "function": {"name": name, "description": description,
                                                            "parameters": {"type": "object", "properties": {
                                                                "input": {"type": "string", "description": "The complete input text for the tool."}},
                                                                "required": ["input"]}}})
@@ -594,13 +681,19 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
 
 
 def _call_item(call_id: str, name: str, args: str, custom: set[str], status: str = "completed") -> dict:
+    """name is the chat name; a namespaced tool goes back as its own name plus "namespace"."""
     if name in custom:
         try:
             text = json.loads(args or "{}").get("input", "")
         except (ValueError, AttributeError):
             text = args or ""
-        return {"type": "custom_tool_call", "id": _id("ctc"), "call_id": call_id, "name": name, "input": text, "status": status}
-    return {"type": "function_call", "id": _id("fc"), "call_id": call_id, "name": name, "arguments": args or "{}", "status": status}
+        item = {"type": "custom_tool_call", "id": _id("ctc"), "call_id": call_id, "name": name, "input": text, "status": status}
+    else:
+        item = {"type": "function_call", "id": _id("fc"), "call_id": call_id, "name": name, "arguments": args or "{}", "status": status}
+    owner = getattr(custom, "namespaces", {}).get(name)
+    if owner:
+        item["namespace"], item["name"] = owner
+    return item
 
 
 def _response_shell(resp_id: str, model: str, status: str, output: list, usage: tuple[int, int] | None, created: int,
@@ -650,7 +743,8 @@ class ResponsesStream:
         self.started = False
         self.output: list[dict] = []
         self.text_item: dict | None = None
-        self.calls: dict[int, dict] = {}       # chat tool index -> {"item", "output_index", "args"}
+        self.calls: dict[int, dict] = {}       # chat tool index -> {"item", "output_index", "args", "name"}
+        self.indexer = ToolCallIndex()
         self.usage = (0, 0)
         self.cache = {}
         self.cut = False                       # finish_reason "length": the answer hit max_output_tokens
@@ -711,13 +805,13 @@ class ResponsesStream:
                 out.append(self._ev("response.output_text.delta", item_id=self.text_item["id"],
                                     output_index=self.output.index(self.text_item), content_index=0, delta=d["content"]))
             for tc in d.get("tool_calls") or []:
-                i = tc.get("index", 0)
+                i = self.indexer.index(tc)
                 fn = tc.get("function") or {}
                 if i not in self.calls:
                     out += self._close_text()
                     item = _call_item(tc.get("id") or _id("call"), fn.get("name") or "", "", self.custom, status="in_progress")
                     self.output.append(item)
-                    self.calls[i] = {"item": item, "output_index": len(self.output) - 1, "args": ""}
+                    self.calls[i] = {"item": item, "output_index": len(self.output) - 1, "args": "", "name": fn.get("name") or ""}
                     out.append(self._ev("response.output_item.added", output_index=len(self.output) - 1, item=item))
                 if fn.get("arguments"):
                     self.calls[i]["args"] += fn["arguments"]
@@ -734,7 +828,7 @@ class ResponsesStream:
         self.done = True
         out = self._start() + self._close_text()
         for c in self.calls.values():
-            done = _call_item(c["item"]["call_id"], c["item"]["name"], c["args"], self.custom,
+            done = _call_item(c["item"]["call_id"], c["name"], c["args"], self.custom,
                               status="incomplete" if self.cut else "completed")
             done["id"] = c["item"]["id"]
             self.output[c["output_index"]] = done

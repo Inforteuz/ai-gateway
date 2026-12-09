@@ -1493,6 +1493,33 @@ async def _image_pro_size(resp: httpx.Response) -> httpx.Response:
 # never tried. The cluster has its own stand-in inside the stream, local models their own guard.
 PEEK_PROVIDERS = ("omni", "pool", "external")
 
+# Gemini 3 refuses a replayed tool call without the thought signature it issued ("The model
+# rejected the request.", 400 in ~1 s on every second turn, 2026-12-09). Claude Code and Codex
+# cannot carry one back through Messages or Responses; Google accepts this documented stand-in.
+GEMINI_SKIP_SIGNATURE = "skip_thought_signature_validator"
+
+
+def gemini_signed(messages):
+    """messages with a thought signature on every assistant tool call that has none."""
+    if not isinstance(messages, list):
+        return messages
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls") if isinstance(m, dict) and m.get("role") == "assistant" else None
+        if isinstance(calls, list):
+            signed = []
+            for c in calls:
+                extra = c.get("extra_content") if isinstance(c, dict) else None
+                google = extra.get("google") if isinstance(extra, dict) else None
+                if isinstance(c, dict) and not (isinstance(google, dict) and google.get("thought_signature")):
+                    extra = extra if isinstance(extra, dict) else {}
+                    google = google if isinstance(google, dict) else {}
+                    c = {**c, "extra_content": {**extra, "google": {**google, "thought_signature": GEMINI_SKIP_SIGNATURE}}}
+                signed.append(c)
+            m = {**m, "tool_calls": signed}
+        out.append(m)
+    return out
+
 
 def _has_output(obj: dict) -> bool:
     """True once a stream chunk carries the model's own words, reasoning, a tool call or an end."""
@@ -1730,6 +1757,9 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
 
         if model["refine"] and endpoint == "chat/completions":
             return await _execute_refined(state, ticket, body, payload, model, max_out, stream, settings, (client, base, headers))
+
+        if model["provider"] == "pool" and endpoint == "chat/completions" and "gemini" in str(payload.get("model") or "").lower():
+            payload["messages"] = gemini_signed(payload.get("messages"))
 
         wants_usage = bool((body.get("stream_options") or {}).get("include_usage")) if stream else False
         if stream and (model["provider"] in ("local", "pool", "omni") or cache_mode is not None):
@@ -2066,6 +2096,17 @@ def _held_text(shield, meta: dict, public_model: str) -> list[bytes]:
             for idx, delta in shield.pending().items()]
 
 
+def _estimated_usage_chunk(meta: dict, public_model: str, ticket: Ticket, chars: int) -> bytes:
+    """A usage chunk from our own estimate, for a stream whose upstream sent none (the Gemini
+    web-account path, 2026-12-09). Clients that asked for usage got none; Codex read 0 tokens
+    and never compacted its context."""
+    ct = max(1, math.ceil(chars / CHARS_PER_TOKEN_EST))
+    pt = min(ticket.est_prompt, ticket.prompt_cap or ticket.est_prompt)
+    chunk = {"id": meta.get("id") or "chatcmpl-sf", "object": "chat.completion.chunk", "created": meta.get("created") or int(time.time()),
+             "model": public_model, "choices": [], "usage": {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}}
+    return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode()
+
+
 async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants_usage: bool, public_model: str):
     usage: tuple[int, int] | None = None
     chars = 0
@@ -2080,6 +2121,7 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
     saw_done = False
     finished_choices = set()
     seen_choices = set()
+    call_index: dict[int, protocols.ToolCallIndex] = {}   # choice -> which call an index-less delta continues
     local = ticket.attribution.get("provider") == "local"
     budget = local_guard.Budget(ticket.state.config.local_reasoning_seconds) if local else None
     shield = identity_guard.StreamGuard(ticket.shown_name, ticket.probe) if ticket.shown_name else None
@@ -2101,6 +2143,8 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
                     elif error in (None, "fallback_model") and chars == 0:
                         error = "stream_incomplete"
                         yield b'data: {"error":{"message":"The model returned no reply.","type":"server_error","code":"stream_incomplete"}}\n\n'
+                    elif wants_usage and usage is None:
+                        yield _estimated_usage_chunk(meta, public_model, ticket, chars)
                     yield b"data: [DONE]\n\n"
                     break
                 if payload and payload != "[DONE]":
@@ -2151,9 +2195,19 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
                                 if text:
                                     tails[kind] = (tails[kind] + text)[-loops.TAIL:]
                                     since_check += len(text)
-                            for tc in d.get("tool_calls") or []:       # function calls cost tokens too: count them
+                            for position, tc in enumerate(d.get("tool_calls") or []):   # function calls cost tokens too: count them
+                                if not isinstance(tc, dict):
+                                    continue
+                                i = call_index.setdefault(idx, protocols.ToolCallIndex()).index(tc, position)
+                                if not isinstance(tc.get("index"), int):
+                                    # Google's OpenAI-compatible API sends parallel calls whole, one per
+                                    # chunk, with no "index": OpenAI SDKs need it, and read as 0 the
+                                    # calls merged into one broken argument string (2026-12-09).
+                                    tc["index"] = i
                                 fn = tc.get("function") or {}
                                 chars += len(fn.get("name") or "") + len(str(fn.get("arguments") or ""))
+                            if ch.get("finish_reason") == "stop" and idx in call_index:
+                                ch["finish_reason"] = "tool_calls"   # Gemini ends a tool call turn with "stop"
                         # Hide the "usage" chunk we added for billing unless the client asked for it.
                         if not wants_usage and not obj.get("choices") and obj.get("usage"):
                             skip_blank = True
@@ -2182,11 +2236,8 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
                                   "model": public_model, "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
                     yield f"\ndata: {json.dumps(done_chunk, ensure_ascii=False)}\n\n".encode()
                     if wants_usage:
-                        ct = max(1, math.ceil(chars / CHARS_PER_TOKEN_EST))
-                        u = {"id": done_chunk["id"], "object": "chat.completion.chunk", "created": done_chunk["created"], "model": public_model, "choices": [],
-                             "usage": {"prompt_tokens": (pt := min(ticket.est_prompt, ticket.prompt_cap or ticket.est_prompt)),
-                                       "completion_tokens": ct, "total_tokens": pt + ct}}
-                        yield f"data: {json.dumps(u, ensure_ascii=False)}\n\n".encode()
+                        yield _estimated_usage_chunk({**meta, "id": done_chunk["id"], "created": done_chunk["created"]},
+                                                     public_model, ticket, chars)
                     yield b"data: [DONE]\n\n"
                     break
             if time.monotonic() - started > ticket.state.config.max_stream_seconds:
@@ -2200,6 +2251,8 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
             for held in _held_text(shield, meta, public_model):
                 yield held
             if chars and seen_choices and seen_choices.issubset(finished_choices):
+                if wants_usage and usage is None:
+                    yield _estimated_usage_chunk(meta, public_model, ticket, chars)
                 yield b"data: [DONE]\n\n"
             else:
                 error = "stream_incomplete"
