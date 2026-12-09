@@ -25,6 +25,14 @@ class CodeIn(BaseModel):
     code: str = Field(min_length=4, max_length=20)
 
 
+class SetupIn(BaseModel):
+    password: str = Field(default="", max_length=200)
+
+
+# Password tries when turning two-step sign-in on, per account in the auth limiter's window.
+MAX_SETUP_PASSWORD_TRIES = 10
+
+
 def _row(db: Database, user_id: int):
     return db.one("SELECT id, email, password_hash, totp_secret, totp_pending, totp_enabled_at, totp_recovery"
                   " FROM users WHERE id=?", (user_id,))
@@ -47,10 +55,23 @@ def state(user=Depends(require_user), db: Database = Depends(get_db)):
 
 
 @router.post("/2fa/setup")
-def setup(user=Depends(require_user), db: Database = Depends(get_db)):
+def setup(request: Request, body: SetupIn | None = None, user=Depends(require_user), db: Database = Depends(get_db)):
     row = _row(db, user["id"])
     if login_guard.totp_on(row):
         raise ApiError(400, "totp_already_on", "Ikki bosqichli kirish allaqachon yoqilgan.")
+    # A stolen session alone must not turn two-step sign-in on with the thief's phone and lock the owner
+    # out (security audit 2026-12-09): an account with a password confirms it first. Accounts that only
+    # sign in with Google or Telegram have no password to ask for.
+    if security.has_password(row["password_hash"]):
+        ok, retry = request.app.state.auth_limiter.allow(("totp-setup-pw", user["id"]), MAX_SETUP_PASSWORD_TRIES)
+        if not ok:
+            raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
+                           "rate_limit_error", {"Retry-After": str(retry)})
+        password = body.password if body else ""
+        if not password:
+            raise ApiError(400, "password_required", "Joriy parolni kiriting.")
+        if not security.verify_password(password, row["password_hash"]):
+            raise ApiError(400, "password_mismatch", "Joriy parol noto'g'ri.")
     secret = totp.new_secret()
     with db.tx() as c:
         c.execute("UPDATE users SET totp_pending=? WHERE id=?", (f"{now()}|{login_guard.seal(secret)}", user["id"]))

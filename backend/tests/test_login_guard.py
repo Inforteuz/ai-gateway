@@ -23,7 +23,7 @@ def _me(client):
 
 def _enable_totp(env, email="a@test.uz"):
     assert _login(env.client, email).json()["user"]
-    setup = env.client.post("/portal/account/security/2fa/setup", headers=CSRF).json()
+    setup = env.client.post("/portal/account/security/2fa/setup", headers=CSRF, json={"password": "parol-12345"}).json()
     assert setup["uri"].startswith("otpauth://totp/") and "<svg" in setup["qr_svg"]
     r = env.client.post("/portal/account/security/2fa/enable", headers=CSRF,
                         json={"code": totp.code_at(setup["secret"])})
@@ -255,3 +255,40 @@ def test_admin_changes_email_and_tests_mail_to_any_address(env, outbox):
     assert r.status_code == 200 and r.json()["to"] == "owner@gmail.com" and outbox[-1][0] == "owner@gmail.com"
     r = env.client.post("/portal/admin/settings/mail-test", headers=CSRF, json={})
     assert r.json()["to"] == "boss@test.uz"
+
+
+# --- turning two-step sign-in on needs the password (security audit 2026-12-09) --------------------------------
+
+def test_totp_setup_asks_for_the_current_password(env):
+    add_user(env, "a@test.uz")
+    assert _login(env.client, "a@test.uz").json()["user"]
+    url = "/portal/account/security/2fa/setup"
+    r = env.client.post(url, headers=CSRF)
+    assert r.status_code == 400 and r.json()["error"]["code"] == "password_required"
+    r = env.client.post(url, headers=CSRF, json={"password": "notogri-parol"})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "password_mismatch"
+    assert env.db.scalar("SELECT totp_pending FROM users WHERE email='a@test.uz'", default=None) is None
+    r = env.client.post(url, headers=CSRF, json={"password": "parol-12345"})
+    assert r.status_code == 200 and r.json()["secret"]
+
+
+def test_totp_setup_password_tries_are_limited(env):
+    from app.routes_security import MAX_SETUP_PASSWORD_TRIES
+    add_user(env, "a@test.uz")
+    assert _login(env.client, "a@test.uz").json()["user"]
+    url = "/portal/account/security/2fa/setup"
+    codes = [env.client.post(url, headers=CSRF, json={"password": "notogri"}).status_code
+             for _ in range(MAX_SETUP_PASSWORD_TRIES + 1)]
+    assert codes[:-1] == [400] * MAX_SETUP_PASSWORD_TRIES and codes[-1] == 429
+    r = env.client.post(url, headers=CSRF, json={"password": "parol-12345"})
+    assert r.status_code == 429     # the right password waits out the window too
+
+
+def test_totp_setup_without_a_password_on_the_account(env):
+    """Google / Telegram accounts have no password to ask for."""
+    uid = add_user(env, "a@test.uz")
+    assert _login(env.client, "a@test.uz").json()["user"]
+    with env.db.tx() as c:
+        c.execute("UPDATE users SET password_hash='' WHERE id=?", (uid,))
+    r = env.client.post("/portal/account/security/2fa/setup", headers=CSRF)
+    assert r.status_code == 200 and r.json()["secret"]

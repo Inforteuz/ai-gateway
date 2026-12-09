@@ -4,7 +4,10 @@ Flow (owner's design, 2026-12-05):
   1. A person opens the bot. A site account that signed in with Telegram (`users.telegram_id`) is
      recognised at once. Google / password accounts press "Pay via the bot" on the Billing page, which
      gives a one-time `t.me/<bot>?start=<token>` link (15 minutes, single use, only its hash is stored);
-     /start <token> writes the Telegram id into the account. A stranger may open an account right in
+     /start <token> asks "Link this Telegram to a***@x?" and only the "Yes" button writes the Telegram id
+     into the account (security audit 2026-12-09: someone could send their own link to a person whose
+     Telegram is not linked yet, and that person's top-ups and Telegram sign-ins would land in the
+     sender's account). A stranger may open an account right in
      the bot — WITHOUT the signup bonus: the bot sees no IP address, so the one-bonus-per-IP rule
      (`abuse.signup_bonus`) could not hold there.
   2. "Top up" -> the amount -> a `topup_requests` row (`topups.create`, the same as the site form) and
@@ -45,7 +48,8 @@ log = logging.getLogger("paybot")
 LINK_TTL = 15 * 60
 LINKS_PER_HOUR = 10
 START_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
-CALLBACK_RE = re.compile(r"^paybot:(register|topup|amt:\d{1,9})$")
+CALLBACK_RE = re.compile(r"^paybot:(register|topup|link_yes|link_no|amt:\d{1,9})$")
+LINK_STATE = "link:"         # paybot_state.state while a link waits for "Yes": link:<sha256 of the token>
 PRESETS = (50_000, 100_000, 250_000, 500_000)   # so'm, the same as the old site form
 MAX_AMOUNT_SOM = 100_000_000
 FOLLOW_UP = 24 * 3600        # how long after a request was resolved the chat about it stays open
@@ -88,6 +92,19 @@ T: dict[str, dict[str, str]] = {
     "registration_closed": {
         "uz": "Ro'yxatdan o'tish hozircha yopiq.", "ru": "Регистрация сейчас закрыта.",
         "en": "Sign-up is closed for now."},
+    "link_confirm": {
+        "uz": "Bu Telegram {email} akkauntiga ulansinmi?\n\nUlangandan keyin shu Telegram orqali saytga kirasiz va "
+              "to'lovlar o'sha akkauntga tushadi. Akkaunt sizniki bo'lmasa, «Yo'q»ni bosing.",
+        "ru": "Привязать этот Telegram к аккаунту {email}?\n\nПосле привязки вход на сайт через этот Telegram и "
+              "пополнения будут относиться к этому аккаунту. Если аккаунт не ваш, нажмите «Нет».",
+        "en": "Link this Telegram to the account {email}?\n\nAfter linking, signing in to the site with this "
+              "Telegram and top-ups go to that account. If the account is not yours, press “No”."},
+    "btn_link_yes": {"uz": "✅ Ha, ulash", "ru": "✅ Да, привязать", "en": "✅ Yes, link"},
+    "btn_link_no": {"uz": "Yo'q", "ru": "Нет", "en": "No"},
+    "link_cancelled": {
+        "uz": "Ulanmadi. Telegram hech qaysi akkauntga ulanmagan.",
+        "ru": "Привязка отменена. Telegram не привязан ни к какому аккаунту.",
+        "en": "Not linked. This Telegram is not linked to any account."},
     "linked": {
         "uz": "✅ Telegram {email} akkauntiga ulandi.", "ru": "✅ Telegram привязан к аккаунту {email}.",
         "en": "✅ Telegram is now linked to {email}."},
@@ -185,6 +202,14 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def mask_email(email: str) -> str:
+    """a***i@gmail.com: enough for the owner to recognise their account, little for anyone else."""
+    local, at, domain = (email or "").partition("@")
+    if not at or not local:
+        return "***"
+    return f"{local[0]}***{local[-1] if len(local) > 2 else ''}@{domain}"
+
+
 # --- site side: the one-time link -----------------------------------------------------------------------------------
 def make_link(db: Database, user_id: int) -> str:
     """A start parameter for this account: 'pay' when its Telegram is already linked, else a fresh one-time token."""
@@ -229,11 +254,14 @@ def _take_amount_state(db: Database, tg_id: str) -> bool:
                          (now(), tg_id)).rowcount == 1
 
 
-def _redeem_link(db: Database, token: str, tg_id: str, name: str) -> tuple[str, str]:
-    """Writes the Telegram id into the account of a one-time link. Returns (result, email)."""
+def _redeem_link(db: Database, digest: str, tg_id: str, name: str, *, confirmed: bool) -> tuple[str, str]:
+    """Writes the Telegram id into the account of a one-time link (by the token's sha256). Returns (result, email).
+
+    Unless `confirmed`, a link that would write returns ("confirm", email) and changes nothing.
+    """
     t = now()
     with db.tx() as c:
-        link = c.execute("SELECT * FROM paybot_links WHERE token_hash=?", (token_hash(token),)).fetchone()
+        link = c.execute("SELECT * FROM paybot_links WHERE token_hash=?", (digest,)).fetchone()
         if link is None or link["used_at"] is not None or link["expires_at"] < t:
             return "link_bad", ""
         user = c.execute("SELECT id, email, name, status, telegram_id FROM users WHERE id=?",
@@ -248,12 +276,27 @@ def _redeem_link(db: Database, token: str, tg_id: str, name: str) -> tuple[str, 
             return "link_account_taken", ""
         if c.execute("SELECT 1 FROM users WHERE telegram_id=?", (tg_id,)).fetchone() is not None:
             return "link_tg_taken", ""
+        if not confirmed:
+            return "confirm", user["email"]
         c.execute("UPDATE users SET telegram_id=? WHERE id=?", (tg_id, user["id"]))
         if name and not (user["name"] or "").strip():
             c.execute("UPDATE users SET name=? WHERE id=?", (name[:80], user["id"]))
         c.execute("UPDATE paybot_links SET used_at=? WHERE token_hash=?", (t, link["token_hash"]))
     log.info("paybot: telegram linked to user %s", link["user_id"])
     return "linked", user["email"]
+
+
+def _take_link_state(db: Database, tg_id: str) -> str | None:
+    """Claims the link waiting for "Yes" (its token's sha256): one of two quick presses gets it."""
+    with db.tx() as c:
+        row = c.execute("SELECT state FROM paybot_state WHERE telegram_id=?", (tg_id,)).fetchone()
+        state = (row["state"] if row else "") or ""
+        if not state.startswith(LINK_STATE):
+            return None
+        if c.execute("UPDATE paybot_state SET state='', updated_at=? WHERE telegram_id=? AND state=?",
+                     (now(), tg_id, state)).rowcount != 1:
+            return None
+        return state[len(LINK_STATE):]
 
 
 def _register(db: Database, tg_id: str, name: str) -> int:
@@ -411,7 +454,16 @@ async def _user_message(app, s: dict, msg: dict) -> None:
     if text.startswith("/start"):
         payload = text[6:].strip()
         if payload and START_RE.match(payload):
-            result, email = await run_in_threadpool(_redeem_link, db, payload, tg, oauth.telegram_name(sender))
+            digest = token_hash(payload)
+            result, email = await run_in_threadpool(_redeem_link, db, digest, tg, oauth.telegram_name(sender),
+                                                    confirmed=False)
+            if result == "confirm":
+                await run_in_threadpool(_set_state, db, tg, LINK_STATE + digest, lang)
+                await send(app, s, tg, tr("link_confirm", lang, email=mask_email(email)),
+                           reply_markup={"inline_keyboard": [[
+                               {"text": tr("btn_link_yes", lang), "callback_data": "paybot:link_yes"},
+                               {"text": tr("btn_link_no", lang), "callback_data": "paybot:link_no"}]]})
+                return
             await send(app, s, tg, tr(result, lang, email=email) if result in ("linked", "already_linked")
                        else tr(result, lang))
             user = await run_in_threadpool(_user_by_tg, db, tg)
@@ -557,8 +609,29 @@ async def handle_callback(app, s: dict, cq: dict) -> None:
         await run_in_threadpool(_set_state, db, tg, "", lang)
         await send(app, s, tg, tr("welcome", lang, name=user["name"] or sender.get("first_name") or "",
                                   site=site_name(s)), reply_markup=menu(lang))
-        if payload:   # came from the site's "Pay via the bot" button: go straight to the amount
-            await _start_topup(app, s, db, tg, lang, user)
+        return
+
+    if action in ("link_yes", "link_no"):
+        if msg.get("message_id"):
+            await call(app, token, "editMessageReplyMarkup",
+                       {"chat_id": tg, "message_id": msg["message_id"], "reply_markup": {"inline_keyboard": []}})
+        digest = await run_in_threadpool(_take_link_state, db, tg)
+        if digest is None:
+            return   # already answered, or the bot asked nothing
+        if action == "link_no":
+            await send(app, s, tg, tr("link_cancelled", lang))
+            return
+        result, email = await run_in_threadpool(_redeem_link, db, digest, tg, oauth.telegram_name(sender),
+                                                confirmed=True)
+        await send(app, s, tg, tr(result, lang, email=email) if result in ("linked", "already_linked")
+                   else tr(result, lang))
+        user = await run_in_threadpool(_user_by_tg, db, tg)
+        if user is None or user["status"] != "active":
+            return
+        await send(app, s, tg, tr("welcome", lang, name=user["name"] or sender.get("first_name") or "",
+                                  site=site_name(s)), reply_markup=menu(lang))
+        # came from the site's "Pay via the bot" button: go straight to the amount
+        await _start_topup(app, s, db, tg, lang, user)
         return
 
     if user is None:

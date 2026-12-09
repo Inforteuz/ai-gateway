@@ -143,6 +143,15 @@ def test_sign_up_in_bot_gives_no_bonus_and_records_terms(env, tg):
     assert env.db.scalar("SELECT COUNT(*) FROM users WHERE telegram_id=?", (str(PERSON),)) == 1
 
 
+def test_sign_up_button_runs_to_the_end(env, tg, caplog):
+    """The register button once read a name only /start has (NameError after the account was made)."""
+    say(env, "/start")
+    with caplog.at_level("WARNING", logger="topup_telegram"):
+        press(env, "paybot:register")
+    assert not [r for r in caplog.records if "failed" in r.getMessage()]
+    assert "Assalomu alaykum" in texts_to(tg, PERSON)[-1]
+
+
 def test_sign_up_respects_closed_registration(env, tg):
     env.db.set_setting("registration_open", "0")
     press(env, "paybot:register")
@@ -173,6 +182,8 @@ def test_one_time_link_ties_telegram_to_the_account(env, tg):
     assert paybot.START_RE.match(token)
     assert env.db.scalar("SELECT COUNT(*) FROM paybot_links WHERE token_hash=?", (token,)) == 0   # only the hash
     say(env, f"/start {token}")
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None   # asks first
+    press(env, "paybot:link_yes")
     assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,)) == str(PERSON)
     sent = texts_to(tg, PERSON)
     assert any("u@test.uz" in t and "ulandi" in t for t in sent)
@@ -181,6 +192,48 @@ def test_one_time_link_ties_telegram_to_the_account(env, tg):
     assert any("eskirgan" in t for t in texts_to(tg, OTHER))
     assert env.db.scalar("SELECT COUNT(*) FROM users WHERE telegram_id=?", (str(OTHER),)) == 0
     assert bot_link(env).json()["url"] == "https://t.me/sf_testbot?start=pay"   # already linked: no token
+
+
+def test_link_asks_before_binding_and_shows_only_a_masked_email(env, tg):
+    """Security audit 2026-12-09: a link someone else sent must not bind this Telegram without a "Yes"."""
+    uid = add_user(env, "attacker@test.uz")
+    token = bot_link(env, "attacker@test.uz").json()["url"].split("start=")[1]
+    say(env, f"/start {token}")
+    (ask,) = [b for name, b in tg["to"](PERSON) if name == "sendMessage"]
+    assert "a***r@test.uz" in ask["text"] and "attacker@test.uz" not in ask["text"]
+    buttons = [b["callback_data"] for b in ask["reply_markup"]["inline_keyboard"][0]]
+    assert buttons == ["paybot:link_yes", "paybot:link_no"]
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None
+    press(env, "paybot:link_no")
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None
+    assert any("Ulanmadi" in t for t in texts_to(tg, PERSON))
+    press(env, "paybot:link_yes")                     # a late "Yes" after "No" binds nothing
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None
+
+
+def test_link_yes_counts_once_and_only_in_the_persons_chat(env, tg):
+    uid = add_user(env, "u@test.uz")
+    token = bot_link(env).json()["url"].split("start=")[1]
+    say(env, f"/start {token}")
+    press(env, "paybot:link_yes", chat=-100500)       # not the person's own chat
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None
+    press(env, "paybot:link_yes", who=OTHER)          # someone else's chat has nothing waiting
+    assert env.db.scalar("SELECT COUNT(*) FROM users WHERE telegram_id=?", (str(OTHER),)) == 0
+    press(env, "paybot:link_yes")
+    press(env, "paybot:link_yes")
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,)) == str(PERSON)
+    assert sum("ulandi" in t for t in texts_to(tg, PERSON)) == 1
+
+
+def test_link_expired_while_waiting_for_yes(env, tg):
+    uid = add_user(env, "u@test.uz")
+    token = bot_link(env).json()["url"].split("start=")[1]
+    say(env, f"/start {token}")
+    with env.db.tx() as c:
+        c.execute("UPDATE paybot_links SET expires_at=1")
+    press(env, "paybot:link_yes")
+    assert env.db.scalar("SELECT telegram_id FROM users WHERE id=?", (uid,), default=None) is None
+    assert any("eskirgan" in t for t in texts_to(tg, PERSON))
 
 
 def test_expired_link_is_refused(env, tg):

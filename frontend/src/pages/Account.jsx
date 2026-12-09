@@ -84,6 +84,8 @@ function TwoFactor() {
   const [codes, setCodes] = useState(null)      // recovery codes to show once
   const [ask, setAsk] = useState('')            // 'off' | 'renew': which action waits for a code
   const [code, setCode] = useState('')
+  const [askPw, setAskPw] = useState(false)     // turning on: the current password comes first
+  const [pw, setPw] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const turningOff = ask === 'off'
@@ -94,7 +96,12 @@ function TwoFactor() {
     setBusy(true); setError('')
     try { await fn() } catch (err) { setError(err.message) } finally { setBusy(false) }
   }
-  const start = () => run(async () => { setSetup(await api.post('/portal/account/security/2fa/setup')); setCode('') })
+  const begin = (password) => run(async () => {
+    setSetup(await api.post('/portal/account/security/2fa/setup', password ? { password } : {}))
+    setCode(''); setPw(''); setAskPw(false)
+  })
+  const start = () => { if (st.has_password) { setAskPw(true); setError('') } else begin('') }
+  const startWithPassword = (e) => { e.preventDefault(); begin(pw) }
   const enable = (e) => { e.preventDefault(); run(async () => {
     const r = await api.post('/portal/account/security/2fa/enable', { code })
     setSt(r); setSetup(null); setCode(''); setCodes(r.recovery_codes)
@@ -172,9 +179,22 @@ function TwoFactor() {
       ) : (
         <div className="form">
           <p className="tfa-lead">{tr('Kirishda paroldan keyin telefoningizdagi ilova ko‘rsatgan kod ham so‘raladi. Parolingiz birovga ma’lum bo‘lsa ham, telefoningizsiz hisobga kira olmaydi.')}</p>
-          <div className="tfa-actions">
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={start}>{tr('Yoqish')}</button>
-          </div>
+          {askPw ? (
+            <form className="form" onSubmit={startWithPassword}>
+              <label className="field">{tr('Joriy parol')}
+                <input className="input" type="password" value={pw} onChange={(e) => setPw(e.target.value)} required autoFocus
+                       autoComplete="current-password" maxLength={200} />
+              </label>
+              <div className="tfa-actions">
+                <button className="btn btn--primary" disabled={busy || !pw}>{tr('Davom etish')}</button>
+                <button type="button" className="btn" disabled={busy} onClick={() => { setAskPw(false); setPw(''); setError('') }}>{tr('Bekor qilish')}</button>
+              </div>
+            </form>
+          ) : (
+            <div className="tfa-actions">
+              <button type="button" className="btn btn--primary" disabled={busy} onClick={start}>{tr('Yoqish')}</button>
+            </div>
+          )}
         </div>
       )}
       {st && st.email_check && st.has_password && !st.totp && !setup && !codes && (

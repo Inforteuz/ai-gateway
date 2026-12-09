@@ -1749,6 +1749,7 @@ export default {
   "api.err.forbidden": "Bu bo'lim faqat administratorlar uchun.",
   "api.err.email_taken": "Bu email bilan foydalanuvchi allaqachon bor.",
   "api.err.password_mismatch": "Joriy parol noto'g'ri.",
+  "api.err.password_required": "Joriy parolni kiriting.",
   "api.err.weak_password": "Kuchliroq parol tanlang.",
   "api.err.invalid_password": "Parol noto'g'ri.",
   "api.err.rate_limit_exceeded": "Tezlik chegarasi oshdi. Birozdan keyin qayta urinib ko‘ring.",

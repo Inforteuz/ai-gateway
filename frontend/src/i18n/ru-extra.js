@@ -1749,6 +1749,7 @@ export default {
   "api.err.forbidden": "Раздел доступен только администраторам.",
   "api.err.email_taken": "Аккаунт с этим email уже существует.",
   "api.err.password_mismatch": "Текущий пароль указан неверно.",
+  "api.err.password_required": "Введите текущий пароль.",
   "api.err.weak_password": "Выберите более надёжный пароль.",
   "api.err.invalid_password": "Неверный пароль.",
   "api.err.rate_limit_exceeded": "Превышен лимит запросов. Повторите позже.",

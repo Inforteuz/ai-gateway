@@ -1749,6 +1749,7 @@ export default {
   "api.err.forbidden": "This section is available to administrators only.",
   "api.err.email_taken": "An account with this email already exists.",
   "api.err.password_mismatch": "The current password is incorrect.",
+  "api.err.password_required": "Enter your current password.",
   "api.err.weak_password": "Choose a stronger password.",
   "api.err.invalid_password": "The password is incorrect.",
   "api.err.rate_limit_exceeded": "Rate limit reached. Try again shortly.",
