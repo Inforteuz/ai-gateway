@@ -254,6 +254,28 @@ def _not_found_en(request: Request) -> str:
             "API endpoints start with /v1, for example POST /v1/chat/completions.")
 
 
+# The console page's Content-Security-Policy (security audit 2026-12-09). Scripts come only from
+# us, reCAPTCHA and the Telegram login widget; no plugins, no foreign <base>. 'unsafe-eval' is
+# there only because the widget runs its data-onauth callback through new Function(); it lets
+# no outside or inline script in. Images and media may
+# come from any https host (model and studio results), but model Markdown no longer loads remote
+# pictures (frontend/src/components/Markdown.jsx), so an answer cannot leak chat text through one.
+SPA_CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-eval' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://telegram.org/js/",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' data: blob: https:",
+    "connect-src 'self' wss: https://www.google.com/recaptcha/",  # wss: the admin VNC socket on older Safari
+    "frame-src 'self' https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://oauth.telegram.org",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'none'",
+))
+
+
 def _mount_spa(app: FastAPI, root: Path) -> None:
     """Serves the React build (Docker image, single-process setups). The brand name is put
     into index.html here so link previews and the first paint show it before the JS runs."""
@@ -265,7 +287,7 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
     page = (root / "index.html").read_text(encoding="utf-8") \
         .replace("<title>AI Gateway</title>", f"<title>{brand}</title>") \
         .replace('content="AI Gateway:', f'content="{brand}:')
-    index_headers = {"Cache-Control": "no-cache"}
+    index_headers = {"Cache-Control": "no-cache", "Content-Security-Policy": SPA_CSP}
 
     # Every method: a POST to a mistyped API path must get "unknown URL" (404), not the
     # catch-all's "Method Not Allowed". Real routes are registered first and still win.

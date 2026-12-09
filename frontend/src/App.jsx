@@ -85,6 +85,11 @@ export default function App() {
 
   const logout = useCallback(async () => {
     try { await api.post('/portal/auth/logout') } catch { /* the session is cleared anyway */ }
+    // Playground chats are kept in this browser under pg:<user id>; on a shared computer the
+    // next person would read them (security audit 2026-12-09).
+    try {
+      Object.keys(localStorage).filter((k) => k.startsWith('pg:')).forEach((k) => localStorage.removeItem(k))
+    } catch { /* storage blocked */ }
     setAuth((a) => ({ ...a, user: null }))
   }, [])
 

@@ -606,14 +606,15 @@ async def instance_focus(n: int, request: Request):
     return await inst.focus(request.app.state.pool, n)
 
 
-@app.get("/cluster/self-heal")
+# Both behind the key: proxy-health names the egress proxies (security audit 2026-12-09).
+@app.get("/cluster/self-heal", dependencies=[Depends(_auth)])
 async def self_heal_status():
     """Self-heal status. A non-empty `qolga_muhtoj` means a human is needed."""
     return {"ts": SELF_HEAL["ts"], "interval": cfg.SELF_HEAL_INTERVAL,
             "hodisalar": SELF_HEAL["hodisalar"][:12], **SELF_HEAL["xulosa"]}
 
 
-@app.get("/cluster/proxy-health")
+@app.get("/cluster/proxy-health", dependencies=[Depends(_auth)])
 async def proxy_health_status():
     """Latest proxy watchdog result. No secrets, only IPs and status."""
     n = PROXY_HEALTH["natijalar"]

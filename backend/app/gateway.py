@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -859,6 +859,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     # Only requests with image/file attachments may have a large body
     if len(raw) > cfg.max_body_bytes and not count_attachments(body):
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
+    # Image and file links must lead to the public internet: a provider inside our network
+    # could otherwise be made to read a private address (app/link_guard.py).
+    if count_attachments(body):
+        await link_guard.check_links(body)
 
     model_id = directions.current(force_model or body.get("model"))
     ctx["model"] = price_source["id"] if force_model and price_source else (

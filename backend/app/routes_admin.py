@@ -9,7 +9,7 @@ from pydantic import BaseModel, EmailStr, Field
 
 from . import audit, geoip, captcha, fx, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
-from .common import ApiError, create_user, csrf_guard, get_db, require_admin
+from .common import ApiError, client_ip, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
 from . import tiers
 from .branding import panel_text
@@ -82,7 +82,8 @@ def _admin_count(db: Database) -> int:
 
 
 @router.patch("/users/{user_id}")
-def patch_user(user_id: int, body: UserPatch, admin=Depends(require_admin), db: Database = Depends(get_db)):
+def patch_user(user_id: int, body: UserPatch, request: Request, admin=Depends(require_admin),
+               db: Database = Depends(get_db)):
     with db.tx() as c:
         row = db.one("SELECT * FROM users WHERE id=?", (user_id,))
         if row is None:
@@ -105,6 +106,13 @@ def patch_user(user_id: int, body: UserPatch, admin=Depends(require_admin), db: 
             c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         if row["status"] != "active" or new_status != "active":
             password_reset.invalidate_pending(c, user_id)
+    # Who made whom an admin, blocked or moved an account must stay on record (audit 2026-12-09)
+    changed = [f"{k}: {row[k]} -> {v}" for k, v in (("role", new_role), ("status", new_status)) if row[k] != v]
+    if body.email is not None and body.email.lower() != str(row["email"]).lower():
+        changed.append("email changed")
+    if changed:
+        audit.record(db, admin=dict(admin), action="user_update", target=f"user:{user_id}", ok=True,
+                     detail="; ".join(changed), ip=client_ip(request))
     return {"item": user_row_out(db.one(USER_SELECT + " WHERE u.id=:id", {"ms": month_start_ts(), "id": user_id}))}
 
 
@@ -213,7 +221,7 @@ def credit_user(user_id: int, body: CreditIn, admin=Depends(require_admin), db: 
 
 
 @router.post("/users/{user_id}/reset-password")
-def reset_password(user_id: int, db: Database = Depends(get_db)):
+def reset_password(user_id: int, request: Request, admin=Depends(require_admin), db: Database = Depends(get_db)):
     if db.one("SELECT 1 FROM users WHERE id=?", (user_id,)) is None:
         raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
     password = security.new_temp_password()
@@ -222,6 +230,8 @@ def reset_password(user_id: int, db: Database = Depends(get_db)):
         c.execute("UPDATE users SET password_hash=? WHERE id=?", (new_hash, user_id))
         password_reset.invalidate_pending(c, user_id)
         c.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    audit.record(db, admin=dict(admin), action="user_password_reset", target=f"user:{user_id}", ok=True,
+                 ip=client_ip(request))
     return {"temp_password": password}
 
 
@@ -306,6 +316,8 @@ def resolve_topup(topup_id: int, body: ResolveIn, background: BackgroundTasks, r
     # Same path as the Telegram button (topups.resolve): a double click never credits twice.
     topups.resolve(db, topup_id, approve=body.action == "approve", admin_id=admin["id"], amount=body.amount,
                    note=body.admin_note)
+    audit.record(db, admin=dict(admin), action=f"topup_{body.action}", target=f"topup:{topup_id}", ok=True,
+                 detail=f"amount={body.amount}" if body.amount else "", ip=client_ip(request))
     background.add_task(topup_telegram.sync_message, request.app, topup_id)
     background.add_task(paybot.notify_resolved, request.app, topup_id)   # the person hears it from the bot
     return {"ok": True}
@@ -807,7 +819,7 @@ def _int_or_text(value: str):
 
 
 @router.put("/settings")
-def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_db)):
+def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin), db: Database = Depends(get_db)):
     changes = body.model_dump(exclude_none=True)
     if "payment_info" in changes:
         changes["payment_info"] = changes["payment_info"].strip()
@@ -887,6 +899,10 @@ def put_settings(body: SettingsIn, request: Request, db: Database = Depends(get_
         raise ApiError(400, "invalid_limits", "Standart max_tokens yuqori chegaradan oshmasligi kerak.")
     for k, v in changes.items():
         db.set_setting(k, "1" if v is True else "0" if v is False else str(v))
+    if changes:
+        # Names only: values include upstream addresses and keys
+        audit.record(db, admin=dict(admin), action="settings_update", target="settings", ok=True,
+                     detail=", ".join(sorted(changes)), ip=client_ip(request))
     if "auto_disable_exempt" in changes:
         model_gate.forget()          # the exemption counts from the next request, not in 20 s
     return get_settings(request, db)

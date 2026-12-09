@@ -5,7 +5,7 @@ import hmac
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
@@ -373,6 +373,12 @@ def change_password(body: PasswordIn, request: Request, user=Depends(require_use
         raise ApiError(400, "no_password",
                        "Bu hisobga Google yoki Telegram orqali kirilgan — parol o'rnatilmagan. "
                        "Parol kerak bo'lsa, administrator bilan bog'laning.")
+    # A stolen session must not be able to guess the current password (security audit 2026-12-09):
+    # 10 tries per account in 15 minutes.
+    ok, retry = request.app.state.auth_limiter.allow(("password-change", user["id"]), MAX_PASSWORD_CHANGE_TRIES)
+    if not ok:
+        raise ApiError(429, "too_many_attempts", "Juda ko'p urinish. Keyinroq qayta urinib ko'ring.",
+                       "rate_limit_error", {"Retry-After": str(retry)})
     if not security.verify_password(body.current, row["password_hash"]):
         raise ApiError(400, "wrong_password", "Joriy parol noto'g'ri.")
     keep = security.sha256_hex(request.cookies.get(SESSION_COOKIE, ""))
@@ -408,13 +414,19 @@ class ResetIn(ResetTokenIn):
     password: str = Field(min_length=8, max_length=200)
 
 
+MAX_PASSWORD_CHANGE_TRIES = 10
+# Reset messages to one address, per hour: bounds how often a stranger can make someone's
+# Telegram buzz with reset links (security audit 2026-12-09).
+MAX_RESETS_PER_EMAIL = 3
+
 FORGOT_RESPONSE = {"ok": True, "detail": "Agar bu email bizda ro'yxatdan o'tgan va unga "
                                "Telegram ulangan bo'lsa, tiklash havolasi "
                                "Telegramga yuborildi."}
 
 
 @router.post("/password/forgot")
-async def password_forgot(body: ForgotIn, request: Request, db: Database = Depends(get_db)):
+async def password_forgot(body: ForgotIn, request: Request, background: BackgroundTasks,
+                          db: Database = Depends(get_db)):
     ip = client_ip(request)
     # Rate limit: prevents flooding Telegram with messages through
     # repeated requests from one IP.
@@ -427,6 +439,11 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
     # exists, and a bot cannot flood other people's Telegram.
     await run_in_threadpool(captcha.verify, request, db, body.captcha_token, "password_reset")
 
+    # Counted on the address as typed, whether or not it has an account, and answered the same
+    # way: the limit itself reveals nothing.
+    sent, _ = request.app.state.signup_limiter.allow(("reset-email", body.email.lower()), MAX_RESETS_PER_EMAIL)
+    if not sent:
+        return FORGOT_RESPONSE
     result = await run_in_threadpool(password_reset.create_request, db, body.email, ip)
     if result is None:
         return FORGOT_RESPONSE
@@ -445,8 +462,15 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
         log.warning("password reset: site_base_url / SF_SITE_URL is not set, link not sent")
         return FORGOT_RESPONSE
     link = f"{base}/reset-password#token={token}"
+    # Sent after the answer: awaiting Telegram here made the reply slower exactly when the
+    # address had an account with Telegram, which told a stranger so (security audit 2026-12-09).
+    background.add_task(_send_reset_message, request.app.state.notify_http, bot_token, chat_id, link)
+    return FORGOT_RESPONSE
+
+
+async def _send_reset_message(http, bot_token: str, chat_id, link: str) -> None:
     try:
-        r = await request.app.state.notify_http.post(
+        r = await http.post(
             f"https://api.telegram.org/bot{bot_token}/sendMessage",
             json={"chat_id": chat_id, "text": password_reset.message_text(link),
                   "disable_web_page_preview": True})
@@ -454,7 +478,6 @@ async def password_forgot(body: ForgotIn, request: Request, db: Database = Depen
             log.warning("password reset message not sent: HTTP %s", r.status_code)
     except Exception as e:
         log.warning("password reset message not sent: %s", type(e).__name__)
-    return FORGOT_RESPONSE
 
 
 @router.post("/password/reset-check")
