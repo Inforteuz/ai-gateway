@@ -48,6 +48,15 @@ def test_a_model_gone_from_the_catalog_is_the_providers_failure():
     assert (status, code) == (400, "upstream_rejected")       # the client's picture stays the client's
 
 
+def test_a_chatgpt_account_out_of_its_plan_is_the_providers_failure():
+    # 2026-12-09: non-stream Sol requests got upstream_rejected instead of the stand-in's answer.
+    message = ("The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try "
+               "again after their usage limit resets or use an API key instead.")
+    status, code, *_ = upstream_error(httpx.Response(400), _body(message))
+    assert (status, code) == (502, "upstream_error")
+    assert upstream_reason(_body(message)) == "provider"
+
+
 def test_the_stand_in_answers_a_model_the_provider_dropped(env):
     ext = FastAPI()
 

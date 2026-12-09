@@ -407,7 +407,10 @@ _PROVIDER_SIDE_400 = re.compile(
     r"|usage credits are required|credits? (are )?exhausted|subscription does not have access"
     # 2026-12-04: ChatGPT dropped gpt-5.6-terra; every request got 400 "Model 'gpt-5.6-terra' is not
     # available in the active live catalog". The row's own stand-in can still answer it.
-    r"|not available in the active live catalog|add credits to continue", re.I)
+    r"|not available in the active live catalog|add credits to continue"
+    # 2026-12-09: a ChatGPT account out of its plan answered 400 "The ChatGPT user has reached their
+    # Subscription Sharing usage limit"; non-stream clients got upstream_rejected, no stand-in.
+    r"|reached (?:their|your|the) [\w ]{0,40}usage limit", re.I)
 
 # Provider 400s that only say it is full right now (2026-12-05: MaxAI answered 107 requests in two days
 # with 400 code 10117 "MaxAI is at capacity right now"; 10 GPT 5.6 users got upstream_rejected).
@@ -1522,6 +1525,29 @@ class _Replayed:
         await self._resp.aclose()
 
 
+# OR puts the provider's status in front of an error chunk's message: "[400]: Invalid 'input[236]...".
+_CHUNK_STATUS = re.compile(r"\s*\[(\d{3})\]")
+
+
+def _request_side(error) -> bool:
+    """An error chunk in which the provider refused the request itself (a 4xx about what was sent),
+    not the route: the request may still go to the stand-in, but the route is not rested for it.
+
+    2026-12-09: one Codex conversation carried a tool result with an empty call_id; ChatGPT answered
+    "[400]: Invalid 'input[236].call_id': empty string" three times, each counted as a route failure,
+    and gpt-6.1-sol rested 300 s: every user's Sol request went to the web stand-in meanwhile.
+    A 4xx that names the provider's own account, setup or capacity still belongs to the route."""
+    if not isinstance(error, dict):
+        return False
+    message = str(error.get("message") or "")
+    if _PROVIDER_SIDE_400.search(message) or _PROVIDER_BUSY_400.search(message):
+        return False
+    m = _CHUNK_STATUS.match(message)
+    if m:
+        return int(m.group(1)) in (400, 413, 422)
+    return error.get("type") == "invalid_request_error"
+
+
 async def _peek_stream(resp: httpx.Response, wait: float):
     """Holds the response headers until the model's first output (at most `wait` seconds).
 
@@ -1534,14 +1560,16 @@ async def _peek_stream(resp: httpx.Response, wait: float):
     held: list[str] = []
     started = time.monotonic()
 
-    async def fail(status: int, code: str) -> NoReturn:
+    async def fail(status: int, code: str, request_side: bool = False) -> NoReturn:
         with anyio.CancelScope(shield=True):
             try:
                 await resp.aclose()
             except Exception:
                 pass
         uz, en = upstream_errors.MESSAGES.get(code) or upstream_errors.MESSAGES["upstream_error"]
-        raise ApiError(status, code, uz, "server_error", en=en)
+        exc = ApiError(status, code, uz, "server_error", en=en)
+        exc.request_side = request_side
+        raise exc
 
     while time.monotonic() - started < wait:
         try:
@@ -1567,7 +1595,7 @@ async def _peek_stream(resp: httpx.Response, wait: float):
         if "error" in obj:
             log.info("stream failed before its first output: %s",
                      str((obj["error"] or {}).get("code") if isinstance(obj["error"], dict) else "")[:40] or "error")
-            await fail(502, "upstream_error")
+            await fail(502, "upstream_error", request_side=_request_side(obj["error"]))
         if _has_output(obj):
             break
     return _Replayed(resp, held, iterator)

@@ -13,7 +13,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
-from app import gateway
+from app import capacity, gateway
 from app.common import FALLBACK_SUFFIX
 
 from .conftest import add_key, add_model, add_user, bearer
@@ -108,6 +108,33 @@ def test_error_before_the_first_word_goes_to_the_backup(env):
     assert calls == ["claude-x", "backup/claude-x"]
     assert r.headers.get("x-fallback-model") == "reserve"
     assert _statuses(env) == {False: 502, True: 200}      # the failed try and the answer, each logged
+
+
+CALL_ID_400 = ('data: {"error":{"message":"[400]: Invalid \'input[236].call_id\': empty string. Expected a string '
+               'with minimum length 1, but got an empty string instead.","type":"invalid_request_error",'
+               '"code":"bad_request"}}\n\n')
+PLAN_LIMIT_400 = ('data: {"error":{"message":"[400]: The ChatGPT user has reached their Subscription Sharing usage '
+                  'limit. Ask the user to try again after their usage limit resets or use an API key instead.",'
+                  '"type":"invalid_request_error","code":"bad_request"}}\n\n')
+
+
+def test_a_request_refused_for_what_it_sent_still_gets_the_backup_but_does_not_rest_the_route(env):
+    # 2026-12-09: three such refusals of one Codex chat rested gpt-6.1-sol for everyone.
+    PRIMARY["call_id_400"] = [": keepalive\n\n", CALL_ID_400, "data: [DONE]\n\n"]
+    calls, key = _env(env, "call_id_400")
+    for _ in range(capacity.ROUTE_SICK_FAILS + 1):
+        r = _stream(env, key)
+        assert _text(r) == "from-backup"
+    assert calls[0] == "claude-x" and calls.count("claude-x") == capacity.ROUTE_SICK_FAILS + 1
+    assert capacity.route_ready(env.app.state, {"id": "claude-x"})
+
+
+def test_an_account_out_of_its_plan_rests_the_route(env):
+    PRIMARY["plan_limit_400"] = [PLAN_LIMIT_400, "data: [DONE]\n\n"]
+    calls, key = _env(env, "plan_limit_400")
+    r = _stream(env, key)
+    assert _text(r) == "from-backup" and calls == ["claude-x", "backup/claude-x"]
+    assert not capacity.route_ready(env.app.state, {"id": "claude-x"})
 
 
 def test_a_stream_that_ends_empty_goes_to_the_backup(env):

@@ -38,6 +38,19 @@ def test_a_route_failing_four_of_ten_sits_out_five_minutes():
     assert list(st.route_outcomes[ROW["id"]]) == []                       # a fresh window afterwards
 
 
+def test_a_request_the_provider_refused_for_what_it_sent_does_not_rest_the_route():
+    # 2026-12-09: one Codex chat with an empty tool call_id failed 3 times on ChatGPT and
+    # gpt-6.1-sol rested 300 s for every user.
+    st = _state()
+    refused = ApiError(502, "upstream_error", "x")
+    refused.request_side = True
+    for _ in range(capacity.ROUTE_SICK_FAILS + 2):
+        capacity.route_failed(st, ROW, refused)
+    assert capacity.route_ready(st, ROW)
+    assert list(st.route_outcomes.get(ROW["id"], [])) == []
+    assert ApiError(502, "upstream_error", "x").request_side is False
+
+
 def test_successes_keep_a_route_in(monkeypatch):
     st = _state()
     for _ in range(3):
