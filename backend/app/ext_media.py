@@ -250,6 +250,13 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
             resp = await client.post(_host(account) + VIDEO_PATH, json=body,
                                      headers=_headers(account, {"X-DashScope-Async": "enable"}),
                                      timeout=httpx.Timeout(60.0, connect=10.0))
+        except httpx.ReadTimeout:
+            # The request went out and no answer came: the source may have made the task anyway.
+            # Not repeated on the second account, which could start (and charge) the same clip twice.
+            # 2026-12-10: an image-to-video clip waited 60 s on each account and still got no video.
+            log.warning("external media: no answer to the clip start in 60 s")
+            raise ApiError(504, "upstream_timeout", "Model vaqtida javob bermadi.", "server_error",
+                           en="The video model did not answer in time.")
         except httpx.HTTPError:
             raise ApiError(503, "model_offline", "Model hozir ishlamayapti.", "server_error",
                            en="The video model is offline.")

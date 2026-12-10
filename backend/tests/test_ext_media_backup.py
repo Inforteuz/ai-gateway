@@ -32,6 +32,10 @@ def two(env, monkeypatch):
             return JSONResponse({"code": "AccessDenied.Unpurchased", "message": "no plan"}, status_code=403)
         if mode == "face":
             return JSONResponse({"code": "FaceDetectionSuspect", "message": "face"}, status_code=400)
+        if mode == "silent":
+            raise httpx.ReadTimeout("no answer")
+        if mode == "unreachable":
+            raise httpx.ConnectError("refused")
         return None
 
     @app.post(ext_media.IMAGE_PATH)
@@ -130,3 +134,19 @@ def test_the_admin_settings_keep_the_backup_key_secret(env):
     assert env.db.get_settings()["external_backup_api_key"] == "backup-key"          # an empty field keeps it
     env.client.put("/portal/admin/settings", headers=csrf, json={"clear_external_backup_api_key": True})
     assert env.db.get_settings()["external_backup_api_key"] == ""
+
+
+def test_a_clip_start_left_unanswered_is_not_started_again_on_the_second_account(env, two):
+    # 2026-12-10: an image-to-video clip waited 60 s on each account (122 s) and got no video. The
+    # first account may have made the task anyway: starting it again could charge for two clips.
+    two["primary"] = "silent"
+    with pytest.raises(ApiError) as err:
+        _clip(env)
+    assert (err.value.status, err.value.code) == (504, "upstream_timeout")
+    assert two["calls"] == [("clip", PRIMARY)]
+
+
+def test_a_clip_whose_first_account_cannot_be_reached_goes_to_the_second(env, two):
+    two["primary"] = "unreachable"
+    assert _clip(env) == MP4
+    assert two["calls"][:2] == [("clip", PRIMARY), ("clip", BACKUP)]

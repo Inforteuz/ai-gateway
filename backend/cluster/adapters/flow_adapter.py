@@ -55,6 +55,13 @@ ADD_TO_PROMPT = ["Добавить в запрос", "Add to prompt"]
 IMAGE_RIGHTS = ["Права на использование этого изображения", "Rights to use this image", "image usage rights"]
 ACCEPT_RIGHTS = ["Принимаю", "I agree", "Agree", "Accept"]
 NEW_PROJECT = ["Новый проект", "New project"]
+# A "what's new" announcement over the page (2026-12-10: "Introducing Nano Banana 3!", a mat-dialog
+# whose body is an iframe; outside it only "Посмотреть все журналы изменений" and "Начать"). It took
+# the click meant for "Start generation": the prompt stayed in the composer and no clip started, on
+# two accounts. Only a changelog is closed: it asks for no consent and grants nothing. A dialog with a
+# checkbox or a radio (first-run consent, settings) is never touched here.
+CHANGELOG_MARKERS = ["журналы изменений", "журнал изменений", "changelog", "release notes"]
+CHANGELOG_CLOSE = ["Начать", "Get started", "Got it", "Понятно", "Закрыть", "Close"]
 # The agent's own failure reply (measured on one account: "Something went wrong. Please try again.")
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
 TRY_AGAIN = ["Try again", "Повторить попытку", "Повторить", "Попробовать ещё раз"]
@@ -97,6 +104,7 @@ class FlowAdapter(BaseAIAdapter):
             await self.wait_until(ws, "document.readyState === 'complete'", 15)
             if await self._js(ws, "location.pathname.startsWith('/age-restricted')"):
                 raise FlowError("flow_unavailable", "Flow is not available for this account")
+            await self.close_changelog(ws)
             # Reuse the newest existing project (a fresh one after every restart would pile up)
             opened = await self._js(ws, """(() => { const a = Array.from(document.querySelectorAll('a[href*="/project/"]'))[0];
                 if (a) { a.click(); return true; } return false; })()""")
@@ -108,7 +116,46 @@ class FlowAdapter(BaseAIAdapter):
             raise FlowError("flow_unavailable", "Flow did not open a project")
         if not await self.wait_until(ws, f"!!document.querySelector({json.dumps(COMPOSER)})", timeout):
             raise FlowError("flow_unavailable", "Flow composer did not appear")
+        await self.close_changelog(ws)
         return url
+
+    # {button: {x, y} | null} while a changelog announcement is open, null otherwise
+    CHANGELOG_JS = f"""(() => {{ const marks = {json.dumps(CHANGELOG_MARKERS)}, close = {json.dumps(CHANGELOG_CLOSE)};
+        const d = Array.from(document.querySelectorAll('mat-dialog-container, [role="dialog"], [aria-modal="true"]'))
+          .find(x => x.offsetWidth > 0 && marks.some(m => (x.innerText || '').toLowerCase().includes(m))
+            && !x.querySelector('input[type="checkbox"], [role="checkbox"], input[type="radio"], [role="radio"]'));
+        if (!d) return null;
+        const b = Array.from(d.querySelectorAll('button')).find(x => close.includes((x.innerText || '').trim()));
+        if (!b) return {{button: null}};
+        const r = b.getBoundingClientRect();
+        return {{button: {{x: r.left + r.width / 2, y: r.top + r.height / 2}}}}; }})()"""
+
+    async def close_changelog(self, ws) -> bool:
+        """Closes a "what's new" announcement covering the page (see CHANGELOG_MARKERS).
+        Escape first; then the dialog's own button, clicked like a user. True if one was closed."""
+        found = await self._js(ws, self.CHANGELOG_JS)
+        if not found:
+            return False
+        await cdp.key(ws, "Escape", "Escape", 27)
+        for _ in range(8):
+            await asyncio.sleep(0.25)
+            found = await self._js(ws, self.CHANGELOG_JS)
+            if not found:
+                break
+        else:
+            button = (found or {}).get("button") if isinstance(found, dict) else None
+            if not button:
+                raise FlowError("flow_unavailable", "A Flow announcement covers the page and has no close button")
+            await self._to_front(ws)
+            await cdp.click_at(ws, button["x"], button["y"])
+            for _ in range(16):
+                await asyncio.sleep(0.25)
+                if not await self._js(ws, self.CHANGELOG_JS):
+                    break
+            else:
+                raise FlowError("flow_unavailable", "A Flow announcement covers the page and would not close")
+        log.info("flow: closed a what's-new announcement")
+        return True
 
     async def check_session(self, ws, timeout: float = 5.0, recover: bool = True) -> tuple[bool, str]:
         try:
@@ -348,6 +395,13 @@ class FlowAdapter(BaseAIAdapter):
         await cdp.click_at(ws, pos["x"], pos["y"])
         if await self.wait_until(ws, f"!({self.COMPOSER_TEXT_JS})", 5):
             return
+        # An announcement that opened after the project loaded takes the click: close it, click again
+        if await self.close_changelog(ws):
+            pos = await self._js(ws, self.SEND_POS_JS) or pos
+            await self._to_front(ws)
+            await cdp.click_at(ws, pos["x"], pos["y"])
+            if await self.wait_until(ws, f"!({self.COMPOSER_TEXT_JS})", 5):
+                return
         await self._to_front(ws)
         await self._js(ws, """(() => { const b = Array.from(document.querySelectorAll('button')).reverse()
             .find(x => /arrow_forward/.test(x.innerText || '') && !x.disabled); if (b) b.click(); return !!b; })()""")
