@@ -429,7 +429,16 @@ _PROVIDER_SIDE_400 = re.compile(
     r"|not available in the active live catalog|add credits to continue"
     # 2026-12-09: a ChatGPT account out of its plan answered 400 "The ChatGPT user has reached their
     # Subscription Sharing usage limit"; non-stream clients got upstream_rejected, no stand-in.
-    r"|reached (?:their|your|the) [\w ]{0,40}usage limit", re.I)
+    r"|reached (?:their|your|the) [\w ]{0,40}usage limit"
+    # 2026-12-10: the official Anthropic key is the first reserve of the Claude rows. When its
+    # balance runs out Anthropic answers 400 "Your credit balance is too low to access the
+    # Anthropic API"; the next reserve must answer, not the client get a 400.
+    r"|credit balance (?:is )?too low", re.I)
+# A 404 about the model: the provider does not carry it (2026-12-09: the official Anthropic key
+# answered 404 for Claude Opus 4.5). The client asked for a model we list, so this is our
+# routing's failure and the stand-in answers. A 404 about anything else (a stored response,
+# a file id) stays the client's.
+_PROVIDER_SIDE_404 = re.compile(r"\bmodels?\b", re.I)
 
 # Provider 400s that only say it is full right now (2026-12-05: MaxAI answered 107 requests in two days
 # with 400 code 10117 "MaxAI is at capacity right now"; 10 GPT 5.6 users got upstream_rejected).
@@ -481,6 +490,9 @@ def upstream_error(resp: httpx.Response, body: bytes, model=None) -> tuple[int, 
         # The provider refused its own setup, not the client's request (2026-12-03: a Claude
         # Desktop request on Opus 4.5 got "This authentication style is incompatible with the long
         # context beta header"). Retryable: the model's stand-in answers instead of a 400.
+        uz, en = upstream_errors.MESSAGES["upstream_error"]
+        return 502, "upstream_error", uz, headers, en
+    if st == 404 and not localized and (not message.strip() or _PROVIDER_SIDE_404.search(message)):
         uz, en = upstream_errors.MESSAGES["upstream_error"]
         return 502, "upstream_error", uz, headers, en
     if st == 400 and not localized and _PROVIDER_BUSY_400.search(message):

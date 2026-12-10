@@ -127,3 +127,59 @@ def test_the_stand_in_answers_when_the_provider_is_at_capacity(env):
     assert r.json()["choices"][0]["message"]["content"] == "from-reserve"
     failed = env.db.one("SELECT error FROM usage_logs WHERE user_id=? AND status_code<>200 ORDER BY id LIMIT 1", (uid,))
     assert failed is None or failed["error"] == "upstream_400:model_busy:busy"
+
+
+_NO_CREDIT = ("Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing "
+              "to upgrade or purchase credits.")
+
+
+def test_an_official_key_out_of_credit_is_the_providers_failure():
+    # 2026-12-10: the official Anthropic key is the first reserve of every Claude row. Out of credit it
+    # answers 400; without this the client got upstream_rejected and the next reserve never answered.
+    status, code, *_ = upstream_error(httpx.Response(400), _body(_NO_CREDIT))
+    assert (status, code) == (502, "upstream_error")
+
+
+@pytest.mark.parametrize("body", [_body("model: claude-opus-4-5"), _body("Model not found"),
+                                  _body("The model `x` does not exist"), b"", b"Not Found"])
+def test_a_404_about_the_model_is_the_providers_failure(body):
+    # 2026-12-09: the official key answered 404 for Claude Opus 4.5, so its reserve never answered.
+    status, code, *_ = upstream_error(httpx.Response(404), body)
+    assert (status, code) == (502, "upstream_error")
+
+
+def test_a_404_about_something_else_stays_the_clients():
+    status, code, *_ = upstream_error(httpx.Response(404), _body("Response with id 'resp_123' not found."))
+    assert (status, code) == (400, "upstream_rejected")
+
+
+@pytest.mark.parametrize(("status_code", "message"), [(404, "model: claude-opus-4-5"), (400, _NO_CREDIT)])
+def test_the_next_reserve_answers_when_the_official_key_cannot(env, status_code, message):
+    ext = FastAPI()
+
+    @ext.post("/v1/chat/completions")
+    async def chat(request: Request):
+        body = await request.json()
+        if body["model"] == "claude/claude-x":
+            return JSONResponse({"error": {"message": "overloaded"}}, status_code=503)
+        if body["model"] == "anthropic/claude-x":
+            return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status_code)
+        return {"model": body["model"], "choices": [{"index": 0, "message": {"role": "assistant", "content": "from-szg"},
+                                                     "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
+    for k, v in {"fastpath_enabled": "0", "omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key",
+                 "omni_share": "0", "claude_kimi_share": "0", "claude_real_hourly_cap": "0"}.items():
+        env.db.set_setting(k, v)
+    add_model(env, "claude-x", upstream="claude/claude-x", provider="omni")
+    add_model(env, "claude-x-rasmiy-zaxira", upstream="anthropic/claude-x", provider="omni", listed=0)
+    add_model(env, "claude-x-zaxira", upstream="szg/claude-x", provider="omni", listed=0)
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='claude-x-rasmiy-zaxira' WHERE id='claude-x'")
+        c.execute("UPDATE models SET fallback_to='claude-x-zaxira' WHERE id='claude-x-rasmiy-zaxira'")
+    uid = add_user(env, balance_som=1000)
+    key, _ = add_key(env, uid)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "claude-x", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-szg"
