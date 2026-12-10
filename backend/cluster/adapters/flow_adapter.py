@@ -302,6 +302,40 @@ class FlowAdapter(BaseAIAdapter):
         }
         return null; })()"""
 
+    # Where to click to remove each removable ingredient chip in the composer (its "cancel" icon).
+    # Only chips that carry that icon: the sent messages above show the same pictures without it.
+    LEFTOVER_INGREDIENTS_JS = """(() => {
+        let box = document.querySelector('[contenteditable="true"]');
+        for (let i = 0; box && i < 8; i++, box = box.parentElement) {
+            const spots = Array.from(box.querySelectorAll('button'))
+              .filter(b => /^(ингредиент|ingredient)$/i.test((b.getAttribute('aria-label') || '').trim()))
+              .map(b => Array.from(b.querySelectorAll('mat-icon, i, span')).find(x => (x.innerText || '').trim() === 'cancel'))
+              .filter(Boolean)
+              .map(x => { const r = x.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; });
+            if (spots.length) return spots;
+        }
+        return []; })()"""
+
+    async def drop_leftover_ingredients(self, ws) -> int:
+        """Removes ingredients left in the composer by an earlier request whose prompt was not sent.
+
+        clear_composer_text empties the text only. 2026-12-10: a clip's ingredient stayed in the
+        composer after its prompt was not taken, and the next request (another client's) went out
+        with it. A chip that will not go rests the tab rather than leak into the next clip.
+        """
+        dropped = 0
+        for _ in range(6):
+            spots = await self._js(ws, self.LEFTOVER_INGREDIENTS_JS) or []
+            if not spots:
+                if dropped:
+                    log.info("flow: removed %d ingredient(s) left over from an earlier request", dropped)
+                return dropped
+            await self._to_front(ws)
+            await cdp.click_at(ws, spots[0]["x"], spots[0]["y"])
+            dropped += 1
+            await asyncio.sleep(0.5)
+        raise FlowError("flow_unavailable", "Flow keeps an ingredient from an earlier request in the composer")
+
     async def close_picker(self, ws) -> None:
         """Closes a media picker left open by an earlier, interrupted request."""
         if await self._js(ws, self.PICKER_BUTTON_JS % "false") == "open":
@@ -423,6 +457,7 @@ class FlowAdapter(BaseAIAdapter):
         """One clip for `prompt` (optionally starting from `image_path`). Returns (mp4 bytes, meta)."""
         t0 = time.monotonic()
         await self.ensure_project(ws)
+        await self.drop_leftover_ingredients(ws)
         before = await self.tiles(ws)
         # Counted BEFORE sending: an approval or error left over from an earlier prompt must never be acted on
         errors_before = await self._agent_errors(ws)
