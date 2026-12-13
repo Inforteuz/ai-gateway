@@ -22,7 +22,11 @@ DIRECTIONS: dict[str, Direction] = {}
 LEGACY: dict[str, str] = {}
 # Renamed catalog ids: the old name keeps working and resolves to the new row.
 # Fable took the Claude naming scheme on 2026-12-02 (owner's call).
-RENAMED: dict[str, str] = {"fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2"}
+# Sonnet 4.5 has no source left since 2026-12-14: every Kiro account was suspended, Anthropic retired
+# the model and the "maxai" route answers any name with one Google model. Its name answers on
+# Sonnet 4.6, under Sonnet 4.6's own name and price (owner's call).
+RENAMED: dict[str, str] = {"fable-5.1": "claude-fable-5-1", "fable-5.2": "claude-fable-5-2",
+                           "claude-sonnet-4-5": "claude-sonnet-4-6"}
 
 
 def current(model_id):

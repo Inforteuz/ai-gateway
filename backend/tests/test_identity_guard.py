@@ -325,3 +325,20 @@ def test_the_clause_keeps_the_infrastructure_line_for_backend_questions_only():
     clause = branding.confidential_clause("OpenAI")
     assert "simply asks who you are" in clause and "do not mention the platform, its infrastructure" in clause
     assert clause.index("Only when the user asks what is really behind you") < clause.index("does not disclose")
+
+
+def test_the_retired_sonnet_4_5_name_answers_as_sonnet_4_6(env):
+    # 2026-12-14: Sonnet 4.5 has no source left. Its name reaches the Sonnet 4.6 row, and the model
+    # introduces itself as Sonnet 4.6, not as the retired name.
+    seen: dict = {}
+    key = _setup(env, "ok", seen)
+    add_model(env, "claude-sonnet-4-6", upstream="claude/claude-sonnet-4-6", provider="omni")
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET display_name='Claude Sonnet 4.6', family='claude' WHERE id='claude-sonnet-4-6'")
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "salom"}]})
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == "claude-sonnet-4-6"
+    assert seen["body"]["model"] == "claude/claude-sonnet-4-6"
+    assert "You are Claude Sonnet 4.6" in seen["body"]["messages"][0]["content"]
+    assert env.db.scalar("SELECT model FROM usage_logs WHERE status_code=200") == "claude-sonnet-4-6"

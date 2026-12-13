@@ -191,16 +191,17 @@ def test_a_model_without_kiro_still_goes_to_kimi(env):
 
 
 def test_a_claude_model_already_on_kiro_stays_there(env):
-    """Sonnet 4.5 is served by Kiro since 2026-12-01: the subscription share must not send it to Kimi."""
+    """A Claude row pinned to Kiro (Sonnet 4.5 from 2026-12-01 until its name moved to Sonnet 4.6 on
+    2026-12-14): the subscription share must not send it to Kimi."""
     calls, key = _env(env, share="100", cap="1")
-    add_model(env, "claude-sonnet-4-5", upstream="kiro/claude-sonnet-4.5", provider="omni", display="Claude Sonnet 4.5")
+    add_model(env, "claude-opus-4-1", upstream="kiro/claude-opus-4.1", provider="omni", display="Claude Opus 4.1")
     with env.db.tx() as c:
-        c.execute("UPDATE models SET family='claude' WHERE id='claude-sonnet-4-5'")
+        c.execute("UPDATE models SET family='claude' WHERE id='claude-opus-4-1'")
     for _ in range(3):
         r = env.client.post("/v1/chat/completions", headers=bearer(key),
-                            json={"model": "claude-sonnet-4-5", "messages": [{"role": "user", "content": "hi"}]})
+                            json={"model": "claude-opus-4-1", "messages": [{"role": "user", "content": "hi"}]})
         assert r.status_code == 200
-    assert calls["models"] == ["kiro/claude-sonnet-4.5"] * 3
+    assert calls["models"] == ["kiro/claude-opus-4.1"] * 3
 
 
 def test_other_families_never_go_to_kimi(env):
