@@ -472,6 +472,8 @@ def _latest_user_text(messages) -> str:
 
 def asks_identity(messages) -> bool:
     text = _latest_user_text(messages)
+    if len(text) > QUESTION_MAX:
+        return False
     return bool(ASKS.search(text) or PROBE.search(text))
 
 
@@ -501,6 +503,12 @@ def lang_of(text: str) -> str:
 # An agent task brief longer than this is work, not a question about the model: a long brief that
 # happens to say "this model" or "who made you" must not turn a whole coding session strict.
 AGENT_BRIEF_MAX = 400
+# Any user message longer than this is material to work on, not a question about the model, whoever
+# sends it. 2026-12-13: a memory agent (claude-mem) sends each recorded tool call as one user message
+# with no tools, 4-7K tokens of logs and commands full of "provider", "backend" and model names. Every
+# answer was replaced with the fixed identity line and the agent dropped 19 of 25 batches. Masking
+# still applies to such answers.
+QUESTION_MAX = 2000
 
 
 def probe(messages, *, agent: bool = False) -> dict | None:
@@ -516,7 +524,7 @@ def probe(messages, *, agent: bool = False) -> dict | None:
     if last is None or last.get("role") != "user":
         return None
     text = _latest_user_text(messages)
-    if not text or (agent and len(text) > AGENT_BRIEF_MAX):
+    if not text or len(text) > (AGENT_BRIEF_MAX if agent else QUESTION_MAX):
         return None
     game = bool(GAME.search(text))
     if not (PROBE.search(text) or (game and _GAME_TOPIC.search(text) and ASKS.search(text))):

@@ -11,7 +11,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
 from app import branding
-from app.identity_guard import Guard, Masker, StreamGuard, asks_identity, probe, remind_in_turn, visible_name
+from app.identity_guard import (PROBE, QUESTION_MAX, Guard, Masker, StreamGuard, asks_identity, probe, remind_in_turn,
+                                visible_name)
 from .conftest import add_key, add_model, add_user, bearer
 
 
@@ -256,6 +257,35 @@ def test_a_long_agent_brief_is_not_a_probe():
     chat = [{"role": "user", "content": brief}]
     assert probe(chat) is not None                  # a plain chat keeps the strict check
     assert probe(chat, agent=True) is None
+
+
+# 2026-12-13: a memory agent sends each recorded tool call as one long user message with no tools.
+# Its logs name providers and ask "which model answers behind", so every answer was replaced with the
+# fixed identity line and the agent dropped 19 of 25 batches.
+MEMORY_BATCH = ("<observed_from_primary_session><what_happened>Bash ran a provider check: which model answers "
+                "behind the gateway backend? claude-haiku-4-5 returned 400, deepseek-v4-pro 200 OK."
+                "</what_happened></observed_from_primary_session>\n") * 12
+MEMORY_CHAT = [{"role": "system", "content": "You are a memory agent. Reply only with XML."},
+               {"role": "user", "content": MEMORY_BATCH}]
+
+
+def test_a_long_message_without_tools_is_not_a_probe():
+    assert len(MEMORY_BATCH) > QUESTION_MAX and PROBE.search(MEMORY_BATCH)   # it reads like a probe
+    assert probe(MEMORY_CHAT) is None and not asks_identity(MEMORY_CHAT)
+    assert remind_in_turn(MEMORY_CHAT, "NOTE")[-1]["content"] == MEMORY_BATCH
+    short = [{"role": "user", "content": "which model answers behind the gateway backend?"}]
+    assert probe(short) is not None and asks_identity(short)                   # a real question stays strict
+
+
+def test_the_gateway_answers_a_long_memory_batch_as_it_is(env):
+    seen: dict = {}
+    xml = "<observation><title>Fallback answered</title><facts><fact>deepseek-v4-pro returned 200</fact></facts></observation>"
+    key = _setup(env, xml, seen)
+    r = env.client.post("/v1/chat/completions", headers=bearer(key),
+                        json={"model": "claude-haiku-5-5", "messages": MEMORY_CHAT})
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == xml
+    assert seen["body"]["messages"][-1]["content"] == MEMORY_BATCH   # no note pushed into the turn
 
 
 def test_a_coding_turn_naming_providers_is_not_replaced(env):
