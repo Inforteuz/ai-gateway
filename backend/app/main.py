@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
+import json
 import logging
 import os
 import secrets
@@ -199,8 +201,11 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
     async def http_error(request: Request, exc: StarletteHTTPException):
         code = {404: "not_found", 405: "method_not_allowed"}.get(exc.status_code, "http_error")
         english = _english(request)
+        hint = await _endpoint_hint(request) if english and exc.status_code == 405 else None
         if exc.status_code == 404:
-            message = _not_found_en(request) if english else "Manzil topilmadi."
+            message = await _not_found_en(request) if english else "Manzil topilmadi."
+        elif hint:
+            message = f"Method not allowed: {request.method} {request.url.path}. Did you mean {hint}?"
         else:
             message = str(exc.detail)
         return JSONResponse({"error": {"message": message, "type": "invalid_request_error", "code": code}},
@@ -248,10 +253,87 @@ def _english(request: Request) -> bool:
     return not (path == "/portal" or path.startswith("/portal/"))
 
 
-def _not_found_en(request: Request) -> str:
-    """Names what was asked for, so a wrong path or method is visible in the client's log."""
-    return (f"Unknown URL: {request.method} {request.url.path}. "
-            "API endpoints start with /v1, for example POST /v1/chat/completions.")
+async def _not_found_en(request: Request) -> str:
+    """Names what was asked for, so a wrong path or method is visible in the client's log, and
+    the endpoint that was probably meant (owner, 2026-12-17: a hint for the developer)."""
+    where = f"Unknown URL: {request.method} {request.url.path}."
+    hint = await _endpoint_hint(request)
+    if hint:
+        return f"{where} Did you mean {hint}?"
+    return f"{where} API endpoints start with /v1, for example POST /v1/chat/completions."
+
+
+def _api_routes(app) -> dict[str, set[str]]:
+    """The API's fixed endpoints (no path parameters) and their methods."""
+    routes = getattr(app.state, "api_routes", None)
+    if routes is None:
+        routes = {}
+
+        def walk(items) -> None:
+            for r in items:
+                inner = getattr(r, "original_router", None)   # newer FastAPI keeps included routers whole
+                if inner is not None:
+                    walk(inner.routes)
+                    continue
+                path, methods = getattr(r, "path", "") or "", getattr(r, "methods", None) or set()
+                if path.startswith("/v1/") and "{" not in path and getattr(r, "name", "") != "spa":
+                    routes.setdefault(path, set()).update(m for m in methods if m != "HEAD")
+        walk(app.routes)
+        app.state.api_routes = routes
+    return routes
+
+
+async def _endpoint_hint(request: Request) -> str | None:
+    """"POST /v1/chat/completions" for a mistyped path (/chat/completions, /v1/chat/completion,
+    /api/v1/messages, GET on a POST endpoint), or, when the path says nothing, for the body's
+    shape (a chat body sent to /v1). None when there is no good guess."""
+    routes = _api_routes(request.app)
+    raw = "/" + "/".join(part for part in request.url.path.lower().split("/") if part)
+    cut = raw.rfind("/v1/")
+    path = raw[cut:] if cut >= 0 else ("" if raw in ("/", "/v1") or raw.endswith("/v1") else "/v1" + raw)
+    guess = None
+    if path in routes:
+        guess = path
+    elif path:
+        longer = [p for p in routes if p.startswith(path + "/")]
+        close = longer or difflib.get_close_matches(path, list(routes), n=1, cutoff=0.85)
+        guess = close[0] if close else None
+    if guess is None:
+        guess = _endpoint_for_body(await _json_body(request), request.headers)
+    if guess not in routes:
+        return None
+    methods = routes[guess]
+    method = request.method if request.method in methods else ("POST" if "POST" in methods else min(methods))
+    if (method, guess) == (request.method, request.url.path):
+        return None
+    return f"{method} {guess}"
+
+
+def _endpoint_for_body(body, headers) -> str | None:
+    if not isinstance(body, dict):
+        return None
+    model = str(body.get("model") or "").lower()
+    if isinstance(body.get("messages"), list):
+        return "/v1/messages" if headers.get("anthropic-version") else "/v1/chat/completions"
+    if "input" in body and model:
+        return "/v1/responses"
+    if isinstance(body.get("prompt"), str):
+        if "seconds" in body or "video" in model:
+            return "/v1/videos"
+        if "size" in body or "image" in model or "rasm" in model:
+            return "/v1/images/generations"
+        return "/v1/completions"
+    return None
+
+
+async def _json_body(request: Request):
+    if "json" not in (request.headers.get("content-type") or ""):
+        return None
+    try:
+        raw = await request.body()
+        return json.loads(raw) if len(raw) <= 4_000_000 else None
+    except Exception:       # a body already read, cut off or not JSON: no guess from it
+        return None
 
 
 # The console page's Content-Security-Policy (security audit 2026-12-09). Scripts come only from
@@ -293,10 +375,13 @@ def _mount_spa(app: FastAPI, root: Path) -> None:
     # catch-all's "Method Not Allowed". Real routes are registered first and still win.
     @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
                    include_in_schema=False)
-    def spa(path: str, request: Request):
+    async def spa(path: str, request: Request):
         if path.startswith(("v1/", "portal/")) or path in ("v1", "portal"):
-            raise ApiError(404, "not_found", "Manzil topilmadi.", en=_not_found_en(request))
+            raise ApiError(404, "not_found", "Manzil topilmadi.", en=await _not_found_en(request))
         if request.method not in ("GET", "HEAD"):
+            # A POST to an API path without /v1 (base URL set to the bare host) gets the endpoint it meant
+            if _english(request) and await _endpoint_hint(request):
+                raise ApiError(404, "not_found", "Manzil topilmadi.", en=await _not_found_en(request))
             raise StarletteHTTPException(405)
         candidate = (root / path).resolve()
         if path and candidate.is_file() and root.resolve() in candidate.parents:

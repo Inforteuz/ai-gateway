@@ -1782,6 +1782,8 @@ export default {
   "api.err.too_many_concurrent": "Too many requests at once. Wait for the earlier ones to finish.",
   "api.err.context_length_exceeded": "The conversation is longer than the model's context. Start a new one.",
   "api.err.video_not_found": "The video was not found.",
+  "api.err.link_expired": "This link has expired or the file was deleted.",
+  "api.err.video_failed": "The video could not be made. You were not charged.",
   "api.err.video_not_ready": "The video is not ready yet.",
   "api.err.video_expired": "The video has expired and was deleted.",
   "amal qiladi.": "applies.",

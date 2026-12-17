@@ -191,6 +191,13 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Video clips generated at once across the gateway (/v1/videos, app/videos.py). A clip keeps
     # a cluster browser busy for minutes; the rest wait in the queue. 0 = queue only, none start.
     "video_max_concurrent": "2",
+    # Chat models' video tools (app/media_tools.py): offered when the user asks for a video or an
+    # animation. "0" = off. generate_video queues a clip of `chat_video_model` (pro: `chat_video_pro_model`),
+    # billed as /v1/videos; render_motion_video needs the motion renderer (docker-compose.motion.yml).
+    "chat_media_tools": "1",
+    "chat_video_model": "sable-video",
+    "chat_video_pro_model": "sable-video-pro",
+    "motion_base_url": "",          # e.g. http://motion:8090; "" = render_motion_video is not offered
     # --- Google and Telegram login ---
     # Public site URL: the redirect_uri sent to Google is built from it, so it
     # must match the URL in the Google console exactly. When empty it is taken

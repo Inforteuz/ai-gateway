@@ -1,0 +1,257 @@
+"""Motion renderer: an HTML/CSS/JS animation in, an H.264 MP4 out (2026-12-17, owner's call).
+
+Chat models make "motion videos" the way Claude does in its own sandbox: they write an animated
+web page, and something records it. The gateway (app/media_tools.py) sends that page here.
+
+Each frame is drawn at an exact time, so the clip is smooth however slow the machine is:
+- JavaScript time (Date, performance.now, timers, requestAnimationFrame) runs on Playwright's
+  fake clock, moved forward one frame at a time;
+- CSS animations, transitions and the Web Animations API are paused and set to the frame's time;
+- each frame is a screenshot, piped to ffmpeg.
+
+The page is untrusted (a model wrote it). It runs in a fresh browser context, without the
+network except GET requests to a few public CDNs for libraries and fonts. This container holds
+no secrets and sits on its own network with the gateway only (docker-compose.motion.yml).
+
+POST /render {"html": str, "seconds": 1-30, "fps": 12-60, "width": int, "height": int}
+  200 video/mp4 (X-Frames, X-Console-Errors), or 4xx/5xx {"error": {"code", "message", "console"}}
+GET /health -> {"ok": true}
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from aiohttp import web
+from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import async_playwright
+
+log = logging.getLogger("motion")
+
+MAX_HTML = 400_000
+MAX_SECONDS = 30
+MAX_FRAMES = 900
+MAX_SIDE = 1920
+MIN_SIDE = 160
+RENDER_TIMEOUT = 240.0
+LOAD_TIMEOUT = 20_000            # ms for the page and its CDN scripts to load
+CONCURRENCY = int(os.getenv("MOTION_CONCURRENCY", "1"))
+FFMPEG = os.getenv("MOTION_FFMPEG", "ffmpeg")
+CLOCK_START = 1767225600000     # 2026-01-01T00:00:00Z
+# Libraries and fonts a page may load. Everything else (other sites, private addresses, other
+# methods) is refused, so a page cannot reach anything inside the network.
+CDN_HOSTS = frozenset({
+    "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "esm.sh",
+    "fonts.googleapis.com", "fonts.gstatic.com", "cdn.tailwindcss.com",
+})
+_LOCAL_SCHEMES = ("data:", "blob:", "about:")
+MAX_WAITING = int(os.getenv("MOTION_MAX_WAITING", "4"))     # renders waiting for a slot; more get 503
+# Routes see HTTP only: a page's WebSocket, WebRTC and WebTransport would go around them. Sockets
+# are closed (context.route_web_socket), the other two are taken away before any script runs,
+# and Chromium resolves no name but the CDNs' (--host-resolver-rules).
+_NO_SOCKETS = """for (const k of ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceTransport",
+                 "WebTransport", "RTCRtpSender", "RTCRtpReceiver"]) {
+  try { Object.defineProperty(window, k, {value: undefined, writable: false, configurable: false}); } catch (e) {}
+}"""
+# Per frame: every CSS/WAAPI animation is paused at the frame's time, counted from when the
+# renderer first saw it (an animation a script starts at 2 s begins at its own 0, not at 2 s).
+_SEEK = """t => {
+  const seen = window.__motionSeen || (window.__motionSeen = new WeakMap());
+  for (const a of document.getAnimations()) {
+    try {
+      if (!seen.has(a)) seen.set(a, t);
+      a.pause();
+      a.currentTime = Math.max(0, t - seen.get(a));
+    } catch (e) {}
+  }
+}"""
+
+
+class RenderError(Exception):
+    def __init__(self, status: int, code: str, message: str, console: list[str] | None = None):
+        super().__init__(message)
+        self.status, self.code, self.message, self.console = status, code, message, console or []
+
+
+def _even(value, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not MIN_SIDE <= value <= MAX_SIDE:
+        raise RenderError(400, "invalid_size", f"`{name}` must be a whole number from {MIN_SIDE} to {MAX_SIDE}.")
+    return value - value % 2        # H.264 with yuv420p needs even sides
+
+
+def parse(body) -> dict:
+    if not isinstance(body, dict):
+        raise RenderError(400, "invalid_request", "The body must be a JSON object.")
+    html = body.get("html")
+    if not isinstance(html, str) or not html.strip():
+        raise RenderError(400, "invalid_html", "`html` is required.")
+    if len(html) > MAX_HTML:
+        raise RenderError(400, "invalid_html", f"`html` must be at most {MAX_HTML} characters.")
+    seconds = body.get("seconds", 5)
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0.5 <= seconds <= MAX_SECONDS:
+        raise RenderError(400, "invalid_seconds", f"`seconds` must be from 0.5 to {MAX_SECONDS}.")
+    fps = body.get("fps", 30)
+    if isinstance(fps, bool) or not isinstance(fps, int) or not 12 <= fps <= 60:
+        raise RenderError(400, "invalid_fps", "`fps` must be a whole number from 12 to 60.")
+    frames = round(seconds * fps)
+    if frames > MAX_FRAMES:
+        raise RenderError(400, "too_many_frames", f"seconds x fps must be at most {MAX_FRAMES} frames.")
+    return {"html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
+            "width": _even(body.get("width", 1280), "width"), "height": _even(body.get("height", 720), "height")}
+
+
+def allowed_request(url: str, method: str) -> bool:
+    if url.startswith(_LOCAL_SCHEMES):
+        return True
+    parts = urlsplit(url)
+    return method == "GET" and parts.scheme == "https" and (parts.hostname or "").lower() in CDN_HOSTS
+
+
+async def _guard(route) -> None:
+    req = route.request
+    if allowed_request(req.url, req.method):
+        await route.continue_()
+    else:
+        await route.abort("blockedbyclient")
+
+
+async def _close_socket(ws) -> None:
+    await ws.close(code=1008, reason="blocked")
+
+
+def browser_args() -> list[str]:
+    only_cdns = "MAP * ~NOTFOUND, " + ", ".join(f"EXCLUDE {h}" for h in sorted(CDN_HOSTS))
+    return ["--disable-dev-shm-usage", "--mute-audio", "--disable-background-networking", "--disable-extensions",
+            "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            f"--host-resolver-rules={only_cdns}"]
+
+
+async def render(browser, job: dict) -> tuple[bytes, list[str]]:
+    """The clip's bytes and the page's console errors."""
+    console: list[str] = []
+    context = await browser.new_context(viewport={"width": job["width"], "height": job["height"]},
+                                        device_scale_factor=1, java_script_enabled=True,
+                                        service_workers="block", accept_downloads=False)
+    try:
+        await context.route("**/*", _guard)
+        await context.route_web_socket("**/*", _close_socket)
+        await context.add_init_script(_NO_SOCKETS)
+        page = await context.new_page()
+        page.on("console", lambda m: console.append(m.text[:300]) if m.type == "error" and len(console) < 20 else None)
+        page.on("pageerror", lambda e: console.append(str(e)[:300]) if len(console) < 20 else None)
+        # Fake time, the same for every render, that moves only when a frame is taken. Installed
+        # clocks keep flowing with real time until paused; then a slow machine drew the animation
+        # ahead of its frames (a 3 s clip showed 6 s of a canvas animation).
+        await page.clock.install(time=CLOCK_START)
+        await page.clock.pause_at(CLOCK_START + 1000)
+        try:
+            await page.set_content(job["html"], wait_until="load", timeout=LOAD_TIMEOUT)
+        except PlaywrightError as e:
+            raise RenderError(422, "page_load_failed", f"The page did not load: {str(e).splitlines()[0][:200]}", console)
+        try:
+            await page.evaluate("document.fonts ? document.fonts.ready.then(() => true) : true")
+        except PlaywrightError:
+            pass
+        step = 1000.0 / job["fps"]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "clip.mp4")
+            ffmpeg = await asyncio.create_subprocess_exec(
+                FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", str(job["fps"]),
+                "-c:v", "png", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out,
+                stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            stdin, stderr = ffmpeg.stdin, ffmpeg.stderr
+            assert stdin is not None and stderr is not None
+            try:
+                for i in range(job["frames"]):
+                    await page.evaluate(_SEEK, i * step)
+                    shot = await page.screenshot(type="png", animations="allow", caret="hide")
+                    stdin.write(shot)
+                    await stdin.drain()
+                    await page.clock.run_for(int(round((i + 1) * step) - round(i * step)))
+                stdin.close()
+                err = await stderr.read()
+                code = await ffmpeg.wait()
+            except (ConnectionResetError, BrokenPipeError):
+                err = await stderr.read()
+                await ffmpeg.wait()
+                raise RenderError(500, "encode_failed", f"ffmpeg stopped: {err.decode(errors='replace')[:200]}", console)
+            except BaseException:
+                if ffmpeg.returncode is None:
+                    ffmpeg.kill()
+                await ffmpeg.wait()
+                raise
+            if code != 0:
+                raise RenderError(500, "encode_failed", f"ffmpeg failed: {err.decode(errors='replace')[:200]}", console)
+            with open(out, "rb") as f:
+                return f.read(), console
+    finally:
+        await context.close()
+
+
+async def _in_slot(app, job: dict) -> tuple[bytes, list[str]]:
+    async with app["slots"]:
+        return await render(app["browser"], job)
+
+
+async def handle_render(request: web.Request) -> web.Response:
+    app = request.app
+    try:
+        try:
+            body = json.loads(await request.read())
+        except ValueError:
+            raise RenderError(400, "invalid_json", "The body must be JSON.")
+        job = parse(body)
+        t0 = time.monotonic()
+        if app["waiting"] >= MAX_WAITING:
+            raise RenderError(503, "busy", "The renderer is busy. Try again in a minute.")
+        app["waiting"] += 1
+        try:
+            # The wait for a slot counts toward the time limit, so a queue cannot grow without end
+            clip, console = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
+        finally:
+            app["waiting"] -= 1
+        log.info("rendered %d frames %dx%d in %.1fs", job["frames"], job["width"], job["height"], time.monotonic() - t0)
+        return web.Response(body=clip, content_type="video/mp4",
+                            headers={"X-Frames": str(job["frames"]), "X-Console-Errors": json.dumps(console)[:2000]})
+    except RenderError as e:
+        return web.json_response({"error": {"code": e.code, "message": e.message, "console": e.console}}, status=e.status)
+    except asyncio.TimeoutError:
+        return web.json_response({"error": {"code": "render_timeout",
+                                            "message": f"Rendering took longer than {int(RENDER_TIMEOUT)} s."}}, status=504)
+    except PlaywrightError as e:
+        log.warning("render failed: %s", str(e).splitlines()[0][:200])
+        return web.json_response({"error": {"code": "render_failed", "message": str(e).splitlines()[0][:200]}}, status=500)
+
+
+async def handle_health(request: web.Request) -> web.Response:
+    return web.json_response({"ok": request.app["browser"].is_connected()})
+
+
+async def _lifespan(app: web.Application):
+    pw = await async_playwright().start()
+    app["browser"] = await pw.chromium.launch(args=browser_args())
+    app["slots"] = asyncio.Semaphore(CONCURRENCY)
+    app["waiting"] = 0
+    yield
+    await app["browser"].close()
+    await pw.stop()
+
+
+def make_app() -> web.Application:
+    app = web.Application(client_max_size=MAX_HTML * 4 + 4096)
+    app.cleanup_ctx.append(_lifespan)
+    app.router.add_post("/render", handle_render)
+    app.router.add_get("/health", handle_health)
+    return app
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    web.run_app(make_app(), host="0.0.0.0", port=int(os.getenv("MOTION_PORT", "8090")), access_log=None,
+                handler_cancellation=True)   # the gateway gave up: stop rendering

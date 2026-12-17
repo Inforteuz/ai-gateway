@@ -1782,6 +1782,8 @@ export default {
   "api.err.too_many_concurrent": "Слишком много одновременных запросов. Дождитесь завершения предыдущих.",
   "api.err.context_length_exceeded": "Диалог длиннее контекста модели. Начните новый диалог.",
   "api.err.video_not_found": "Видео не найдено.",
+  "api.err.link_expired": "Срок действия ссылки истёк или файл удалён.",
+  "api.err.video_failed": "Видео не удалось создать. Деньги не списаны.",
   "api.err.video_not_ready": "Видео ещё не готово.",
   "api.err.video_expired": "Срок хранения видео истёк, оно удалено.",
   "amal qiladi.": "применяется.",

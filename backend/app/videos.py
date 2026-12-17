@@ -18,10 +18,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import logging
 import math
+import os
 import re
+import secrets
 import time
 import uuid
 
@@ -31,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, catalog, directions, ext_media, gateway, model_gate, playground_media, prompt_boost
+from . import billing, branding, catalog, directions, ext_media, gateway, model_gate, playground_media, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -236,6 +240,20 @@ def finish_job(db: Database, job_id: str, *, status_code: int, clip: bytes = b""
     return dict(done)
 
 
+def store_render(db: Database, *, job_id: str, user_id: int, key_id: int | None, model: str, source_chars: int,
+                 seconds: str, size: str, clip: bytes, owner: str, ip: str | None, latency_ms: int) -> dict | None:
+    """Keeps a clip made outside the queue (the motion renderer, app/media_tools.py) as a finished,
+    free job: same storage, expiry, /v1/videos listing and usage row as a queued clip. The row is
+    written as in_progress under this process, so the queue worker never claims it."""
+    ts = now()
+    with db.tx() as c:
+        c.execute("""INSERT INTO video_jobs(id, user_id, key_id, model, public_model, upstream, prompt_chars, status,
+                         progress, seconds, size, free, price, hold, owner, ip, created_at, started_at)
+                     VALUES (?,?,?,?,?,?,?,'in_progress',0,?,?,1,0,0,?,?,?,?)""",
+                  (job_id, user_id, key_id, model, model, model, source_chars, seconds, size, owner, ip, ts, ts))
+    return finish_job(db, job_id, status_code=200, clip=clip, seconds=seconds, size=size, latency_ms=latency_ms)
+
+
 def recover(db: Database) -> int:
     """Fails jobs that will never finish: in_progress under an app process that is gone (restart,
     crash) and queued ones that waited past QUEUE_LIMIT. Their hold is released, nothing charged."""
@@ -416,7 +434,6 @@ async def process(app, job: dict) -> dict | None:
 # --- routes ------------------------------------------------------------------------------------------------------
 async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
     state = request.app.state
-    db: Database = state.db
     cfg = state.config
     hard_limit = max(cfg.max_body_bytes, cfg.max_multimodal_bytes)
     declared = request.headers.get("content-length", "")
@@ -432,14 +449,23 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
     model_id = body.get("model")
     ctx["model"] = model_id if isinstance(model_id, str) and model_id else "-"
+    return await queue(state, key, job_id=job_id, model_id=model_id, prompt=body.get("prompt"), image=image,
+                       seconds_given=body.get("seconds"), size_given=body.get("size"), ip=client_ip(request))
+
+
+async def queue(state, key: dict, *, job_id: str, model_id, prompt, image: str | None, seconds_given, size_given,
+                ip: str | None) -> dict:
+    """Checks a clip request, holds its price and queues it. Shared by POST /v1/videos and the
+    chat models' generate_video tool (app/media_tools.py). The caller wakes the worker."""
+    db: Database = state.db
+    cfg = state.config
     model, public_id = await run_in_threadpool(_video_model, db, model_id)
-    prompt = body.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise ApiError(400, "invalid_prompt", "'prompt' berilmagan.")
     if len(prompt) > MAX_PROMPT_CHARS:
         raise ApiError(400, "invalid_prompt", f"'prompt' {MAX_PROMPT_CHARS} belgidan oshmasligi kerak.",
                        en=f"`prompt` must be at most {MAX_PROMPT_CHARS} characters.")
-    seconds, size = parse_seconds(body.get("seconds")), parse_size(body.get("size"))
+    seconds, size = parse_seconds(seconds_given), parse_size(size_given)
     settings = await run_in_threadpool(db.get_settings)
     external = ext_media.is_video_model(model)
     if external:
@@ -452,7 +478,7 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
         elif image:
             raise ApiError(400, "unsupported_feature", "Bu model rasmdan video yaratmaydi.",
                            en="This model does not take a reference image.")
-        if body.get("seconds") not in (None, "") and seconds != ext_media.VIDEO_SECONDS:
+        if seconds_given not in (None, "") and seconds != ext_media.VIDEO_SECONDS:
             raise ApiError(400, "invalid_seconds", f"Bu model uchun 'seconds' faqat {ext_media.VIDEO_SECONDS}.",
                            en=f"`seconds` for this model must be {ext_media.VIDEO_SECONDS}.")
         if size not in ext_media.VIDEO_RATIOS:
@@ -473,7 +499,7 @@ async def _admit(request: Request, key: dict, job_id: str, ctx: dict) -> dict:
            "prompt_chars": len(prompt), "status": "queued", "progress": 0, "seconds": seconds, "size": size,
            "error": None, "free": int(bool(key["free"])),
            "price": 0 if free_mode else billing.cost_for(CLIP_TOKENS, model["price_out_per_1m"]),
-           "ip": client_ip(request), "created_at": now(), "completed_at": None}
+           "ip": ip, "created_at": now(), "completed_at": None}
     try:
         await run_in_threadpool(insert_job, db, job, monthly_limit=key["monthly_limit"], max_active=cfg.per_key_concurrent)
     except billing.BillingError as e:
@@ -564,3 +590,74 @@ async def video_content(video_id: str, request: Request, variant: str = "video")
                        en="The video has expired and was deleted.")
     return Response(bytes(row["data"]), media_type=row["mime"],
                     headers={"Content-Disposition": f'attachment; filename="{video_id}.mp4"'})
+
+
+# --- links without a key (2026-12-17) -----------------------------------------------------------------------------
+# A chat model that made a clip (app/media_tools.py) gives the user a link to open in a browser,
+# where there is no API key. The link names one clip and carries its expiry and an HMAC; it works
+# until the clip is purged (FILE_TTL) and opens nothing else.
+_MEDIA_NAME = re.compile(r"(video_[0-9a-f]{24})\.mp4")
+_RANGE = re.compile(r"bytes=(\d*)-(\d*)")
+_LINK_KEY: bytes | None = None
+
+
+def _link_key() -> bytes:
+    """Derived from SF_KEY_SECRET, so links survive a restart and work on every app process.
+    Without it (development, tests) a per-process key: links last until the process ends."""
+    global _LINK_KEY
+    if _LINK_KEY is None:
+        secret = os.getenv("SF_KEY_SECRET", "").strip()
+        _LINK_KEY = (hashlib.sha256(b"media-link\x00" + secret.encode()).digest() if secret
+                     else secrets.token_bytes(32))
+    return _LINK_KEY
+
+
+def _media_sig(job_id: str, expires: int) -> str:
+    return hmac.new(_link_key(), f"{job_id}.{expires}".encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def media_link(job_id: str, completed_at: int) -> str:
+    """The clip's public URL, valid until the clip is purged."""
+    expires = int(completed_at) + FILE_TTL
+    return f"{branding.API_URL or '/v1'}/media/{job_id}.mp4?e={expires}&s={_media_sig(job_id, expires)}"
+
+
+@router.get("/media/{name}")
+async def media_file(name: str, request: Request, e: str = "", s: str = ""):
+    match = _MEDIA_NAME.fullmatch(name)
+    expires = int(e) if e.isdigit() and len(e) <= 12 else 0
+    if not match or not expires or not hmac.compare_digest(s.encode(), _media_sig(match[1], expires).encode()):
+        raise ApiError(404, "not_found", "Fayl topilmadi.", en="No such file.")
+    if expires <= now():
+        raise ApiError(410, "link_expired", "Havola muddati tugagan.", en="This link has expired.")
+    db: Database = request.app.state.db
+    # Size first: a seek reads only its bytes, not the whole clip (substring of bytea)
+    row = await run_in_threadpool(db.one, "SELECT mime, length(data) AS size FROM video_files WHERE job_id=?", (match[1],))
+    if row is None:
+        job = await run_in_threadpool(db.one, "SELECT status FROM video_jobs WHERE id=?", (match[1],))
+        if job is not None and job["status"] in ACTIVE:
+            raise ApiError(409, "video_not_ready", "Video hali tayyorlanmoqda. Bir necha daqiqadan keyin qayta oching.",
+                           headers={"Retry-After": "60"},
+                           en="The video is still being made. Open the link again in a few minutes.")
+        if job is not None and job["status"] == "failed":
+            raise ApiError(404, "video_failed", "Video yaratilmadi (pul yechilmadi).",
+                           en="The video could not be made. You were not charged.")
+        raise ApiError(410, "link_expired", "Fayl o'chirilgan.", en="The file has expired and was deleted.")
+    size = int(row["size"])
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600",
+               "Content-Disposition": f'inline; filename="{name}"', "X-Content-Type-Options": "nosniff"}
+    # One byte range, as browsers ask for while playing and seeking (Safari plays nothing without it)
+    rng = _RANGE.fullmatch((request.headers.get("range") or "").strip())
+    if rng and (rng[1] or rng[2]):
+        if rng[1]:
+            start, end = int(rng[1]), min(int(rng[2]) if rng[2] else size - 1, size - 1)
+        else:
+            start, end = max(0, size - int(rng[2])), size - 1
+        if start >= size or start > end:
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}"})
+        part = await run_in_threadpool(db.scalar, "SELECT substring(data FROM ? FOR ?) FROM video_files WHERE job_id=?",
+                                       (start + 1, end - start + 1, match[1]))
+        return Response(bytes(part or b""), status_code=206, media_type=row["mime"],
+                        headers={**headers, "Content-Range": f"bytes {start}-{end}/{size}"})
+    data = await run_in_threadpool(db.scalar, "SELECT data FROM video_files WHERE job_id=?", (match[1],))
+    return Response(bytes(data or b""), media_type=row["mime"], headers=headers)

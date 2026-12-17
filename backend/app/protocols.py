@@ -765,6 +765,25 @@ class ResponsesStream:
         # The Responses stream has no ping event; an SSE comment keeps proxies and the client from timing out
         return self._start() + [b": keepalive\n\n"]
 
+    def progress(self) -> list[bytes]:
+        """A keep-alive that is an event: Codex ends a stream that sends no event for 5 minutes, and an
+        SSE comment is not one. Used while the gateway waits minutes for a clip (app/media_tools.py)."""
+        if not self.started:
+            return self._start()
+        return [self._ev("response.in_progress", response=_response_shell(
+            self.resp_id, self.model, "in_progress", [], None, self.created))]
+
+    def add_items(self, items: list[dict]) -> list[bytes]:
+        """Finished output items the gateway made itself (an image_generation_call), in front of the answer."""
+        out = self._start()
+        for item in items:
+            self.output.append(item)
+            idx = len(self.output) - 1
+            out.append(self._ev("response.output_item.added", output_index=idx,
+                                item={**{k: v for k, v in item.items() if k != "result"}, "status": "in_progress"}))
+            out.append(self._ev("response.output_item.done", output_index=idx, item=item))
+        return out
+
     def _close_text(self) -> list[bytes]:
         if not self.text_item:
             return []
@@ -851,6 +870,24 @@ class ResponsesStream:
         out.append(self._ev("response.completed", response=_response_shell(
             self.resp_id, self.model, "completed", self.output, self.usage, self.created, self.cache)))
         return out
+
+
+def chat_as_chunk(chat: dict) -> dict:
+    """A finished chat completion as one stream chunk, for a stream converter: an answer put together
+    first (gateway tool turns) still goes out as the stream the client asked for."""
+    choice = (chat.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    delta: dict = {"role": "assistant"}
+    if msg.get("content"):
+        delta["content"] = msg["content"]
+    if msg.get("tool_calls"):
+        delta["tool_calls"] = [{"index": i, "id": c.get("id") or _id("call"), "type": "function",
+                                "function": {"name": (c.get("function") or {}).get("name") or "",
+                                             "arguments": (c.get("function") or {}).get("arguments") or "{}"}}
+                               for i, c in enumerate(msg["tool_calls"])]
+    return {"id": chat.get("id"), "object": "chat.completion.chunk", "model": chat.get("model"),
+            "choices": [{"index": 0, "delta": delta, "finish_reason": choice.get("finish_reason") or "stop"}],
+            "usage": chat.get("usage")}
 
 
 def responses_error(status: int, message: str, code: str) -> dict:

@@ -2383,8 +2383,14 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
     # Anthropic requires max_tokens; a Responses body without max_output_tokens means "model limit"
     request.state.output_unlimited = "max_tokens" not in chat
     search = protocols.anthropic_server_search(body) if anthropic else None
-    if search:
-        return await _anthropic_search_response(request, body, chat, model, search, error_body)
+    from . import media_tools
+    media_tools.note_client_tools(body, "messages" if anthropic else "responses")
+    asked = media_tools.asked_for(chat) or media_tools.wants_image(body, chat)
+    media = await run_in_threadpool(media_tools.offer, request.app.state.db, chat, body) if asked else None
+    if search or (media and anthropic):
+        return await _anthropic_search_response(request, body, chat, model, search, error_body, media)
+    if media:
+        return await _responses_tools_response(request, body, chat, model, extra, media, error_body)
     try:
         response = await proxy(request, "chat/completions")
     except ApiError as exc:
@@ -2480,26 +2486,46 @@ async def _web_search(query: str, search: dict) -> tuple[str, list[dict]]:
     return note, kept
 
 
-async def _anthropic_with_search(request: Request, body: dict, chat: dict, model: str, search: dict) -> dict:
-    """Runs the model with a `web_search` function until it answers, doing each search here, and
-    returns the Messages answer with Anthropic's server-tool blocks in front (protocols.py)."""
+async def _tool_turns(request: Request, chat: dict, *, search: dict | None, media: dict | None,
+                     force_search: bool = False) -> tuple[dict, list[dict], list[str], dict, list[dict]]:
+    """Runs the model with the gateway's own functions (web_search; generate_video and
+    render_motion_video, app/media_tools.py) until it answers, running each call here.
+
+    Returns (the last chat completion, Anthropic search blocks, media links, uses, Responses
+    image_generation_call items). The gateway's
+    calls are removed from the final message, and any link the model left out of its answer is
+    added to it, so the client sees an ordinary answer (plus its own tool calls, if any)."""
     from cluster import web_search
+    from . import media_tools
     state = request.app.state
     key = await run_in_threadpool(lookup_key, state.db, request)
-    # The prompt-cache path rebuilds messages from the original body: it would drop the search turns
+    # The prompt-cache path rebuilds messages from the original body: it would drop the tool turns
     request.state.anthropic_cache_body = None
     client_tools = list(chat.get("tools") or [])
     messages = list(chat["messages"])
     base = {k: v for k, v in chat.items() if k not in ("stream", "stream_options", "tools", "tool_choice", "messages")}
     blocks: list[dict] = []
-    uses, prompt_total, output_total = 0, 0, 0
-    force = protocols.anthropic_search_now(body) and not client_tools
+    links: list[str] = []
+    images: list[dict] = []
+    uses: dict[str, int] = {protocols.SEARCH_TOOL: 0}
+    prompt_total, output_total = 0, 0
+    # A client function of the same name is the client's: the gateway's is not offered then
+    taken = {(t.get("function") or {}).get("name") for t in client_tools if isinstance(t, dict)}
+    own = ({protocols.SEARCH_TOOL} | set(media_tools.NAMES)) - taken
     while True:
+        offered = []
+        if search and uses[protocols.SEARCH_TOOL] < search["max_uses"]:
+            offered.append(protocols.search_function_tool())
+        if media:
+            offered += media_tools.functions(media, uses)
+        offered = [t for t in offered if t["function"]["name"] in own]
         turn = {**base, "messages": messages, "stream": False}
-        if uses < search["max_uses"]:
-            turn["tools"] = client_tools + [protocols.search_function_tool()]
-            if force and uses == 0:
-                turn["tool_choice"] = "required"
+        if offered:
+            turn["tools"] = client_tools + offered
+            if force_search and uses[protocols.SEARCH_TOOL] == 0 and protocols.SEARCH_TOOL in own:
+                # With media tools beside it, named: "required" would let the model start a paid clip instead
+                turn["tool_choice"] = "required" if len(offered) == 1 else {
+                    "type": "function", "function": {"name": protocols.SEARCH_TOOL}}
             elif chat.get("tool_choice") is not None and client_tools:
                 turn["tool_choice"] = chat["tool_choice"]
         elif client_tools:
@@ -2512,55 +2538,122 @@ async def _anthropic_with_search(request: Request, body: dict, chat: dict, model
         prompt_total += int(u.get("prompt_tokens") or 0)
         output_total += int(u.get("completion_tokens") or 0)
         msg = ((data.get("choices") or [{}])[0].get("message")) or {}
-        calls = [c for c in msg.get("tool_calls") or [] if (c.get("function") or {}).get("name") == protocols.SEARCH_TOOL]
-        if not calls or uses >= search["max_uses"]:
-            break
-        if (msg.get("content") or "").strip():
+        offered_names = {t["function"]["name"] for t in offered}
+        every = msg.get("tool_calls") or []
+        calls = [c for c in every if (c.get("function") or {}).get("name") in offered_names]
+        if not calls or len(calls) != len(every):
+            break        # the client's own calls go back to it (the gateway's of that turn are dropped below)
+        if (msg.get("content") or "").strip() and search:
             blocks.append({"type": "text", "text": msg["content"]})
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for call in calls:
-            try:
-                query = str(json.loads((call.get("function") or {}).get("arguments") or "{}").get("query") or "").strip()
-            except (ValueError, AttributeError):
-                query = ""
-            tool_id = "srvtoolu_" + uuid.uuid4().hex[:24]
-            uses += 1
-            if not query:
-                blocks += protocols.search_blocks(tool_id, query, [], error="invalid_tool_input")
-                result = "Error: the search query was empty."
-            elif uses > search["max_uses"]:
-                blocks += protocols.search_blocks(tool_id, query, [], error="max_uses_exceeded")
-                result = "Error: no more searches are allowed in this answer."
-            else:
+            name = (call.get("function") or {}).get("name")
+            if name == protocols.SEARCH_TOOL:
                 try:
-                    result, sources = await _web_search(query, search)
-                    blocks += protocols.search_blocks(tool_id, query, sources)
-                except web_search.SearchError as exc:
-                    log.info("web search failed: %s", type(exc).__name__)
-                    blocks += protocols.search_blocks(tool_id, query, [], error="unavailable")
-                    result = f"Error: {exc}"
-            messages.append({"role": "tool", "tool_call_id": call.get("id") or tool_id, "content": result})
+                    query = str(json.loads((call.get("function") or {}).get("arguments") or "{}").get("query") or "").strip()
+                except (ValueError, AttributeError):
+                    query = ""
+                tool_id = "srvtoolu_" + uuid.uuid4().hex[:24]
+                uses[name] += 1
+                if not query:
+                    blocks += protocols.search_blocks(tool_id, query, [], error="invalid_tool_input")
+                    result = "Error: the search query was empty."
+                elif uses[name] > search["max_uses"]:
+                    blocks += protocols.search_blocks(tool_id, query, [], error="max_uses_exceeded")
+                    result = "Error: no more searches are allowed in this answer."
+                else:
+                    try:
+                        result, sources = await _web_search(query, search)
+                        blocks += protocols.search_blocks(tool_id, query, sources)
+                    except web_search.SearchError as exc:
+                        log.info("web search failed: %s", type(exc).__name__)
+                        blocks += protocols.search_blocks(tool_id, query, [], error="unavailable")
+                        result = f"Error: {exc}"
+            elif name == media_tools.IMAGE_TOOL:
+                uses[name] = uses.get(name, 0) + 1
+                result, item = ((f"Error: no more {name} calls are allowed in this answer.", None)
+                                if uses[name] > media_tools.MAX_USES[name] else await _gateway_image(request, key, call))
+                if item:
+                    images.append(item)
+            else:
+                result, link = await media_tools.run(state, key, client_ip(request), call, uses)
+                if link:
+                    links.append(link)
+            messages.append({"role": "tool", "tool_call_id": call.get("id") or "call_" + uuid.uuid4().hex[:24],
+                             "content": result})
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message") or {}
+    # A gateway call past its limit is not a tool the client knows
+    kept = [c for c in msg.get("tool_calls") or [] if (c.get("function") or {}).get("name") not in own]
+    if msg.get("tool_calls") and len(kept) != len(msg["tool_calls"]):
+        msg["tool_calls"] = kept or None
+        if not kept and choice.get("finish_reason") == "tool_calls":
+            choice["finish_reason"] = "stop"
+    missing = [link for link in links if link not in (msg.get("content") or "")]
+    if missing:
+        msg["content"] = ((msg.get("content") or "").rstrip() + "\n\n" + "\n".join(missing)).strip()
+    data["usage"] = {"prompt_tokens": prompt_total, "completion_tokens": output_total,
+                     "total_tokens": prompt_total + output_total}
+    return data, blocks, links, uses, images
+
+
+async def _gateway_image(request: Request, key: dict, call: dict) -> tuple[str, dict | None]:
+    """Codex's picture (media_tools.IMAGE_TOOL) through /v1/images/generations' own path, billed as
+    a picture there. Returns (text for the model, OpenAI's image_generation_call item or None)."""
+    from . import media_tools
+    args = media_tools.parse_args(call)
+    prompt = str(args.get("prompt") or "").strip()
+    if not prompt:
+        return "Error: `prompt` is empty. Describe the picture and call again.", None
+    settings = await run_in_threadpool(request.app.state.db.get_settings)
+    size = args.get("size") if args.get("size") in media_tools.IMAGE_SIZES else media_tools.IMAGE_SIZES[0]
+    body = {"model": settings.get("chat_image_model") or media_tools.DEFAULT_IMAGE_MODEL, "prompt": prompt[:4000],
+            "n": 1, "size": size, "response_format": "b64_json"}
+    request.state.translated_chat = body
+    request.state.translated_body = json.dumps(body, ensure_ascii=False).encode()
+    try:
+        response = await _proxy_attempts(request, "images/generations", key, "req_" + uuid.uuid4().hex[:24], time.monotonic())
+        data = json.loads(bytes(response.body))
+    except ApiError as exc:
+        return f"Error: the picture was not made: {exc.body(english=True)['error']['message']}", None
+    except ValueError:
+        return "Error: the image model sent an unreadable answer.", None
+    first = (data.get("data") or [{}])[0] if isinstance(data, dict) else {}
+    if isinstance(first.get("b64_json"), str) and first["b64_json"]:
+        return ("The picture was generated and is shown to the user with your answer. Do not repeat it or "
+                "describe it at length.",
+                {"type": "image_generation_call", "id": "ig_" + uuid.uuid4().hex[:24], "status": "completed",
+                 "revised_prompt": first.get("revised_prompt") or prompt, "result": first["b64_json"]})
+    if isinstance(first.get("url"), str) and first["url"]:
+        return f"The picture is ready: {first['url']}\nGive the user this exact link.", None
+    return "Error: the image model returned no picture.", None
+
+
+async def _anthropic_with_tools(request: Request, body: dict, chat: dict, model: str, search: dict | None,
+                                media: dict | None) -> dict:
+    """The Messages answer, with Anthropic's web_search server-tool blocks in front (protocols.py)."""
+    data, blocks, _links, uses, _images = await _tool_turns(
+        request, chat, search=search, media=media, force_search=bool(search) and protocols.anthropic_search_now(body)
+        and not chat.get("tools"))
     answer = protocols.chat_to_anthropic(data, model)
-    # A search call past the limit is not a tool the client knows
-    answer["content"] = [b for b in answer["content"] if not (b["type"] == "tool_use" and b.get("name") == protocols.SEARCH_TOOL)]
-    if answer["stop_reason"] == "tool_use" and not any(b["type"] == "tool_use" for b in answer["content"]):
-        answer["stop_reason"] = "end_turn"
     answer["content"] = blocks + answer["content"]
-    answer["usage"] = {"input_tokens": prompt_total, "output_tokens": output_total,
-                       "server_tool_use": {"web_search_requests": uses}}
+    answer["usage"] = {"input_tokens": data["usage"]["prompt_tokens"], "output_tokens": data["usage"]["completion_tokens"]}
+    if search:
+        answer["usage"]["server_tool_use"] = {"web_search_requests": uses[protocols.SEARCH_TOOL]}
     return answer
 
 
-async def _anthropic_search_response(request: Request, body: dict, chat: dict, model: str, search: dict, error_body):
+async def _anthropic_search_response(request: Request, body: dict, chat: dict, model: str, search: dict | None,
+                                     error_body, media: dict | None = None):
     if not body.get("stream"):
         try:
-            return JSONResponse(await _anthropic_with_search(request, body, chat, model, search))
+            return JSONResponse(await _anthropic_with_tools(request, body, chat, model, search, media))
         except ApiError as exc:
             return JSONResponse(error_body(exc.status, exc.body(english=True)["error"]["message"], exc.code),
                                 status_code=exc.status, headers=exc.headers)
-    # Streaming: the answer is put together first (searches and model turns), so the client gets the
+    # Streaming: the answer is put together first (tool calls and model turns), so the client gets the
     # message start at once and a ping every few seconds until the blocks follow.
-    task = asyncio.create_task(_anthropic_with_search(request, body, chat, model, search))
+    task = asyncio.create_task(_anthropic_with_tools(request, body, chat, model, search, media))
     msg_id = "msg_" + uuid.uuid4().hex[:24]
 
     async def events():
@@ -2578,6 +2671,51 @@ async def _anthropic_search_response(request: Request, body: dict, chat: dict, m
                 yield protocols._sse("error", error_body(exc.status, exc.body(english=True)["error"]["message"], exc.code))
                 return
             for ev in protocols.anthropic_message_events(answer, start=False):
+                yield ev
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+async def _responses_tools_response(request: Request, body: dict, chat: dict, model: str, custom, media: dict,
+                                    error_body):
+    """/v1/responses with the gateway's media tools: the turns run first, then the answer goes out
+    as an ordinary Responses answer (or stream, keep-alives while the clip is made)."""
+    if not body.get("stream"):
+        try:
+            data, _blocks, _links, _uses, images = await _tool_turns(request, chat, search=None, media=media)
+        except ApiError as exc:
+            return JSONResponse(error_body(exc.status, exc.body(english=True)["error"]["message"], exc.code),
+                                status_code=exc.status, headers=exc.headers)
+        answer = protocols.chat_to_responses(data, model, custom)
+        answer["output"] = images + answer["output"]
+        return JSONResponse(answer)
+    task = asyncio.create_task(_tool_turns(request, chat, search=None, media=media))
+    conv = protocols.ResponsesStream(model, custom)
+
+    async def events():
+        try:
+            for ev in conv.progress():
+                yield ev
+            while not task.done():
+                await asyncio.wait({task}, timeout=SEARCH_PING_EVERY)
+                if not task.done():
+                    for ev in conv.progress():
+                        yield ev
+            try:
+                data, _blocks, _links, _uses, images = task.result()
+            except ApiError as exc:
+                for ev in conv.feed({"error": {"code": exc.code, "message": exc.body(english=True)["error"]["message"]}}):
+                    yield ev
+                return
+            for ev in conv.add_items(images):
+                yield ev
+            for ev in conv.feed(protocols.chat_as_chunk(data)):
+                yield ev
+            for ev in conv.finish():
                 yield ev
         finally:
             if not task.done():

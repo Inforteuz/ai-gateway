@@ -1782,6 +1782,8 @@ export default {
   "api.err.too_many_concurrent": "Bir vaqtda juda ko‘p so‘rov. Oldingilari tugashini kuting.",
   "api.err.context_length_exceeded": "Suhbat model kontekstidan uzun. Yangi suhbat boshlang.",
   "api.err.video_not_found": "Video topilmadi.",
+  "api.err.link_expired": "Havola muddati tugagan yoki fayl o‘chirilgan.",
+  "api.err.video_failed": "Video yaratilmadi (pul yechilmadi).",
   "api.err.video_not_ready": "Video hali tayyor emas.",
   "api.err.video_expired": "Video muddati tugagan va o‘chirilgan.",
   "amal qiladi.": "amal qiladi.",

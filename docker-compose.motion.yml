@@ -1,0 +1,38 @@
+# Motion renderer for the chat models' render_motion_video tool (app/media_tools.py).
+# Add this file to the compose command, then set the `motion_base_url` setting to
+# http://motion:8090 (empty = the tool is not offered).
+#
+# The renderer opens pages a model wrote, so it is kept apart: its own network, which only the
+# gateway joins (to call it; the database, cluster and OmniRoute stay on the default one), no
+# secrets, no volumes, read-only filesystem. The network has internet egress for the CDNs; the
+# pages themselves are held in the browser (docker/motion/render.py): HTTP only to a few public
+# CDNs, WebSockets closed, WebRTC/WebTransport removed, and no name resolves but the CDNs'.
+services:
+  api:
+    networks:
+      - default
+      - motion
+  motion:
+    image: ${COMPOSE_PROJECT_NAME:-ai-gateway}-motion:local
+    build:
+      context: .
+      dockerfile: docker/motion/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m
+      - /home/motion:size=64m
+    shm_size: 256m
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 512
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      MOTION_CONCURRENCY: "1"
+    networks:
+      - motion
+    # No published ports: only the gateway reaches it.
+
+networks:
+  motion:
