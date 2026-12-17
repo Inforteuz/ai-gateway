@@ -74,6 +74,7 @@ def setup(env, monkeypatch):
     monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=renderer), base_url="http://motion"))
     monkeypatch.setattr(media_tools, "CLIP_POLL", 0.05)
+    monkeypatch.setattr(media_tools, "_MADE", {})
     env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
     env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cluster), base_url="http://cluster")
     for k, v in {"omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key", "omni_spill_model": "",
@@ -496,3 +497,34 @@ def test_client_tool_names_are_logged_once_without_the_conversation(caplog):
     lines = [r.getMessage() for r in caplog.records if "client tools" in r.getMessage()]
     assert lines == ["client tools (anthropic, 2): Bash, present_files"]
     assert "private" not in caplog.text and "secret" not in caplog.text
+
+
+def test_an_agent_loop_cannot_make_the_same_video_again_and_again(env, setup):
+    # Claude Desktop rendered one ask five times (2026-12-17): it planned to "render and check", could
+    # not watch the clip, and its own tool calls between gave each render a fresh request
+    seen, script, key, _user = setup
+    ask = "motion video yasab ber: shisha kub"
+    loop = [{"role": "user", "content": ask},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "tu_1", "name": "TodoWrite", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "ok"}]}]
+    answers = []
+    for messages in ([loop[0]], loop, loop):
+        script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Tayyor.")]
+        r = env.client.post("/v1/messages", headers=bearer(key), json={
+            "model": "claude-x", "max_tokens": 900, "messages": messages,
+            "tools": [{"name": "TodoWrite", "input_schema": {"type": "object"}}]})
+        assert r.status_code == 200, r.text
+        answers.append(r.json()["content"][-1]["text"])
+    assert len(seen["renders"]) == 2
+    told = seen["bodies"][-1]["messages"][-1]["content"]
+    assert told.startswith("Error: 2 videos were already made") and "Do not make another one" in told
+    assert LINK.search(answers[-1])[0] in told                       # the user still gets the latest link
+    assert "do not make it again" in seen["bodies"][1]["messages"][-1]["content"]
+
+
+def test_a_new_ask_may_make_a_new_video(env, setup):
+    seen, script, key, _user = setup
+    for ask in ("motion video yasa: kub", "motion video yasa: kub", "endi motion video yasa: shar"):
+        script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Tayyor.")]
+        assert _messages(env, key, ask).status_code == 200
+    assert len(seen["renders"]) == 3

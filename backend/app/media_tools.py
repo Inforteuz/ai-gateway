@@ -197,8 +197,11 @@ def parse_args(call: dict) -> dict:
 
 
 def _ready(link: str, what: str) -> str:
-    return (f"The {what} is ready: {link}\nIt is an MP4 file; the link works for 24 hours and opens in a browser "
-            f"without signing in. Give the user this exact link.")
+    # "Finished" and "do not make it again": a model that planned to "render and check" could not
+    # watch the clip and rendered it again and again (Claude Desktop, 2026-12-17)
+    return (f"The {what} is finished: {link}\nIt is an MP4 file; the link works for 24 hours and opens in a "
+            f"browser without signing in. Give the user this exact link. The video cannot be checked from here; "
+            f"do not make it again unless the user asks for a change.")
 
 
 _RECENT: dict[tuple, tuple[str, float]] = {}
@@ -318,20 +321,52 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         errors = []
     errors = [e for e in errors if "ERR_BLOCKED_BY_CLIENT" not in str(e)]
     if errors:
-        note = "\nThe page logged errors while recording (check the video): " + "; ".join(str(e) for e in errors[:3])
+        note = ("\nThe page logged errors while recording, and the video was still made. Tell the user only if "
+                "they matter: " + "; ".join(str(e) for e in errors[:3]))
     return _ready(videos.media_link(job_id, done["completed_at"] or now()), "motion video") + note, job_id
 
 
-async def run(state, key: dict, ip: str | None, call: dict, uses: dict) -> tuple[str, str | None]:
+# An agent client (Claude Desktop) sends a new request after each of its own tool calls, so the
+# per-answer limit above did not stop a model that made the same video again and again: one ask
+# was rendered five times, minutes each (2026-12-17). Per ask of the person, at most this many.
+PER_ASK = {VIDEO_TOOL: 2, MOTION_TOOL: 2}
+ASK_FOR = 3600.0
+_MADE: dict[tuple, tuple[int, str, float]] = {}
+
+
+def last_words(chat: dict) -> str:
+    """The person's last own words (the last user turn with text; tool results and client notes left out)."""
+    for m in reversed(chat.get("messages") or []):
+        if isinstance(m, dict) and m.get("role") == "user":
+            text = _NOT_WORDS.sub(" ", _text(m.get("content"))).strip()
+            if text:
+                return text[:SCAN_CHARS]
+    return ""
+
+
+async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str = "") -> tuple[str, str | None]:
     """Runs one gateway media call: (text for the model, link) - the link only when a clip was made."""
     name = str((call.get("function") or {}).get("name") or "")
     uses[name] = uses.get(name, 0) + 1
     if uses[name] > MAX_USES.get(name, 0):
         return f"Error: no more {name} calls are allowed in this answer.", None
+    made = (name, key["id"], hashlib.sha256(ask.encode()).hexdigest()[:32]) if ask and name in PER_ASK else None
+    count, last, at = _MADE.get(made, (0, "", 0.0)) if made else (0, "", 0.0)
+    if time.monotonic() - at > ASK_FOR:
+        count = 0
+    if made and count >= PER_ASK[name]:
+        return (f"Error: {count} videos were already made for this request; the latest is {last} . Do not make "
+                f"another one: give the user that link and ask what they want changed."), last
     args = parse_args(call)
     text, job_id = await (_generate_video(state, key, ip, args) if name == VIDEO_TOOL
                           else _render_motion(state, key, ip, args))
     link = re.search(r"https?://\S+|/v1/media/\S+", text) if job_id else None
+    if made and link:
+        cutoff = time.monotonic() - ASK_FOR
+        for k in [k for k, v in _MADE.items() if v[2] < cutoff]:
+            _MADE.pop(k, None)
+        if len(_MADE) < 10_000:
+            _MADE[made] = (count + 1, link[0], time.monotonic())
     return text, link[0] if link else None
 
 

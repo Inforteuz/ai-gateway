@@ -2544,6 +2544,7 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
     # A client function of the same name is the client's: the gateway's is not offered then
     taken = {(t.get("function") or {}).get("name") for t in client_tools if isinstance(t, dict)}
     own = ({protocols.SEARCH_TOOL} | set(media_tools.NAMES)) - taken
+    ask = media_tools.last_words(chat)
     while True:
         offered = []
         if search and uses[protocols.SEARCH_TOOL] < search["max_uses"]:
@@ -2610,7 +2611,7 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
                 if item:
                     images.append(item)
             else:
-                result, link = await media_tools.run(state, key, client_ip(request), call, uses)
+                result, link = await media_tools.run(state, key, client_ip(request), call, uses, ask)
                 if link:
                     links.append(link)
             messages.append({"role": "tool", "tool_call_id": call.get("id") or "call_" + uuid.uuid4().hex[:24],
