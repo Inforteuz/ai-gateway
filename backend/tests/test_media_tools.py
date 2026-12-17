@@ -469,3 +469,30 @@ def test_codex_stream_starts_the_answer_with_the_line_while_rendering(env, setup
     assert len(final["output"]) == 1                                   # one message: the line, then the answer
     text = final["output"][0]["content"][0]["text"]
     assert text.startswith(media_tools.PROGRESS["generate_video"]) and LINK.search(text)
+
+
+def test_the_longest_render_allowed_fits_in_both_timeouts():
+    # A 20 s glass-and-blur page took 190 s for 600 frames on the server (2026-12-17): the 900
+    # frames the renderer allows need about 285 s, more than its old 240 s. The gateway waits
+    # longer than the renderer, so the model gets the renderer's own error, not a cut connection.
+    import pathlib
+    src = (pathlib.Path(__file__).resolve().parents[2] / "docker" / "motion" / "render.py").read_text()
+    const = lambda name: float(re.search(rf"^{name} = ([\d_.]+)", src, re.M)[1].replace("_", ""))   # noqa: E731
+    slow_fps = 600 / 190
+    assert const("MAX_FRAMES") / slow_fps < const("RENDER_TIMEOUT") < media_tools.RENDER_TIMEOUT
+    assert media_tools.RENDER_TIMEOUT < 600 - 120          # SDKs give up at 600 s; two model turns fit beside it
+
+
+def test_client_tool_names_are_logged_once_without_the_conversation(caplog):
+    # How a clip can be shown inside Claude Desktop depends on its own file tools: their names are
+    # logged (once per set), never their descriptions or the messages
+    media_tools._SEEN.clear()
+    body = {"tools": [{"name": "Bash", "description": "secret-ish text", "input_schema": {}},
+                      {"type": "function", "function": {"name": "present_files"}}],
+            "messages": [{"role": "user", "content": "private words"}]}
+    with caplog.at_level("INFO", logger=media_tools.log.name):
+        media_tools.note_client_tools(body, "anthropic")
+        media_tools.note_client_tools(body, "anthropic")
+    lines = [r.getMessage() for r in caplog.records if "client tools" in r.getMessage()]
+    assert lines == ["client tools (anthropic, 2): Bash, present_files"]
+    assert "private" not in caplog.text and "secret" not in caplog.text

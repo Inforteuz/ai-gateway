@@ -38,7 +38,9 @@ MAX_SECONDS = 30
 MAX_FRAMES = 900
 MAX_SIDE = 1920
 MIN_SIDE = 160
-RENDER_TIMEOUT = 240.0
+# Heavy pages (blur, glass, big shadows) record at about 3 frames a second: 600 frames took 190 s
+# on the server (2026-12-17), so the 900 frames allowed need more than the 240 s this was
+RENDER_TIMEOUT = 420.0
 LOAD_TIMEOUT = 20_000            # ms for the page and its CDN scripts to load
 CONCURRENCY = int(os.getenv("MOTION_CONCURRENCY", "1"))
 FFMPEG = os.getenv("MOTION_FFMPEG", "ffmpeg")

@@ -44,10 +44,10 @@ MAX_USES = {VIDEO_TOOL: 2, MOTION_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a fail
 # The line a streaming client shows while the gateway runs a slow tool: without it Claude Desktop
 # showed only "Thinking" for minutes (2026-12-17). English, no emoji (the owner's choice).
 PROGRESS = {VIDEO_TOOL: "Generating the video, this can take a few minutes...",
-            MOTION_TOOL: "Rendering the motion video, this takes about a minute..."}
+            MOTION_TOOL: "Rendering the motion video, this can take a few minutes..."}
 CLIP_WAIT = 240.0         # a chat answer waits this long for its clip (SDKs time out at 600 s); then it gives the link
 CLIP_POLL = 3.0
-RENDER_TIMEOUT = 300.0
+RENDER_TIMEOUT = 450.0     # the renderer's own 420 s (its queue wait included), and the reply on top
 DEFAULT_VIDEO_MODEL, DEFAULT_PRO_MODEL, DEFAULT_IMAGE_MODEL = "sable-video", "sable-video-pro", "sable-image-pro"
 IMAGE_SIZES = ("1024x1024", "1536x1024", "1024x1536")
 VIDEO_SIZES = {"16:9": "1280x720", "9:16": "720x1280"}
@@ -341,7 +341,8 @@ _SEEN: set[tuple] = set()
 
 def note_client_tools(body: dict, protocol: str) -> None:
     """Logs, once per process for each new combination, the kinds of server tools a client sent
-    (code_execution_..., image_generation...). Types only, never the conversation."""
+    (code_execution_..., image_generation...) and the names of its own tools (Claude Desktop's file
+    tools decide how a clip can be shown in it). Types and names only, never the conversation."""
     tools = body.get("tools") if isinstance(body, dict) else None
     if not isinstance(tools, list):
         return
@@ -350,3 +351,8 @@ def note_client_tools(body: dict, protocol: str) -> None:
     if kinds and (protocol, kinds) not in _SEEN and len(_SEEN) < 200:
         _SEEN.add((protocol, kinds))
         log.info("client server tools (%s): %s", protocol, ", ".join(kinds))
+    names = tuple(sorted({str(t.get("name") or (t.get("function") or {}).get("name") or "")[:60] for t in tools
+                          if isinstance(t, dict) and t.get("type") in (None, "function", "custom")} - {""}))[:120]
+    if names and (protocol, "names", names) not in _SEEN and len(_SEEN) < 200:
+        _SEEN.add((protocol, "names", names))
+        log.info("client tools (%s, %d): %s", protocol, len(names), ", ".join(names))
