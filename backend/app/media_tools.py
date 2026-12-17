@@ -41,6 +41,10 @@ MOTION_TOOL = "render_motion_video"
 IMAGE_TOOL = "generate_image"
 NAMES = frozenset({VIDEO_TOOL, MOTION_TOOL, IMAGE_TOOL})
 MAX_USES = {VIDEO_TOOL: 2, MOTION_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a failed render may be fixed and retried
+# The line a streaming client shows while the gateway runs a slow tool: without it Claude Desktop
+# showed only "Thinking" for minutes (2026-12-17). English, no emoji (the owner's choice).
+PROGRESS = {VIDEO_TOOL: "Generating the video, this can take a few minutes...",
+            MOTION_TOOL: "Rendering the motion video, this takes about a minute..."}
 CLIP_WAIT = 240.0         # a chat answer waits this long for its clip (SDKs time out at 600 s); then it gives the link
 CLIP_POLL = 3.0
 RENDER_TIMEOUT = 300.0

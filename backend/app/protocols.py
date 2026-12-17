@@ -323,14 +323,24 @@ def search_blocks(tool_id: str, query: str, sources: list[dict], error: str | No
     return [use, {"type": "web_search_tool_result", "tool_use_id": tool_id, "content": content}]
 
 
-def anthropic_message_events(msg: dict, *, start: bool = True) -> list[bytes]:
-    """A finished Messages answer as the SSE events a streaming client expects."""
+def anthropic_text_block(index: int, text: str) -> list[bytes]:
+    """One whole text block of a streamed Messages answer."""
+    return [_sse("content_block_start", {"type": "content_block_start", "index": index,
+                                         "content_block": {"type": "text", "text": ""}}),
+            _sse("content_block_delta", {"type": "content_block_delta", "index": index,
+                                         "delta": {"type": "text_delta", "text": text}}),
+            _sse("content_block_stop", {"type": "content_block_stop", "index": index})]
+
+
+def anthropic_message_events(msg: dict, *, start: bool = True, first: int = 0) -> list[bytes]:
+    """A finished Messages answer as the SSE events a streaming client expects. `first`: the index of
+    its first block, when blocks were already sent before it (a progress line, app/gateway.py)."""
     events = []
     if start:
         events.append(_sse("message_start", {"type": "message_start", "message": {
             **msg, "content": [], "stop_reason": None, "usage": {"input_tokens": msg["usage"].get("input_tokens", 0),
                                                                  "output_tokens": 0}}}))
-    for i, b in enumerate(msg["content"]):
+    for i, b in enumerate(msg["content"], start=first):
         t = b.get("type")
         if t == "text":
             events.append(_sse("content_block_start", {"type": "content_block_start", "index": i,

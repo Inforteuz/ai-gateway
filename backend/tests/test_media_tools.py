@@ -403,3 +403,69 @@ def test_codex_stream_keeps_sending_events_while_the_clip_is_made(env, setup, mo
         raw = r.read().decode()
     kinds = [json.loads(line[6:])["type"] for line in raw.splitlines() if line.startswith("data: ")]
     assert kinds.count("response.in_progress") >= 3 and kinds[-1] == "response.completed"
+
+
+def _sse_events(raw: str) -> list[tuple[str, dict]]:
+    out, kind = [], None
+    for line in raw.splitlines():
+        if line.startswith("event: "):
+            kind = line[7:]
+        elif line.startswith("data: "):
+            data = json.loads(line[6:])
+            out.append((kind or data.get("type"), data))
+    return out
+
+
+def test_claude_stream_says_what_it_is_doing_while_the_clip_is_made(env, setup, monkeypatch):
+    # Claude Desktop showed only "Thinking" for minutes while the clip was made (2026-12-17): a plain
+    # English line (no emoji) is a text block of its own, sent while the clip is still being made
+    from app import gateway
+    seen, script, key, _user = setup
+    monkeypatch.setattr(gateway, "SEARCH_PING_EVERY", 0.05)
+    monkeypatch.setattr(media_tools, "CLIP_POLL", 0.3)
+    script += [_reply(calls=[("generate_video", {"prompt": "waves"})]), _reply("Tayyor.")]
+    with env.client.stream("POST", "/v1/messages", headers=bearer(key), json={
+            "model": "claude-x", "max_tokens": 900, "stream": True,
+            "messages": [{"role": "user", "content": "video yasa: to'lqinlar"}]}) as r:
+        assert r.status_code == 200
+        raw = r.read().decode()
+    events = _sse_events(raw)
+    kinds = [k for k, _ in events]
+    starts = [d for k, d in events if k == "content_block_start"]
+    assert [d["index"] for d in starts] == list(range(len(starts)))     # the answer's blocks follow the line
+    first = [d for k, d in events if k == "content_block_delta" and d["index"] == 0][0]["delta"]["text"]
+    assert first == media_tools.PROGRESS["generate_video"] + "\n\n"
+    assert first.isascii()
+    assert "ping" in kinds[kinds.index("content_block_start"):]       # it came while the clip was still being made
+    assert LINK.search(raw.replace("\\u0026", "&"))
+    assert kinds[-1] == "message_stop"
+
+
+def test_no_progress_line_when_no_slow_tool_runs(env, setup):
+    seen, script, key, _user = setup
+    script += [_reply("Qanday video kerak?")]
+    with env.client.stream("POST", "/v1/messages", headers=bearer(key), json={
+            "model": "claude-x", "max_tokens": 900, "stream": True,
+            "messages": [{"role": "user", "content": "motion video yasay olasanmi?"}]}) as r:
+        raw = r.read().decode()
+    texts = [d["delta"]["text"] for k, d in _sse_events(raw) if k == "content_block_delta"]
+    assert texts == ["Qanday video kerak?"]
+
+
+def test_codex_stream_starts_the_answer_with_the_line_while_rendering(env, setup, monkeypatch):
+    from app import gateway
+    seen, script, key, _user = setup
+    monkeypatch.setattr(gateway, "SEARCH_PING_EVERY", 0.05)
+    monkeypatch.setattr(media_tools, "CLIP_POLL", 0.3)
+    script += [_reply(calls=[("generate_video", {"prompt": "waves"})]), _reply("Done.")]
+    with env.client.stream("POST", "/v1/responses", headers=bearer(key), json=_codex("make a video of waves", True)) as r:
+        raw = r.read().decode()
+    events = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: ")]
+    kinds = [e["type"] for e in events]
+    first_delta = kinds.index("response.output_text.delta")
+    assert events[first_delta]["delta"] == media_tools.PROGRESS["generate_video"] + "\n\n"
+    assert "response.in_progress" in kinds[first_delta:]              # sent while the clip was still being made
+    final = [e for e in events if e["type"] == "response.completed"][0]["response"]
+    assert len(final["output"]) == 1                                   # one message: the line, then the answer
+    text = final["output"][0]["content"][0]["text"]
+    assert text.startswith(media_tools.PROGRESS["generate_video"]) and LINK.search(text)

@@ -2462,6 +2462,37 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
 SEARCH_PING_EVERY = 8
 
 
+class _Progress:
+    """The lines a stream shows while _tool_turns runs a slow gateway tool (media_tools.PROGRESS),
+    each tool's once. Called by _tool_turns; the stream waits on it beside the task."""
+
+    def __init__(self):
+        self.lines: list[str] = []
+        self.shown: set[str] = set()
+        self.nudge = asyncio.Event()
+
+    def __call__(self, name: str) -> None:
+        from .media_tools import PROGRESS
+        if name in PROGRESS and name not in self.shown:
+            self.shown.add(name)
+            self.lines.append(PROGRESS[name] + "\n\n")
+            self.nudge.set()
+
+    def drain(self) -> list[str]:
+        self.nudge.clear()
+        lines, self.lines = self.lines, []
+        return lines
+
+    async def wait(self, task: asyncio.Task, timeout: float) -> list[str]:
+        """Until the task ends, a line comes or the timeout passes; the lines that came."""
+        waiter = asyncio.ensure_future(self.nudge.wait())
+        try:
+            await asyncio.wait({task, waiter}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+        return self.drain()
+
+
 async def _web_search(query: str, search: dict) -> tuple[str, list[dict]]:
     """(note for the model, [{title, url}]) for one query; the cluster's search module, which sends
     the query alone (never the conversation). SearchError when nothing usable came back."""
@@ -2487,7 +2518,8 @@ async def _web_search(query: str, search: dict) -> tuple[str, list[dict]]:
 
 
 async def _tool_turns(request: Request, chat: dict, *, search: dict | None, media: dict | None,
-                     force_search: bool = False) -> tuple[dict, list[dict], list[str], dict, list[dict]]:
+                     force_search: bool = False, progress: _Progress | None = None
+                     ) -> tuple[dict, list[dict], list[str], dict, list[dict]]:
     """Runs the model with the gateway's own functions (web_search; generate_video and
     render_motion_video, app/media_tools.py) until it answers, running each call here.
 
@@ -2548,6 +2580,8 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for call in calls:
             name = (call.get("function") or {}).get("name")
+            if progress:
+                progress(name)
             if name == protocols.SEARCH_TOOL:
                 try:
                     query = str(json.loads((call.get("function") or {}).get("arguments") or "{}").get("query") or "").strip()
@@ -2630,11 +2664,11 @@ async def _gateway_image(request: Request, key: dict, call: dict) -> tuple[str, 
 
 
 async def _anthropic_with_tools(request: Request, body: dict, chat: dict, model: str, search: dict | None,
-                                media: dict | None) -> dict:
+                                media: dict | None, progress: _Progress | None = None) -> dict:
     """The Messages answer, with Anthropic's web_search server-tool blocks in front (protocols.py)."""
     data, blocks, _links, uses, _images = await _tool_turns(
         request, chat, search=search, media=media, force_search=bool(search) and protocols.anthropic_search_now(body)
-        and not chat.get("tools"))
+        and not chat.get("tools"), progress=progress)
     answer = protocols.chat_to_anthropic(data, model)
     answer["content"] = blocks + answer["content"]
     answer["usage"] = {"input_tokens": data["usage"]["prompt_tokens"], "output_tokens": data["usage"]["completion_tokens"]}
@@ -2652,8 +2686,10 @@ async def _anthropic_search_response(request: Request, body: dict, chat: dict, m
             return JSONResponse(error_body(exc.status, exc.body(english=True)["error"]["message"], exc.code),
                                 status_code=exc.status, headers=exc.headers)
     # Streaming: the answer is put together first (tool calls and model turns), so the client gets the
-    # message start at once and a ping every few seconds until the blocks follow.
-    task = asyncio.create_task(_anthropic_with_tools(request, body, chat, model, search, media))
+    # message start at once, a text line when a slow tool starts, and a ping every few seconds until
+    # the blocks follow.
+    progress = _Progress()
+    task = asyncio.create_task(_anthropic_with_tools(request, body, chat, model, search, media, progress))
     msg_id = "msg_" + uuid.uuid4().hex[:24]
 
     async def events():
@@ -2661,16 +2697,25 @@ async def _anthropic_search_response(request: Request, body: dict, chat: dict, m
             yield protocols._sse("message_start", {"type": "message_start", "message": {
                 "id": msg_id, "type": "message", "role": "assistant", "model": model, "content": [],
                 "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 0, "output_tokens": 0}}})
+            sent = 0
             while not task.done():
-                await asyncio.wait({task}, timeout=SEARCH_PING_EVERY)
-                if not task.done():
+                lines = await progress.wait(task, SEARCH_PING_EVERY)
+                for line in lines:
+                    for ev in protocols.anthropic_text_block(sent, line):
+                        yield ev
+                    sent += 1
+                if not lines and not task.done():
                     yield protocols._sse("ping", {"type": "ping"})
+            for line in progress.drain():
+                for ev in protocols.anthropic_text_block(sent, line):
+                    yield ev
+                sent += 1
             try:
                 answer = task.result()
             except ApiError as exc:
                 yield protocols._sse("error", error_body(exc.status, exc.body(english=True)["error"]["message"], exc.code))
                 return
-            for ev in protocols.anthropic_message_events(answer, start=False):
+            for ev in protocols.anthropic_message_events(answer, start=False, first=sent):
                 yield ev
         finally:
             if not task.done():
@@ -2693,18 +2738,27 @@ async def _responses_tools_response(request: Request, body: dict, chat: dict, mo
         answer = protocols.chat_to_responses(data, model, custom)
         answer["output"] = images + answer["output"]
         return JSONResponse(answer)
-    task = asyncio.create_task(_tool_turns(request, chat, search=None, media=media))
+    progress = _Progress()
+    task = asyncio.create_task(_tool_turns(request, chat, search=None, media=media, progress=progress))
     conv = protocols.ResponsesStream(model, custom)
+
+    def say(lines: list[str]) -> list[bytes]:
+        # The answer's text item starts with the line; the answer itself goes on in the same item
+        return [ev for line in lines for ev in conv.feed({"choices": [{"index": 0, "delta": {"content": line}}]})]
 
     async def events():
         try:
             for ev in conv.progress():
                 yield ev
             while not task.done():
-                await asyncio.wait({task}, timeout=SEARCH_PING_EVERY)
-                if not task.done():
+                lines = await progress.wait(task, SEARCH_PING_EVERY)
+                for ev in say(lines):
+                    yield ev
+                if not lines and not task.done():
                     for ev in conv.progress():
                         yield ev
+            for ev in say(progress.drain()):
+                yield ev
             try:
                 data, _blocks, _links, _uses, images = task.result()
             except ApiError as exc:
