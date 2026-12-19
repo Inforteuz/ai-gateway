@@ -261,6 +261,26 @@ def test_thinking_switched_off_still_reaches_kimi_code_at_low(env):
     assert sent["model"] == "kimi-coding/k3.1-pro" and sent["reasoning_effort"] == "low"
 
 
+@pytest.mark.parametrize("off", [{"think": False}, {"reasoning": {"enabled": False}}, {"reasoning_effort": None}])
+def test_thinking_switched_off_another_way_still_reaches_kimi_code_at_low(env, off):
+    # 2026-12-19: 55 more 400s from a client that turns thinking off without reasoning_effort
+    seen = []
+    calls, key = _env(env, share="100", cap="0")
+    original = env.app.state.ext_http
+
+    async def capture(request):
+        seen.append(json.loads(request.content))
+        return await original._transport.handle_async_request(request)
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(capture), base_url="http://ext")
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={
+        "model": "claude-sonnet-5-5", **off, "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    sent = seen[-1]
+    assert sent["model"] == "kimi-coding/k3.1-pro" and sent["reasoning_effort"] == "low"
+    assert not ({"think", "reasoning", "thinking"} & set(sent))
+
+
 def test_a_provider_setup_400_goes_to_the_stand_in(env):
     # 2026-12-03: Opus 4.5 on the Claude subscription answered a large Claude Desktop request with
     # "This authentication style is incompatible with the long context beta header" and the user got

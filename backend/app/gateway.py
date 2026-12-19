@@ -1167,9 +1167,15 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         # Kimi Code (the Claude stand-in) refuses thinking switched off: "K3.1 Pro does not support
         # disabled thinking mode" (2026-12-03, 47 Claude Desktop requests with thinking disabled got a
         # 400). The lowest level it takes is "low".
-        if (reasoning in ("none", "minimal") and model["provider"] == "omni"
+        # 2026-12-19: 55 more 400s from a client that turns thinking off with `think`/`reasoning` instead
+        # of reasoning_effort (reasoning stayed ""). A request that names no thinking at all keeps Kimi's
+        # own default (claude_kimi_reasoning = "").
+        switched_off = reasoning in ("none", "minimal") or (
+            reasoning in ("", "think") and any(k in body for k in ("think", "reasoning", "reasoning_effort", "thinking"))
+            and not body.get("think"))
+        if (switched_off and model["provider"] == "omni"
                 and str(model.get("upstream_name") or "").startswith("kimi-coding/")):
-            body = {k: v for k, v in body.items() if k not in ("think", "reasoning")} | {"reasoning_effort": "low"}
+            body = {k: v for k, v in body.items() if k not in ("think", "reasoning", "thinking")} | {"reasoning_effort": "low"}
             reasoning = "low"
         # Real Claude rows think at most at `claude_effort_cap` (owner's call 2026-12-04), agents and
         # an explicit "high" included. A Claude Desktop turn at "medium" spent 14 862 of 16 384 output
@@ -1558,12 +1564,14 @@ def gemini_signed(messages):
 
 
 def _has_output(obj: dict) -> bool:
-    """True once a stream chunk carries the model's own words, reasoning, a tool call or an end."""
+    """True once a stream chunk carries the model's own words, reasoning or a tool call.
+
+    An end alone is not output (2026-12-19): Claude answered 200 with 2-38 tokens and nothing to
+    show, the end chunk counted as the first output, and 80 requests failed as stream_incomplete
+    without the fallback being tried. An answer that ends empty now goes to the fallback."""
     for ch in obj.get("choices") or []:
         if not isinstance(ch, dict):
             continue
-        if ch.get("finish_reason"):
-            return True
         d = ch.get("delta") or {}
         reasoning = d.get("reasoning") or d.get("reasoning_content") or ""
         if isinstance(reasoning, str) and reasoning.startswith(GATEWAY_PLACEHOLDER):

@@ -39,6 +39,8 @@ PRIMARY = {
              "data: [DONE]\n\n"],
     "reasoning_first": [_chunk(role="assistant"), _chunk(reasoning_content="thinking..."), _chunk("done"),
                         _chunk(finish="stop"), USAGE, "data: [DONE]\n\n"],
+    # Claude 2026-12-19: 200, an end chunk and nothing to show (2-38 tokens of nothing)
+    "empty_finish": [_chunk(role="assistant"), _chunk(""), _chunk(finish="stop"), USAGE, "data: [DONE]\n\n"],
     "tool_then_error": [_chunk(role="assistant"),
                         _chunk(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "read", "arguments": "{\"p"}}]),
                         ERROR, "data: [DONE]\n\n"],
@@ -141,6 +143,12 @@ def test_a_stream_that_ends_empty_goes_to_the_backup(env):
     calls, key = _env(env, "empty")
     r = _stream(env, key)
     assert _text(r) == "from-backup" and calls == ["claude-x", "backup/claude-x"]
+
+
+def test_an_answer_that_ends_empty_goes_to_the_backup(env):
+    calls, key = _env(env, "empty_finish")
+    r = _stream(env, key)
+    assert _text(r) == "from-backup" and calls == ["claude-x", "backup/claude-x"] and '"error"' not in r.text
 
 
 def test_a_break_after_words_continues_on_the_stand_in(env):
