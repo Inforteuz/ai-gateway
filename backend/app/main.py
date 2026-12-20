@@ -24,7 +24,7 @@ from . import avatar, geoip, image_jobs, inactive_accounts, notifications, suppo
 from . import topup_telegram
 from . import routes_security
 from .vnc import TicketStore
-from . import cluster_watch
+from . import cluster_watch, model_discovery
 from .common import ApiError
 from .config import Config
 from .db import from_config
@@ -86,6 +86,7 @@ def create_app(config: Config | None = None, http_client: httpx.AsyncClient | No
             tasks.append(asyncio.create_task(gemini_web_watch.loop(app)))
             # signed-in web accounts in the background router: Telegram when one is signed out
             tasks.append(asyncio.create_task(or_web_watch.loop(app)))
+            tasks.append(asyncio.create_task(model_discovery.loop(app)))
             # the flagships draw the same picture every hour (app/pelican.py)
             tasks.append(asyncio.create_task(pelican.loop(app)))
             # Cluster providers can fail independently — monitor them
