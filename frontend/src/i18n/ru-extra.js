@@ -53,6 +53,8 @@ export default {
   "Saqlash": "Сохранить",
   "Saqlandi": "Сохранено",
   "Bekor qilish": "Отмена",
+  "Tasdiqlang": "Подтвердите",
+  "Emailni o'zgartirish": "Изменить email",
   "Yo'q": "Нет",
   "Bepul": "Бесплатно",
   "Yo'l": "Навигация",

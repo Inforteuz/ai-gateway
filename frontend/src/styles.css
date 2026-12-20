@@ -1104,6 +1104,9 @@ table.table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
 .modal--wide { width: min(820px, 100%); }
 .modal h2 { font-size: 1.3rem; letter-spacing: -0.02em; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+/* useDialog(): confirm / prompt in the site's own modal, never the browser's box */
+.dialog-body { display: grid; gap: 14px; }
+.dialog-message { margin: 0; color: var(--fg-muted); line-height: 1.55; white-space: pre-line; max-width: 60ch; }
 
 .code {
   position: relative;

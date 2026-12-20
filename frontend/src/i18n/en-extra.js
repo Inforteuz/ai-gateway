@@ -53,6 +53,8 @@ export default {
   "Saqlash": "Save",
   "Saqlandi": "Saved",
   "Bekor qilish": "Cancel",
+  "Tasdiqlang": "Confirm",
+  "Emailni o'zgartirish": "Change email",
   "Yo'q": "No",
   "Bepul": "Free",
   "Yo'l": "Breadcrumb",

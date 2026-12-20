@@ -5,7 +5,7 @@ import { AuthCtx, useAuth } from './auth.js'
 import { forgetReferral } from './referral.js'
 import { normalizeSite } from './site.js'
 import { LangProvider, setUsdRate } from './i18n/index.jsx'
-import { BrandLoader, ToastProvider } from './components/ui.jsx'
+import { BrandLoader, DialogProvider, ToastProvider } from './components/ui.jsx'
 import UpdateBanner from './components/UpdateBanner.jsx'
 import SeasonSky from './components/SeasonSky.jsx'
 import { TermsGate } from './components/TermsDialog.jsx'
@@ -97,6 +97,7 @@ export default function App() {
     <AuthCtx.Provider value={{ ...auth, refresh, logout }}>
       <LangProvider defaultLang={auth.site.default_lang} accountCurrency={auth.user?.currency}>
       <ToastProvider>
+      <DialogProvider>
         <UpdateBanner />
         <SeasonSky />
         <Suspense fallback={<RouteLoading />}>
@@ -153,6 +154,7 @@ export default function App() {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         </Suspense>
+      </DialogProvider>
       </ToastProvider>
       </LangProvider>
     </AuthCtx.Provider>

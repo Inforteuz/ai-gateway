@@ -53,6 +53,8 @@ export default {
   "Saqlash": "Saqlash",
   "Saqlandi": "Saqlandi",
   "Bekor qilish": "Bekor qilish",
+  "Tasdiqlang": "Tasdiqlang",
+  "Emailni o'zgartirish": "Emailni o'zgartirish",
   "Yo'q": "Yo'q",
   "Bepul": "Bepul",
   "Yo'l": "Yo'l",

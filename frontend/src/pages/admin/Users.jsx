@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { api, qs } from '../../api.js'
 import { useAuth } from '../../auth.js'
 import Tape from '../../components/Tape.jsx'
-import { CopyButton, Empty, ErrorNote, Loading, Modal, useLoad, useToast } from '../../components/ui.jsx'
+import { CopyButton, Empty, ErrorNote, Loading, Modal, useDialog, useLoad, useToast } from '../../components/ui.jsx'
 import { fmtAgo, fmtDateTime, fmtSom, somToMicro, ledgerNote } from '../../format.js'
 import { LevelSelect } from '../../reasoning.jsx'
 import { IconTrash } from '../../components/icons.jsx'
@@ -56,6 +56,7 @@ function Detail({ id, onClose, onChanged, onSecret }) {
   useLocaleRefresh()
   const { user: me } = useAuth()
   const toast = useToast()
+  const dialog = useDialog()
   const { data, error, reload } = useLoad(() => api.get(`/portal/admin/users/${id}`), [id])
   const [fund, setFund] = useState({ kind: 'topup', amount: '', note: '' })
   const [busy, setBusy] = useState(false)
@@ -79,8 +80,9 @@ function Detail({ id, onClose, onChanged, onSecret }) {
         <>
           <dl className="kv">
             <dt>{tr("Email")}</dt><dd>{tr(u.email)}{' '}
-              <button type="button" className="btn btn--small" disabled={busy} onClick={() => {
-                const next = window.prompt(tr("Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi."), u.email)
+              <button type="button" className="btn btn--small" disabled={busy} onClick={async () => {
+                const next = await dialog.prompt(tr("Yangi email. Kirish shu manzil bilan bo'ladi, kirish kodlari ham shu manzilga boradi."),
+                  { title: tr("Emailni o'zgartirish"), defaultValue: u.email, inputType: 'email', okLabel: tr("Saqlash") })
                 if (!next || next.trim().toLowerCase() === u.email.toLowerCase()) return
                 run(() => api.patch(`/portal/admin/users/${id}`, { email: next.trim() }), tr("Email o'zgartirildi"))
               }}>{tr("O'zgartirish")}</button>{' '}
@@ -92,8 +94,8 @@ function Detail({ id, onClose, onChanged, onSecret }) {
             <dd>
               {data.totp?.on
                 ? <><span className="tag tag--ok">{tr("yoqilgan")}</span> <span className="dim">{fmtDateTime(data.totp.enabled_at)}, {tr("{v0} ta zaxira kod qoldi", { v0: data.totp.recovery_left })}</span>{' '}
-                    <button type="button" className="btn btn--small btn--danger" disabled={busy} onClick={() => {
-                      if (!window.confirm(tr("{v0} uchun ikki bosqichli kirish o‘chirilsinmi? Telefoni va zaxira kodlari yo‘qolgan bo‘lsa shunday qiling. Keyin u faqat parol bilan kiradi.", { v0: u.email }))) return
+                    <button type="button" className="btn btn--small btn--danger" disabled={busy} onClick={async () => {
+                      if (!await dialog.confirm(tr("{v0} uchun ikki bosqichli kirish o‘chirilsinmi? Telefoni va zaxira kodlari yo‘qolgan bo‘lsa shunday qiling. Keyin u faqat parol bilan kiradi.", { v0: u.email }), { okLabel: tr("O‘chirish"), danger: true })) return
                       run(() => api.post(`/portal/admin/users/${id}/2fa/disable`), tr("Ikki bosqichli kirish o‘chirildi."))
                     }}>{tr("O‘chirish")}</button></>
                 : <span className="dim">{tr("o‘chiq")}</span>}
@@ -116,8 +118,8 @@ function Detail({ id, onClose, onChanged, onSecret }) {
             )}
             {/* Blocking: no sign-in of any kind, every key revoked; the account stays listed as blocked */}
             {u.id !== me.id && (u.status === 'active' || u.status === 'suspended') && (
-              <button className="btn btn--small btn--danger" disabled={busy} onClick={() => {
-                if (!window.confirm(tr("{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.", { v0: (u.email) }))) return
+              <button className="btn btn--small btn--danger" disabled={busy} onClick={async () => {
+                if (!await dialog.confirm(tr("{v0} bloklansinmi? U platformaga kira olmaydi (parol, Google yoki Telegram orqali ham), barcha API kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin blokdan chiqarish mumkin.", { v0: (u.email) }), { okLabel: tr("Bloklash"), danger: true })) return
                 run(() => api.post(`/portal/admin/users/${id}/block`), tr("Akkaunt bloklandi"))
               }}>{tr("Bloklash")}</button>
             )}
@@ -128,8 +130,8 @@ function Detail({ id, onClose, onChanged, onSecret }) {
             {u.id !== me.id && <button className="btn btn--small" disabled={busy} onClick={() => run(() => api.patch(`/portal/admin/users/${id}`, { role: u.role === 'admin' ? 'user' : 'admin' }), tr("Rol o'zgardi"))}>{tr(u.role === 'admin' ? 'Administratorlikdan olish' : 'Administrator qilish')}</button>}
             {/* Archiving, not deleting: the ledger and usage rows behind an account have to stay */}
             {u.id !== me.id && u.status !== 'archived' && (
-              <button className="btn btn--small btn--danger" disabled={busy} onClick={() => {
-                if (!window.confirm(tr("{v0} arxivlansinmi? Akkaunt ro'yxatdan yo'qoladi, barcha kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin qaytarish mumkin.", { v0: (u.email) }))) return
+              <button className="btn btn--small btn--danger" disabled={busy} onClick={async () => {
+                if (!await dialog.confirm(tr("{v0} arxivlansinmi? Akkaunt ro'yxatdan yo'qoladi, barcha kalitlari bekor qilinadi va sessiyalari uziladi. Hisob tarixi va balansi saqlanib qoladi — keyin qaytarish mumkin.", { v0: (u.email) }), { okLabel: tr("Arxivlash"), danger: true })) return
                 run(() => api.post(`/portal/admin/users/${id}/archive`), 'Akkaunt arxivlandi')
               }}>{tr("Arxivlash")}</button>
             )}
@@ -192,10 +194,11 @@ export default function Users() {
   const [secret, setSecret] = useState(null)
   const { user: me } = useAuth()
   const toast = useToast()
+  const dialog = useDialog()
   // "Delete" from the list: the account is archived, never removed — its ledger has to stay
   const remove = async (e, u) => {
     e.stopPropagation()
-    if (!window.confirm(tr("{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.", { v0: u.email }))) return
+    if (!await dialog.confirm(tr("{v0} ro'yxatdan o'chirilsinmi? Akkaunt arxivga o'tadi: kira olmaydi, barcha kalitlari bekor qilinadi. Hisob tarixi saqlanadi — kerak bo'lsa \"Arxivlanganlar\" bo'limidan qaytarish mumkin.", { v0: u.email }), { okLabel: tr("O'chirish"), danger: true })) return
     try { await api.post(`/portal/admin/users/${u.id}/archive`); toast(tr("Ro'yxatdan o'chirildi")); reload() } catch (err) { toast(err, 'error') }
   }
   return (

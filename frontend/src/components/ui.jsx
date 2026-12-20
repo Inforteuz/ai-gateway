@@ -246,21 +246,79 @@ export function ToastProvider({ children }) {
 // ---------- modal ----------
 export function Modal({ title, onClose, children, wide, actions }) {
   useLocaleRefresh()
+  const overlayRef = useRef(null)
   useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && onClose?.()
+    // Only the topmost modal answers Escape: a confirm dialog over a user card must not close both
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return
+      const all = document.querySelectorAll('.overlay')
+      if (all[all.length - 1] === overlayRef.current) onClose?.()
+    }
     document.addEventListener('keydown', onKey)
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => { document.removeEventListener('keydown', onKey); document.body.style.overflow = prev }
   }, [onClose])
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
+    <div ref={overlayRef} className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={`modal ${wide ? 'modal--wide' : ''}`} role="dialog" aria-modal="true" aria-label={tr(title)}>
         <h2>{tr(title)}</h2>
         {children}
         {actions && <div className="modal-actions">{tr(actions)}</div>}
       </div>
     </div>
+  )
+}
+
+// ---------- confirm / prompt dialogs ----------
+// The browser's own confirm()/prompt() boxes are never used (owner's call 2026-12-20): they
+// show the site's address as their title, ignore the theme and the interface language of the
+// buttons. `const ok = await dialog.confirm(text, { okLabel, danger })` resolves true/false;
+// `await dialog.prompt(text, { defaultValue })` resolves the typed text, or null when cancelled.
+const DialogCtx = createContext(null)
+export const useDialog = () => useContext(DialogCtx)
+
+export function DialogProvider({ children }) {
+  const [open, setOpen] = useState(null)
+  const ask = useCallback((kind, message, options = {}) => new Promise((resolve) => {
+    setOpen({ id: `${Date.now()}-${Math.random()}`, kind, message, ...options, resolve })
+  }), [])
+  const value = useRef({
+    confirm: (message, options) => ask('confirm', message, options),
+    prompt: (message, options) => ask('prompt', message, options),
+  }).current
+  const done = (result) => { open?.resolve(result); setOpen(null) }
+  return (
+    <DialogCtx.Provider value={value}>
+      {children}
+      {open && <DialogBox key={open.id} dialog={open} onDone={done} />}
+    </DialogCtx.Provider>
+  )
+}
+
+function DialogBox({ dialog, onDone }) {
+  useLocaleRefresh()
+  const prompt = dialog.kind === 'prompt'
+  const [text, setText] = useState(dialog.defaultValue ?? '')
+  const okRef = useRef(null)
+  const inputRef = useRef(null)
+  useEffect(() => {
+    if (prompt) { inputRef.current?.focus(); inputRef.current?.select() } else okRef.current?.focus()
+  }, [prompt])
+  const cancel = () => onDone(prompt ? null : false)
+  return (
+    <Modal title={dialog.title ?? tr("Tasdiqlang")} onClose={cancel} actions={<>
+      <button type="button" className="btn" onClick={cancel}>{dialog.cancelLabel ?? tr("Bekor qilish")}</button>
+      <button ref={okRef} type="submit" form="sf-dialog" className={`btn ${dialog.danger ? 'btn--danger' : 'btn--primary'}`}>
+        {dialog.okLabel ?? tr("Tasdiqlash")}
+      </button>
+    </>}>
+      <form id="sf-dialog" className="dialog-body" onSubmit={(e) => { e.preventDefault(); onDone(prompt ? text : true) }}>
+        <p className="dialog-message">{dialog.message}</p>
+        {prompt && <input ref={inputRef} className="input" type={dialog.inputType || 'text'} value={text}
+                          onChange={(e) => setText(e.target.value)} aria-label={dialog.title ?? tr("Tasdiqlang")} />}
+      </form>
+    </Modal>
   )
 }
 

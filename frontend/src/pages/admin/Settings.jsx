@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../api.js'
 import { useSite } from '../../auth.js'
 import { META_FIELD, MODEL_PLACEHOLDER, apiOrigin } from '../../site.js'
-import { ErrorNote, Loading, PasswordInput, useLoad, useToast } from '../../components/ui.jsx'
+import { ErrorNote, Loading, PasswordInput, useDialog, useLoad, useToast } from '../../components/ui.jsx'
 import { api as _api } from '../../api.js'
 import { microToSom, somToMicro, fmtNumber } from '../../format.js'
 import { DEFAULT_LEVELS } from '../../reasoning.jsx'
@@ -23,6 +23,7 @@ const ERROR_LABELS = {
 export default function Settings() {
   useLocaleRefresh()
   const toast = useToast()
+  const dialog = useDialog()
   const site = useSite()
   const apiBase = apiOrigin(site)
   const hostname = (u) => { try { return new URL(u).hostname } catch { return '' } }
@@ -105,8 +106,8 @@ export default function Settings() {
   }
   const hookStatus = () => hookCall('get', '/portal/admin/telegram/topup-webhook')
   const hookConnect = () => hookCall('post', '/portal/admin/telegram/topup-webhook', tr("Webhook ulandi"))
-  const hookRemove = () => {
-    if (window.confirm(tr("Webhook uzilsinmi? Tugmalar ishlamay qoladi."))) hookCall('post', '/portal/admin/telegram/topup-webhook/remove', tr("Webhook uzildi"))
+  const hookRemove = async () => {
+    if (await dialog.confirm(tr("Webhook uzilsinmi? Tugmalar ishlamay qoladi."), { okLabel: tr("Uzish"), danger: true })) hookCall('post', '/portal/admin/telegram/topup-webhook/remove', tr("Webhook uzildi"))
   }
   const testExternal = async () => {
     try {
