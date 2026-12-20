@@ -373,8 +373,10 @@ MEM_GUARD_STATE_FILE = os.getenv("SF_CLUSTER_MEM_GUARD_STATE",
 # Maximum images returned per request
 MAX_IMAGES_PER_REQUEST = int(os.getenv("SF_CLUSTER_MAX_IMAGES", "4"))
 
-# Image generation takes much longer than text: separate, longer timeout
-IMAGE_REQUEST_TIMEOUT = int(os.getenv("SF_CLUSTER_IMAGE_TIMEOUT", "180"))
+# Image generation takes much longer than text: separate, longer timeout. Per account attempt.
+# 2026-12-20 (owner: browser accounts first, but faster): 180 -> 70. A hung Gemini tab held an Image
+# Pro request 177 s and left no time for the ChatGPT or Qwen accounts; most pictures finish in 25-60 s.
+IMAGE_REQUEST_TIMEOUT = int(os.getenv("SF_CLUSTER_IMAGE_TIMEOUT", "70"))
 # Video (Flow): one 8 s clip renders in ~45-60 s; the timeout covers a slow queue on Google's side.
 VIDEO_REQUEST_TIMEOUT = int(os.getenv("SF_CLUSTER_VIDEO_TIMEOUT", "300"))
 # How long a request waits for a free Flow tab before 503 (clips are sequential per tab).

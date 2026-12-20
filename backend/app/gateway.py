@@ -1383,6 +1383,10 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
     """Sends the request to the model. On failure it closes the ticket (nothing is charged) and raises ApiError."""
     # When streaming, `read` is the silence limit between chunks (a hung request must not hold a slot).
     read = state.config.stream_idle_timeout if stream else state.config.upstream_read_timeout
+    # Image Pro on the cluster gets a whole-request limit (config.image_pro_cluster_timeout); past it
+    # the fallback draws. The read timeout alone does not do it: the cluster answers only at the end.
+    pro_limit = (state.config.image_pro_cluster_timeout if model.get("provider") == "cluster"
+                 and model.get("upstream_name") == catalog.IMAGE_PRO_UPSTREAM else None)
     timeout = httpx.Timeout(connect=5.0, read=float(read), write=30.0, pool=5.0)
     try:
         guarded = (model["provider"] == "local" and not stream and url.endswith("/chat/completions")
@@ -1391,12 +1395,15 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
         outgoing = {**payload, "stream": True, "stream_options": {"include_usage": True}} if guarded else payload
         req = client.build_request("POST", url, json=outgoing, headers=headers, timeout=timeout)
         ticket.attribution["attempts"] = ticket.attribution.get("attempts", 0) + 1
-        resp = await client.send(req, stream=stream or guarded)
+        if pro_limit:
+            resp = await asyncio.wait_for(client.send(req, stream=stream or guarded), timeout=pro_limit)
+        else:
+            resp = await client.send(req, stream=stream or guarded)
     except (httpx.ConnectError, httpx.ConnectTimeout):
         await ticket.finish(status_code=503, error="upstream_unavailable")
         raise ApiError(503, "model_offline", "Model serveri hozir ulanmagan. Birozdan keyin qayta urinib ko'ring.", "server_error",
                        {"Retry-After": "30"})
-    except httpx.TimeoutException:
+    except (httpx.TimeoutException, asyncio.TimeoutError):
         await ticket.finish(status_code=504, error="upstream_timeout")
         raise ApiError(504, "upstream_timeout", "Model javob berishga ulgurmadi.", "server_error")
     except httpx.HTTPError as e:

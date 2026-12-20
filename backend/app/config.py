@@ -39,6 +39,10 @@ class Config:
     # OR / pool / external streams: how long the gateway holds the response headers waiting for the
     # model's first output, so a stream that fails before it can still go to the fallback (gateway.py).
     first_output_wait: int = field(default_factory=lambda: int(os.getenv("SF_FIRST_OUTPUT_WAIT", "180")))
+    # Image Pro on the browser cluster (Gemini, then ChatGPT, then Qwen accounts): past this many
+    # seconds the cluster's attempt is given up and the fast backup draws instead (2026-12-20: a
+    # hung Gemini tab held a picture 204 s before the backup drew it in 13 s).
+    image_pro_cluster_timeout: int = field(default_factory=lambda: int(os.getenv("SF_IMAGE_PRO_CLUSTER_TIMEOUT", "150")))
     # Opt in by concrete upstream route, e.g. provider:model. Empty keeps the
     # adapter neutral and still measures cache tokens reported automatically.
     prompt_cache_openai_routes: frozenset[str] = field(default_factory=lambda: frozenset(

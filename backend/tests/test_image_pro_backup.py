@@ -4,7 +4,9 @@ In the week before, 36 of 132 Image Pro requests failed (502/503 from the cluste
 accounts, besides refusals) with nothing behind them. OR's row asks Gemini for 2K on a new picture;
 an edit comes back at ~1024 px and the gateway doubles it, as the cluster does.
 """
+import asyncio
 import base64
+import dataclasses
 import io
 
 import httpx
@@ -27,7 +29,7 @@ def _size(b64):
         return im.format, im.size
 
 
-def _env(env, *, cluster_status=503, omni_picture=None, omni_status=200):
+def _env(env, *, cluster_status=503, omni_picture=None, omni_status=200, cluster_delay=0):
     calls = {"cluster": 0, "omni": 0, "omni_body": None}
     cluster = FastAPI()
 
@@ -39,6 +41,9 @@ def _env(env, *, cluster_status=503, omni_picture=None, omni_status=200):
     @cluster.post("/v1/images/edits")
     async def cluster_img(request: Request):
         calls["cluster"] += 1
+        calls["cluster_model"] = (await request.json()).get("model")
+        if cluster_delay:
+            await asyncio.sleep(cluster_delay)
         if cluster_status == 400:
             return JSONResponse({"error": {"message": "refused", "code": "image_refused"}}, status_code=400)
         if cluster_status != 200:
@@ -155,3 +160,19 @@ def test_api_image_pins_a_pillow_without_known_advisories():
     dockerfile = pathlib.Path(__file__).resolve().parents[2] / "docker" / "api" / "Dockerfile"
     (major,) = re.findall(r"pillow==(\d+)\.", dockerfile.read_text())
     assert int(major) >= 13     # 12.0.0 had 100 published advisories
+
+
+def test_a_cluster_that_hangs_is_given_up_and_the_backup_draws(env, monkeypatch):
+    # 2026-12-20: a hung Gemini tab held a picture 204 s; past the limit the backup draws
+    monkeypatch.setattr(env.app.state, "config", dataclasses.replace(env.app.state.config, image_pro_cluster_timeout=1))
+    calls, key = _env(env, cluster_status=200, cluster_delay=3)
+    r = _draw(env, key)
+    assert r.status_code == 200, r.text
+    assert calls["cluster"] == 1 and calls["omni"] == 1
+    assert env.db.one("SELECT error FROM usage_logs WHERE status_code=504")["error"] == "upstream_timeout"
+
+
+def test_image_pro_asks_the_cluster_for_any_browser_account(env):
+    env.db.set_setting("image_pro_base", "auto")
+    calls, key = _env(env, cluster_status=200)
+    assert _draw(env, key).status_code == 200 and calls["cluster_model"] == "auto"
