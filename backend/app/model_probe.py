@@ -32,6 +32,11 @@ FIRST_DELAY = 90         # after a restart, give the source a moment before the 
 RETRY_EVERY = 300        # how often the loop asks whether a round is due
 GAP = 2.0                # seconds between two models, so a round never arrives as a burst
 TIMEOUT = 60.0
+# A check that failed on the way to the source is tried once more at the end of its round, this many
+# seconds after the last model, and only the second answer is recorded. 2026-12-21: the office VM
+# restarted at 18:49, name lookups failed now and then for some minutes, and the check of 18:53
+# showed a working model as down for an hour.
+RETRY_WAIT = 90.0
 KEEP_SECONDS = 31 * 86400    # the channel status page shows uptime over 30 days
 WINDOW = 24              # the figure is the median of the last day of checks
 PROMPT = "Reply with exactly one word: ok"
@@ -118,6 +123,28 @@ def _start_round(db: Database) -> bool:
         return True
 
 
+async def _check(app, row: dict, base: str, headers: dict) -> tuple[bool, int | None, str | None]:
+    """One tiny request to a model: whether it answered, how long it took, and what went wrong."""
+    started = time.monotonic()
+    try:
+        r = await app.state.ext_http.post(
+            base + "/chat/completions", headers=headers, timeout=TIMEOUT,
+            json={"model": row["upstream_name"], "max_tokens": 16, "stream": False,
+                  "messages": [{"role": "user", "content": PROMPT}]})
+        if r.status_code != 200:
+            return False, None, f"HTTP {r.status_code}"
+        if not (r.json().get("choices") or [{}])[0].get("message"):
+            return False, None, "empty answer"
+    except Exception as e:  # a check must never take the loop down
+        return False, None, type(e).__name__
+    return True, round((time.monotonic() - started) * 1000), None
+
+
+def _worth_retrying(error: str | None) -> bool:
+    """A 4xx (no quota, bad key, unknown model) says the same a minute later; the rest may pass."""
+    return not (error or "").startswith("HTTP 4")
+
+
 async def probe_once(app) -> int:
     """One round over every target. Returns how many models were checked."""
     db = app.state.db
@@ -130,28 +157,21 @@ async def probe_once(app) -> int:
     if not rows:
         return 0
     round_start = int(time.time())
-    failed = 0
+    failed, again = 0, []
     for i, row in enumerate(rows):
         if i:
             await asyncio.sleep(GAP)
-        base, headers = sources[row["provider"]]
-        started = time.monotonic()
-        ok, error = False, None
-        try:
-            r = await app.state.ext_http.post(
-                base + "/chat/completions", headers=headers, timeout=TIMEOUT,
-                json={"model": row["upstream_name"], "max_tokens": 16, "stream": False,
-                      "messages": [{"role": "user", "content": PROMPT}]})
-            if r.status_code == 200:
-                ok = bool((r.json().get("choices") or [{}])[0].get("message"))
-                error = None if ok else "empty answer"
-            else:
-                error = f"HTTP {r.status_code}"
-        except Exception as e:  # a check must never take the loop down
-            error = type(e).__name__
-        latency = round((time.monotonic() - started) * 1000)
+        ok, latency, error = await _check(app, row, *sources[row["provider"]])
+        if not ok and _worth_retrying(error):
+            again.append(row)
+            continue
         failed += not ok
-        await run_in_threadpool(record, db, row["id"], ok, latency if ok else None, error)
+        await run_in_threadpool(record, db, row["id"], ok, latency, error)
+    for i, row in enumerate(again):
+        await asyncio.sleep(GAP if i else RETRY_WAIT)
+        ok, latency, error = await _check(app, row, *sources[row["provider"]])
+        failed += not ok
+        await run_in_threadpool(record, db, row["id"], ok, latency, error)
     if len(rows) >= 3 and failed == len(rows) and not await _internet_up(app):
         await run_in_threadpool(_mark_local_outage, db, [r["id"] for r in rows], round_start)
         log.warning("model speed check: every check failed and the server has no internet — not counted")

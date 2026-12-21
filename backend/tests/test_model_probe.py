@@ -9,7 +9,8 @@ from app import model_probe
 from .conftest import add_model
 
 
-def _source(env, *, status=200):
+def _source(env, *, status=200, statuses=None):
+    """`statuses` gives a model its answers in turn; the last one repeats."""
     seen = []
     ext = FastAPI()
 
@@ -17,8 +18,11 @@ def _source(env, *, status=200):
     async def chat(request: Request):
         body = await request.json()
         seen.append((request.headers.get("authorization"), body))
-        if status != 200:
-            return JSONResponse({"error": {"message": "no"}}, status_code=status)
+        code, turns = status, (statuses or {}).get(body["model"])
+        if turns:
+            code = turns.pop(0) if len(turns) > 1 else turns[0]
+        if code != 200:
+            return JSONResponse({"error": {"message": "no"}}, status_code=code)
         return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
 
@@ -30,6 +34,7 @@ def _source(env, *, status=200):
 
 def _run(env, monkeypatch):
     monkeypatch.setattr(model_probe, "GAP", 0)
+    monkeypatch.setattr(model_probe, "RETRY_WAIT", 0)
     return asyncio.run(model_probe.probe_once(env.app))
 
 
@@ -151,3 +156,29 @@ def test_a_round_that_fails_with_internet_up_is_a_real_failure(env, monkeypatch)
     body = _all_fail(env, monkeypatch, internet=True)
     card = next(c for g in body["groups"] for c in g["items"] if c["id"] == "claude-a")
     assert card["history"][-1] == "fail" and card["uptime"]["7"] == 0
+
+
+def test_a_failure_that_passes_on_the_second_try_is_not_shown(env, monkeypatch):
+    """2026-12-21: one failed name lookup after a VM restart kept a working model red for an hour."""
+    seen = _source(env, statuses={"claude-a": [502, 200]})
+    for mid in ("claude-a", "claude-b"):
+        add_model(env, mid, upstream=mid, provider="omni")
+    assert _run(env, monkeypatch) == 2
+    assert [b["model"] for _, b in seen] == ["claude-a", "claude-b", "claude-a"]
+    rows = env.db.all("SELECT model, ok, error FROM model_probes ORDER BY model")
+    assert [(r["model"], r["ok"], r["error"]) for r in rows] == [("claude-a", 1, None), ("claude-b", 1, None)]
+
+
+def test_a_failure_that_repeats_is_recorded_once(env, monkeypatch):
+    seen = _source(env, statuses={"claude-a": [502, 503]})
+    add_model(env, "claude-a", upstream="claude-a", provider="omni")
+    _run(env, monkeypatch)
+    rows = env.db.all("SELECT ok, error FROM model_probes")
+    assert len(seen) == 2 and [(r["ok"], r["error"]) for r in rows] == [(0, "HTTP 503")]
+
+
+def test_a_refusal_of_the_source_is_not_tried_again(env, monkeypatch):
+    seen = _source(env, status=429)
+    add_model(env, "claude-a", upstream="claude-a", provider="omni")
+    _run(env, monkeypatch)
+    assert len(seen) == 1 and env.db.one("SELECT error FROM model_probes")["error"] == "HTTP 429"
