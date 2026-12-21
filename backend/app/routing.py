@@ -110,6 +110,8 @@ def text_profile(body):
             return None
         content = message.get("content") or ""
         if isinstance(content, list):
+            if message.get("role") == "tool":   # a browser model gets a note instead (tool_images)
+                content = [p for p in content if not isinstance(p, dict) or p.get("type") != "image_url"]
             if any(not isinstance(p, dict) or p.get("type") != "text" for p in content):
                 return None
             content = "\n".join(str(p.get("text") or "") for p in content)

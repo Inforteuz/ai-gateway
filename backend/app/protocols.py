@@ -44,6 +44,29 @@ def _text_of(blocks: Any) -> str:
     return "\n".join(out)
 
 
+def _image_part(block: Any) -> dict | None:
+    """An Anthropic `image` or a Responses `input_image` block as a chat completions part."""
+    if not isinstance(block, dict):
+        return None
+    if block.get("type") == "input_image" and isinstance(block.get("image_url"), str):
+        return {"type": "image_url", "image_url": {"url": block["image_url"]}}
+    src = block.get("source") if block.get("type") == "image" else None
+    if not isinstance(src, dict):
+        return None
+    if src.get("type") == "base64":
+        return {"type": "image_url", "image_url": {
+            "url": f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"}}
+    if src.get("type") == "url":
+        return {"type": "image_url", "image_url": {"url": str(src.get("url") or "")}}
+    return None
+
+
+def _tool_content(text: str, blocks: Any):
+    """A tool result's text, with its pictures as parts when it has any (app/tool_images.py)."""
+    images = [p for b in blocks if (p := _image_part(b))] if isinstance(blocks, list) else []
+    return ([{"type": "text", "text": text}] if text else []) + images if images else text
+
+
 def _sse(event: str, data: dict) -> bytes:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
 
@@ -168,21 +191,16 @@ def anthropic_to_chat(body: dict, *, cache_hints: bool = False) -> dict:
             if t == "text":
                 parts.append(_with_cache({"type": "text", "text": str(b.get("text") or "")}, b, cache_hints))
             elif t == "image":
-                src = b.get("source") or {}
-                if src.get("type") == "base64":
-                    url = f"data:{src.get('media_type', 'image/png')};base64,{src.get('data', '')}"
-                elif src.get("type") == "url":
-                    url = str(src.get("url") or "")
-                else:
-                    continue
-                parts.append(_with_cache({"type": "image_url", "image_url": {"url": url}}, b, cache_hints))
+                if image := _image_part(b):
+                    parts.append(_with_cache(image, b, cache_hints))
             elif t == "tool_result":
                 result = _text_of(b.get("content")) if not isinstance(b.get("content"), str) else b["content"]
                 if b.get("is_error"):
                     result = f"Error: {result}"
-                tool = {"role": "tool", "tool_call_id": str(b.get("tool_use_id") or ""), "content": result or ""}
+                tool = {"role": "tool", "tool_call_id": str(b.get("tool_use_id") or ""), "content": _tool_content(result or "", b.get("content"))}
                 if cache_hints and (hint := prompt_cache.cache_control(b.get("cache_control"))):
-                    tool["content"] = [{"type": "text", "text": result or "", "cache_control": hint}]
+                    images = [p for p in tool["content"] if p["type"] == "image_url"] if isinstance(tool["content"], list) else []
+                    tool["content"] = [{"type": "text", "text": result or "", "cache_control": hint}, *images]
                 tool_msgs.append(tool)
         # Tool results answer the previous assistant turn, so they come first
         out.extend(tool_msgs)
@@ -633,7 +651,7 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
             assistant_with_calls()["tool_calls"].append({"id": str(it.get("call_id") or it.get("id") or _id("call")), "type": "function",
                                                          "function": {"name": name, "arguments": args or "{}"}})
         elif t in ("function_call_output", "custom_tool_call_output"):
-            output = it.get("output")
+            output = blocks = it.get("output")
             if not isinstance(output, str):
                 output = _text_of(output) if isinstance(output, list) else json.dumps(output, ensure_ascii=False)
             if not it.get("call_id"):
@@ -643,7 +661,7 @@ def responses_to_chat(body: dict) -> tuple[dict, set[str]]:
                 # 'input[236].call_id': empty string", 2026-12-09) and the route went resting.
                 out.append({"role": "user", "content": f"[{it.get('name') or 'tool'} result]\n{output or ''}"})
                 continue
-            out.append({"role": "tool", "tool_call_id": str(it.get("call_id")), "content": output or ""})
+            out.append({"role": "tool", "tool_call_id": str(it.get("call_id")), "content": _tool_content(output or "", blocks)})
         # reasoning items and server tools (web_search_call, local_shell_call...) are not forwarded
     chat: dict = {"model": body.get("model"), "messages": out, "stream": bool(body.get("stream"))}
     if body.get("max_output_tokens") is not None:

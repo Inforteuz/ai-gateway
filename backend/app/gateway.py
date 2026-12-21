@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -321,9 +321,11 @@ def parse_image_edit(raw: bytes, content_type: str) -> dict:
 
 
 def count_attachments(body: dict) -> int:
-    """Counts the image/file parts in the request."""
+    """Counts the image/file parts the user attached (a tool's pictures: tool_images.count)."""
     n = len(body.get("image") or []) if isinstance(body.get("image"), list) else 0
     for m in body.get("messages") or []:
+        if isinstance(m, dict) and m.get("role") == "tool":
+            continue
         content = (m or {}).get("content") if isinstance(m, dict) else None
         if not isinstance(content, list):
             continue
@@ -335,7 +337,10 @@ def count_attachments(body: dict) -> int:
 
 
 def has_images(body: dict) -> bool:
+    """Whether the user attached a picture, which only a model with vision may answer."""
     for message in body.get("messages") or []:
+        if isinstance(message, dict) and message.get("role") == "tool":
+            continue
         parts = message.get("content") if isinstance(message, dict) else None
         if isinstance(parts, list) and any(
             isinstance(part, dict) and part.get("type") in ("image_url", "input_image") for part in parts
@@ -349,12 +354,16 @@ def has_images(body: dict) -> bool:
 CONTEXT_CHARS_PER_TOKEN = 4.0
 
 
+def _attachment_tokens(body: dict) -> int:
+    return (count_attachments(body) + min(tool_images.count(body), tool_images.KEEP)) * ATTACHMENT_TOKEN_COST
+
+
 def context_tokens(body: dict) -> int:
     """Estimated context size of the request: messages + tool definitions (+ attachments)."""
     text = json.dumps(_strip_payloads(body.get("messages") or body.get("prompt") or ""), ensure_ascii=False)
     if body.get("tools"):
         text += json.dumps(body["tools"], ensure_ascii=False)
-    return math.ceil(len(text) / CONTEXT_CHARS_PER_TOKEN) + count_attachments(body) * ATTACHMENT_TOKEN_COST
+    return math.ceil(len(text) / CONTEXT_CHARS_PER_TOKEN) + _attachment_tokens(body)
 
 
 def estimate_prompt_tokens(body: dict) -> int:
@@ -363,7 +372,7 @@ def estimate_prompt_tokens(body: dict) -> int:
     if body.get("tools"):
         text += json.dumps(body["tools"], ensure_ascii=False)
     tokens = math.ceil(len(text) / HOLD_CHARS_PER_TOKEN) + 16
-    return tokens + count_attachments(body) * ATTACHMENT_TOKEN_COST
+    return tokens + _attachment_tokens(body)
 
 
 def _count_of(value) -> int:
@@ -404,7 +413,7 @@ def _prompt_cap(model: dict, body: dict, endpoint: str, est_prompt: int) -> int 
     4-characters-a-token count of what the client sent, the padding being most of what it reports.
     Text only: for pictures and files the provider's own count is the only real one. Elsewhere the
     provider's count stands, our own added instructions (tool protocol, identity note) included."""
-    if endpoint not in ("chat/completions", "completions") or count_attachments(body):
+    if endpoint not in ("chat/completions", "completions") or count_attachments(body) or tool_images.count(body):
         return None
     if str(model.get("upstream_name") or "").startswith(PADDED_UPSTREAMS):
         return min(est_prompt, context_tokens(body))
@@ -888,11 +897,12 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
         except ValueError:
             raise ApiError(400, "invalid_json", "So'rov tanasi to'g'ri JSON obyekt bo'lishi kerak.")
     # Only requests with image/file attachments may have a large body
-    if len(raw) > cfg.max_body_bytes and not count_attachments(body):
+    attached = count_attachments(body) + tool_images.count(body)
+    if len(raw) > cfg.max_body_bytes and not attached:
         raise ApiError(413, "request_too_large", "So'rov hajmi juda katta.")
     # Image and file links must lead to the public internet: a provider inside our network
     # could otherwise be made to read a private address (app/link_guard.py).
-    if count_attachments(body):
+    if attached:
         await link_guard.check_links(body)
 
     model_id = directions.current(force_model or body.get("model"))
@@ -1736,6 +1746,10 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             if cache_mode == "anthropic" and original is not None:
                 marked = protocols.anthropic_to_chat(original, cache_hints=True)
                 payload.update({k: marked[k] for k in ("messages", "tools", "cache_control") if k in marked})
+            if tool_images.count(body):
+                visible = tool_images.visible_to(model)
+                payload["messages"] = tool_images.place(payload.get("messages"), visible)
+                body = {**body, "messages": tool_images.place(body["messages"], visible)}
             prompt_cache.apply_hints(payload, cache_mode, ticket.key["id"],
                                      f"{model['provider']}:{model['upstream_name']}", ticket.attribution.get("client"),
                                      session=ticket.cache_session, automatic=ticket.agent and ticket.est_prompt >= 1024)
