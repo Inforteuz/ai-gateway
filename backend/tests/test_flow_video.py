@@ -33,6 +33,7 @@ def clean(monkeypatch):
               P._ACCOUNT_DISPATCH, P._ACCOUNT_LOCKS, P._ACCOUNT_BLOCKED):
         d.clear()
     monkeypatch.setattr(server.cfg, "API_KEY", "")
+    server._PRO_RESTS.clear()
     monkeypatch.setattr(server.app.state, "balancer", getattr(server.app.state, "balancer", None), raising=False)
     yield
 
@@ -43,12 +44,12 @@ class _FakeFlow:
     def __init__(self, result=None, error=None):
         self.result, self.error, self.calls = result, error, []
 
-    async def generate_video(self, ws, prompt, *, image_path=None, aspect="16:9", timeout=300.0, **_):
+    async def generate_video(self, ws, prompt, *, image_path=None, aspect="16:9", timeout=300.0, model_label="", **_):
         first = None
         if image_path:
             with open(image_path, "rb") as f:
                 first = f.read(8)
-        self.calls.append({"prompt": prompt, "aspect": aspect, "image": first})
+        self.calls.append({"prompt": prompt, "aspect": aspect, "image": first, "model": model_label})
         if self.error:
             raise self.error
         return self.result, {"seconds": 8}
@@ -169,6 +170,49 @@ def test_a_queue_of_resting_and_unusable_tabs_fails_at_once(monkeypatch):
     r = _post(tabs, {"prompt": "x"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "model_unavailable"
     assert _t.monotonic() - t0 < 5
+
+
+# --- which model draws it, and its credits ----------------------------------------------------------------
+def _pro_ready(monkeypatch):
+    from cluster import video_post
+
+    async def same(clip, fps=None):
+        return clip
+    monkeypatch.setattr(video_post, "ffmpeg_path", lambda: "/bin/true")
+    monkeypatch.setattr(video_post, "raise_fps", same)
+
+
+def test_pro_takes_the_better_model_and_the_answer_never_names_it(monkeypatch):
+    _pro_ready(monkeypatch)
+    flow = _FakeFlow(result=MP4)
+    tab = _Worker(19830, "flow-m", "flow", "ws://unused", flow)
+    plain, pro = _post([tab], {"prompt": "x"}), _post([tab], {"prompt": "x", "model": "flow-pro"})
+    assert [c["model"] for c in flow.calls] == [server.cfg.VIDEO_MODEL, server.cfg.VIDEO_PRO_MODEL]
+    for r in (plain, pro):
+        assert r.status_code == 200 and "Veo" not in r.text and "Omni" not in r.text
+
+
+def test_an_account_short_of_credits_for_pro_still_makes_a_plain_clip(monkeypatch):
+    _pro_ready(monkeypatch)
+    tabs = [_Worker(19840 + i, f"flow-{i}", "flow", "ws://unused",
+                    _FakeFlow(error=FlowError("quota_exceeded", "no credits"))) for i in range(3)]
+    r = _post(tabs, {"prompt": "x", "model": "flow-pro"})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "server_busy"
+    assert [len(w.adapter.calls) for w in tabs] == [1, 1, 1]          # every account was asked
+    assert _post(tabs, {"prompt": "x", "model": "flow-pro"}).status_code == 503
+    assert [len(w.adapter.calls) for w in tabs] == [1, 1, 1]          # and rests for pro only
+    tabs[0].adapter.error, tabs[0].adapter.result = None, MP4
+    tabs[1].adapter.error, tabs[1].adapter.result = None, MP4
+    tabs[2].adapter.error, tabs[2].adapter.result = None, MP4
+    assert _post(tabs, {"prompt": "x"}).status_code == 200
+
+
+def test_the_clip_length_is_read_from_the_file():
+    import struct
+    from cluster.adapters.flow_adapter import clip_seconds
+    v0 = b"mvhd\x00\x00\x00\x00" + b"\x00" * 8 + struct.pack(">II", 1000, 4032) + b"\x00" * 20
+    v1 = b"mvhd\x01\x00\x00\x00" + b"\x00" * 16 + struct.pack(">IQ", 1000, 8000) + b"\x00" * 20
+    assert clip_seconds(b"xx" + v0) == 4 and clip_seconds(v1) == 8 and clip_seconds(MP4) is None
 
 
 # --- pro model: frame-rate post-processing ---------------------------------------------------------------

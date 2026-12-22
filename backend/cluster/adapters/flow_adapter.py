@@ -30,6 +30,7 @@ import json
 import logging
 import os
 import shutil
+import struct
 import tempfile
 import time
 from typing import Optional
@@ -82,6 +83,18 @@ class FlowError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+def clip_seconds(data: bytes) -> Optional[int]:
+    """A clip's real length from the mp4 movie header, rounded; None if it cannot be read."""
+    at = data.find(b"mvhd")
+    if at < 0 or len(data) < at + 36:
+        return None
+    if data[at + 4] == 1:       # version 1: 64-bit times
+        scale, length = struct.unpack(">IQ", data[at + 24:at + 36])
+    else:
+        scale, length = struct.unpack(">II", data[at + 16:at + 24])
+    return round(length / scale) or None if scale else None
 
 
 class FlowAdapter(BaseAIAdapter):
@@ -484,7 +497,7 @@ class FlowAdapter(BaseAIAdapter):
         return await self.wait_until(ws, "document.visibilityState === 'visible'", timeout, interval=0.25)
 
     async def generate_video(self, ws, prompt: str, *, image_path: Optional[str] = None,
-                             model_label: str = "Veo 3.1 Lite", aspect: str = "16:9",
+                             model_label: str = "Veo 3.1 Lite", seconds: int = 8, aspect: str = "16:9",
                              timeout: float = 300.0, after_start=None) -> tuple[bytes, dict]:
         """One clip for `prompt` (optionally starting from `image_path`). Returns (mp4 bytes, meta)."""
         t0 = time.monotonic()
@@ -501,7 +514,8 @@ class FlowAdapter(BaseAIAdapter):
             await self._to_front(ws)
             await self.attach_image(ws, image_path)
         # Explicit and short: the agent otherwise brainstorms variations (slower, more credits)
-        await self._send(ws, f"Generate exactly 1 video with {model_label}, aspect ratio {aspect}. "
+        # The length is said too: without it Omni makes 4 s (measured 2026-12-22)
+        await self._send(ws, f"Generate exactly 1 video with {model_label}, {seconds} seconds long, aspect ratio {aspect}. "
                              f"Do not ask questions and do not make variations. Video description: {prompt}")
         # Approval (skipped once "always approve" was chosen in the project) or a new rendering tile
         approved = False
@@ -542,8 +556,9 @@ class FlowAdapter(BaseAIAdapter):
             await asyncio.sleep(2.0)
         else:
             raise FlowError("timeout", "The clip was not ready in time")
-        return await self._download_newest(ws), {"label": top.get("label"), "seconds": 8,
-                                                 "elapsed": round(time.monotonic() - t0, 1)}
+        data = await self._download_newest(ws)
+        return data, {"label": top.get("label"), "seconds": clip_seconds(data) or seconds,
+                      "elapsed": round(time.monotonic() - t0, 1)}
 
     async def _download_newest(self, ws) -> bytes:
         """The newest tile's mp4.

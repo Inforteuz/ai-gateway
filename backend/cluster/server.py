@@ -1726,6 +1726,11 @@ _VIDEO_ERRORS = {
 _VIDEO_RETRY_ELSEWHERE = {"account_error", "generation_not_started", "flow_unavailable"}
 
 
+# Browser port -> when it may draw a pro clip again. A pro clip costs more credits than a plain one, so an
+# account that cannot pay for it may still have enough for a plain clip and must not rest as a whole.
+_PRO_RESTS: dict[int, float] = {}
+
+
 def _browser_siblings(pool, worker) -> list:
     """The other tabs (the account's chat tab) in the same browser as a Flow tab."""
     if worker.browser_port <= 0:
@@ -1785,6 +1790,11 @@ async def videos_generations(req: VideoRequest, request: Request):
             tabs = [w for w in pool.workers_for_model("flow") if w not in exclude]
             if not tabs:
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
+            if pro:
+                tabs = [w for w in tabs if _PRO_RESTS.get(w.browser_port, 0.0) <= time.time()]
+                if not tabs:
+                    status, code, message, retry = _VIDEO_ERRORS["quota_exceeded"]
+                    raise ClusterError(status, code, message, retry)
             free = [w for w in tabs if w.is_available() and not w.lock.locked()]
             if free:
                 # A tab whose browser's chat tab is idle first: the clip then waits for nobody
@@ -1836,15 +1846,19 @@ async def videos_generations(req: VideoRequest, request: Request):
                     async with await worker.connect() as ws:
                         data, meta = await worker.adapter.generate_video(
                             ws, prompt, image_path=image_path, aspect="9:16" if portrait else "16:9",
-                            timeout=cfg.VIDEO_REQUEST_TIMEOUT, after_start=give_back)
+                            timeout=cfg.VIDEO_REQUEST_TIMEOUT, after_start=give_back,
+                            model_label=cfg.VIDEO_PRO_MODEL if pro else cfg.VIDEO_MODEL)
                 except FlowError as e:
                     worker.failed_requests += 1
-                    if e.code == "quota_exceeded":
+                    if e.code == "quota_exceeded" and pro:
+                        _PRO_RESTS[worker.browser_port] = time.time() + cfg.VIDEO_QUOTA_COOLDOWN
+                    elif e.code == "quota_exceeded":
                         worker.set_cooldown(cfg.VIDEO_QUOTA_COOLDOWN, "quota")
                     elif e.code in _VIDEO_RETRY_ELSEWHERE:
                         worker.set_cooldown(1800, f"flow:{e.code}")
                     log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
-                    if (e.code in _VIDEO_RETRY_ELSEWHERE or e.code == "quota_exceeded") and len(tried) < 2 and any(
+                    # Used-up credits show before anything is drawn, so every account may be asked
+                    if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) < 2)) and any(
                             w not in tried and w.is_available() for w in pool.workers_for_model("flow")):
                         continue
                     status, code, message, retry = _VIDEO_ERRORS.get(e.code, _VIDEO_ERRORS["generation_failed"])

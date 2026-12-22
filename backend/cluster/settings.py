@@ -386,6 +386,10 @@ VIDEO_QUEUE_WAIT = int(os.getenv("SF_CLUSTER_VIDEO_QUEUE_WAIT", "120"))
 VIDEO_SIBLING_WAIT = int(os.getenv("SF_CLUSTER_VIDEO_SIBLING_WAIT", "150"))
 # An account whose daily Flow credits ran out rests this long (they refresh once a day).
 VIDEO_QUOTA_COOLDOWN = int(os.getenv("SF_CLUSTER_VIDEO_QUOTA_COOLDOWN", str(6 * 3600)))
+# Which of Flow's models draws a clip, by the name its agent knows. "flow-pro" takes the better and dearer
+# one (owner's call 2026-12-22): 8 s cost about 24 of an account's 50 daily credits, the plain clip 10.
+VIDEO_MODEL = os.getenv("SF_CLUSTER_VIDEO_MODEL", "Veo 3.1 Lite")
+VIDEO_PRO_MODEL = os.getenv("SF_CLUSTER_VIDEO_PRO_MODEL", "Omni 1.2 Flash")
 # "flow-pro": clips are motion-interpolated to this frame rate (cluster/video_post.py)
 VIDEO_PRO_FPS = int(os.getenv("SF_CLUSTER_VIDEO_PRO_FPS", "48"))
 VIDEO_POST_THREADS = int(os.getenv("SF_CLUSTER_VIDEO_POST_THREADS", "4"))
