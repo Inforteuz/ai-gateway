@@ -281,6 +281,52 @@ def test_raise_fps_really_interpolates(monkeypatch, tmp_path):
     assert rate == "48/1"
 
 
+def _moving_clip(tmp_path) -> bytes:
+    import subprocess
+    src = tmp_path / "moving.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=3",
+                    "-f", "lavfi", "-i", "sine=duration=3", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)], check=True)
+    return src.read_bytes()
+
+
+@pytest.mark.skipif(not _ffmpeg_works(), reason="no working ffmpeg on this machine")
+def test_a_clip_done_in_parts_is_the_same_clip(monkeypatch, tmp_path):
+    """2026-12-23: the 48 fps step used one core and took longer than drawing the clip."""
+    import re, subprocess
+    from cluster import video_post
+    monkeypatch.setattr(cfg, "FFMPEG_BIN", "")
+    clip, made = _moving_clip(tmp_path), {}
+    calls, real = [], video_post._run
+
+    async def counted(binary, args):
+        calls.append(args)
+        await real(binary, args)
+    monkeypatch.setattr(video_post, "_run", counted)
+    for cores in (1, 3):
+        monkeypatch.setattr(cfg, "VIDEO_POST_THREADS", cores)
+        made[cores] = tmp_path / f"{cores}.mp4"
+        made[cores].write_bytes(asyncio.run(video_post.raise_fps(clip, fps=48)))
+    assert len(calls) == 1 + 4                      # in one piece; three parts and the join
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(made[3]), "-i", str(made[1]), "-lavfi", "[0:v][1:v]psnr",
+                        "-f", "null", "-"], capture_output=True, text=True).stderr
+    assert float(re.search(r"min:([\d.]+)", r).group(1)) > 30, r[-300:]       # every frame, joins included
+    assert len(re.findall(r"Audio: aac", r)) >= 2
+
+    def frames(path):
+        return int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_entries",
+                                   "stream=nb_read_frames", "-of", "csv=p=0", str(path)], capture_output=True, text=True).stdout)
+    assert frames(made[1]) == frames(made[3])
+
+
+@pytest.mark.skipif(not _ffmpeg_works(), reason="no working ffmpeg on this machine")
+def test_a_failed_part_does_not_lose_the_clip(monkeypatch, tmp_path):
+    from cluster import video_post
+    monkeypatch.setattr(cfg, "FFMPEG_BIN", "")
+    monkeypatch.setattr(cfg, "VIDEO_POST_THREADS", 3)
+    monkeypatch.setattr(video_post, "part_args", lambda *a: ["-i", "/no/such/file", a[1]])
+    assert asyncio.run(video_post.raise_fps(_moving_clip(tmp_path), fps=48))[4:8] == b"ftyp"
+
+
 def test_scan_reopens_a_missing_flow_tab_once(monkeypatch):
     opened = []
     tabs = [{"type": "page", "id": "g1", "url": "https://gemini.google.com/app", "webSocketDebuggerUrl": "ws://g1"}]

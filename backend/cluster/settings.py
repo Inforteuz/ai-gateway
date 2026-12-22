@@ -392,7 +392,7 @@ VIDEO_MODEL = os.getenv("SF_CLUSTER_VIDEO_MODEL", "Veo 3.1 Lite")
 VIDEO_PRO_MODEL = os.getenv("SF_CLUSTER_VIDEO_PRO_MODEL", "Omni 1.2 Flash")
 # "flow-pro": clips are motion-interpolated to this frame rate (cluster/video_post.py)
 VIDEO_PRO_FPS = int(os.getenv("SF_CLUSTER_VIDEO_PRO_FPS", "48"))
-VIDEO_POST_THREADS = int(os.getenv("SF_CLUSTER_VIDEO_POST_THREADS", "4"))
+VIDEO_POST_THREADS = int(os.getenv("SF_CLUSTER_VIDEO_POST_THREADS", "5"))    # cores for one clip
 VIDEO_POST_TIMEOUT = int(os.getenv("SF_CLUSTER_VIDEO_POST_TIMEOUT", "240"))
 FFMPEG_BIN = os.getenv("SF_CLUSTER_FFMPEG", "/opt/ffmpeg/ffmpeg")
 # Every browser holding a Gemini tab also keeps one Flow tab (video). Chrome does not restore tabs
