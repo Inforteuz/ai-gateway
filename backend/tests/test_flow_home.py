@@ -60,18 +60,19 @@ class _Home(FlowAdapter):
     async def wait_until(self, ws, js, timeout, interval=0.1):
         if js == f"!!{PROJECT_LINK_JS}":
             return self.shown and self.projects > 0
+        if js == flow_adapter.NEW_PROJECT_JS:
+            if not (self.shown and self.button):
+                return False
+            self.did.append("new")
+            self.url = PROJECT
+            return True
         return True
 
 
 @pytest.fixture(autouse=True)
 def _page(monkeypatch):
     async def click_text(ws, texts, timeout=10.0):
-        assert texts == flow_adapter.NEW_PROJECT
-        if not (ws.shown and ws.button):
-            return False
-        ws.did.append("new")
-        ws.url = PROJECT
-        return True
+        raise AssertionError("a mouse click is lost while the Flow tab is in the background")
 
     async def no_sleep(_):
         return None
@@ -203,3 +204,15 @@ def test_the_agents_own_words_about_credits_are_understood():
     assert flow_adapter.credit_refusals(other) == [datetime(2026, 12, 22, 21, 55, tzinfo=timezone.utc).timestamp()]
     assert flow_adapter.credit_refusals("it costs 24 credits, and you have only 4 credits left today") == [None]
     assert flow_adapter.credit_refusals("this uses 10 credits, you have 28 credits remaining") == []
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node is not installed")
+@pytest.mark.parametrize("text, label, pressed", [("add\nNew project", None, True), ("Новый проект", None, True), ("add", "New project", True),
+                                                  ("New project ideas", None, False), ("Create an ad", None, False)])
+def test_the_new_project_button_is_pressed_by_its_own_words(text, label, pressed):
+    script = f"""let n = 0; const b = {{innerText: {json.dumps(text)}, offsetWidth: 9, disabled: false,
+        getAttribute: () => {json.dumps(label)}, click: () => {{ n++; }}}};
+        globalThis.document = {{querySelectorAll: () => [b]}};
+        const r = {flow_adapter.NEW_PROJECT_JS}; console.log(JSON.stringify([r, n]));"""
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+    assert json.loads(out.stdout) == [pressed, int(pressed)], out.stderr

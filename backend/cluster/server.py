@@ -1790,10 +1790,11 @@ async def videos_generations(req: VideoRequest, request: Request):
         return ((isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False)
                 or w.cooldown_until - time.time() > cfg.VIDEO_QUEUE_WAIT)
 
+    unpaid = 0          # accounts of `exclude` that only lacked credits: not a failed attempt
     better = pro        # drawn by the better model while any account can pay for it
 
     async def pick(exclude) -> Any:
-        nonlocal better
+        nonlocal better, unpaid
         deadline = time.monotonic() + cfg.VIDEO_QUEUE_WAIT
         while True:
             tabs = [w for w in pool.workers_for_model("flow") if w not in exclude]
@@ -1807,6 +1808,7 @@ async def videos_generations(req: VideoRequest, request: Request):
                     log.info("video: no account can pay for %s, drawing with %s", cfg.VIDEO_PRO_MODEL, cfg.VIDEO_MODEL)
                     better = False
                     exclude.clear()
+                    unpaid = 0
                     continue
             if not tabs:
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
@@ -1866,14 +1868,16 @@ async def videos_generations(req: VideoRequest, request: Request):
                     rest = min(86400, max(300, int(e.until - time.time()) + 120)) if e.until else cfg.VIDEO_QUOTA_COOLDOWN
                     if e.code == "quota_exceeded" and better:
                         _PRO_RESTS[worker.browser_port] = time.time() + rest
+                        unpaid += 1
                         continue            # pick() asks the next account, then the plain model
                     if e.code == "quota_exceeded":
+                        unpaid += 1
                         worker.set_cooldown(rest, "quota")
                     elif e.code in _VIDEO_RETRY_ELSEWHERE:
                         worker.set_cooldown(1800, f"flow:{e.code}")
                     log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
                     # Used-up credits show before anything is drawn, so every account may be asked
-                    if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) < 2)) and any(
+                    if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) - unpaid < 2)) and any(
                             w not in tried and w.is_available() for w in pool.workers_for_model("flow")):
                         continue
                     status, code, message, retry = _VIDEO_ERRORS.get(e.code, _VIDEO_ERRORS["generation_failed"])

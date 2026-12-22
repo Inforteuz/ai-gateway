@@ -73,6 +73,11 @@ CHANGELOG_MARKERS = ["журналы изменений", "журнал изме
 # The home page got a composer and "quick flows" of its own (seen 2026-12-22): the project list and the
 # "New project" button moved behind a "Projects" tab, and every clip failed with "no new-project button".
 PROJECT_LINK_JS = "Array.from(document.querySelectorAll('a[href*=\"/project/\"]'))[0]"
+NEW_PROJECT_JS = f"""(() => {{ const names = {json.dumps(NEW_PROJECT)};
+    const b = Array.from(document.querySelectorAll('button, a, [role="button"]')).find(x => x.offsetWidth > 0 && !x.disabled
+        && names.some(n => (x.innerText || '').trim().split('\\n').some(line => line.trim() === n)
+            || (x.getAttribute('aria-label') || '').trim() === n));
+    if (!b) return false; b.click(); return true; }})()"""
 PROJECTS_TAB_JS = "Array.from(document.querySelectorAll('[role=\"tab\"]')).find(t => /grid_view/.test(t.innerText || ''))"
 # Its guided tour ("1 / 3 Welcome to the new Flow homepage ... Next / Skip") covers the page. It asks for
 # no consent; one with a checkbox or a radio is left alone, like the announcements below.
@@ -151,7 +156,9 @@ class FlowAdapter(BaseAIAdapter):
             await self._show_projects(ws)
             # Reuse the newest existing project (a fresh one after every restart would pile up)
             opened = await self._js(ws, f"(() => {{ const a = {PROJECT_LINK_JS}; if (a) {{ a.click(); return true; }} return false; }})()")
-            if not opened and not await cdp.click_text(ws, NEW_PROJECT, timeout=10):
+            # Pressed from inside the page: a mouse click is lost while the tab is in the background, so an
+            # account without projects never got one (2026-12-23, two new accounts)
+            if not opened and not await self.wait_until(ws, NEW_PROJECT_JS, 10, interval=0.25):
                 raise FlowError("flow_unavailable", "Flow home page has no new-project button")
             await self.wait_until(ws, "/\\/project\\//.test(location.pathname)", 20)
             url = await self._project_url(ws)

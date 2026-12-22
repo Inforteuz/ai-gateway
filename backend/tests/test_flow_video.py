@@ -214,6 +214,20 @@ def test_pro_falls_back_to_the_plain_model_when_no_account_can_pay(monkeypatch):
     assert _post(tabs, {"prompt": "x"}).status_code == 200       # and none of them rests for plain clips
 
 
+def test_an_account_short_of_credits_is_not_a_failed_attempt(monkeypatch):
+    """2026-12-23: one account had no credits, the next could not open a project, and the clip failed
+    although two more accounts were ready."""
+    _pro_ready(monkeypatch)
+    poor = _FakeFlow(error=FlowError("quota_exceeded", "no credits"))
+    broken = _FakeFlow(error=FlowError("flow_unavailable", "Flow did not open a project"))
+    good = _FakeFlow(result=MP4)
+    tabs = [_Worker(19860 + i, f"flow-{i}", "flow", "ws://unused", a) for i, a in enumerate((poor, broken, good))]
+    for i, w in enumerate(tabs):
+        w.last_used = i + 1                    # asked in this order
+    assert _post(tabs, {"prompt": "x", "model": "flow-pro"}).status_code == 200
+    assert [len(a.calls) for a in (poor, broken, good)] == [1, 1, 1]
+
+
 def test_nobody_can_pay_for_any_clip(monkeypatch):
     _pro_ready(monkeypatch)
     tabs = [_Worker(19850 + i, f"flow-{i}", "flow", "ws://unused",
