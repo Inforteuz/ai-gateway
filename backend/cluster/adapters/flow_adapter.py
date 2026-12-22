@@ -417,15 +417,51 @@ class FlowAdapter(BaseAIAdapter):
                 await cdp.call(ws, "Page.disable")
             except Exception:
                 pass
-        # The upload shows up in the picker; "Добавить в запрос" becomes active once it is selected
-        name = os.path.basename(path)
-        await self.wait_until(ws, f"document.body.innerText.includes({json.dumps(name[:20])}) || "
-                                  "!!document.querySelector('img[src^=\"blob:\"]')", timeout)
+        # The picker lists every asset of the project and keeps an older one selected while the upload
+        # runs; "Add to prompt" takes the selected one. Pressed too early it added the previous clip,
+        # someone else's, to the request (2026-12-22). So: this file's own row, uploaded and selected.
+        row = self.UPLOADED_ROW_JS % json.dumps(os.path.basename(path))
         await self._accept_image_rights(ws, wait=1.5)
+        if not await self.wait_until(ws, f"({row} || {{}}).ready", timeout, interval=0.25):
+            raise FlowError("image_upload_failed", "Flow did not finish the upload")
+        for _ in range(3):
+            spot = await self._js(ws, row) or {}
+            if spot.get("selected"):
+                break
+            if spot:
+                await cdp.click_at(ws, spot["x"], spot["y"])
+            await self.wait_until(ws, f"({row} || {{}}).selected", 3, interval=0.25)
+        else:
+            raise FlowError("image_upload_failed", "Flow did not select the uploaded image")
         if not await cdp.click_text(ws, ADD_TO_PROMPT, timeout=10):
             raise FlowError("image_upload_failed", "Flow did not accept the image")
         await self._accept_image_rights(ws, wait=4.0)
         await asyncio.sleep(1.0)
+        chips = await self._js(ws, self.INGREDIENTS_JS) or []
+        if len(chips) != 1 or "videocam" in chips[0]:
+            raise FlowError("image_upload_failed", f"The composer holds {chips} instead of the uploaded image")
+
+    # The picker's row of one file, by its exact name: where to click, uploaded or not, selected or not
+    UPLOADED_ROW_JS = """(() => { const name = %s;
+        const o = Array.from(document.querySelectorAll('[role="option"]'))
+          .find(x => ((x.querySelector('.asset-title') || x).innerText || '').trim().split('\\n')[0] === name);
+        if (!o) return null;
+        // While it uploads the row shows a spinner; then its picture, or the plain "image" icon
+        const i = o.querySelector('img'), r = o.getBoundingClientRect(), icon = o.querySelector('mat-icon');
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2,
+                 ready: !o.querySelector('[role="progressbar"], mat-spinner')
+                   && (i ? i.complete && i.naturalWidth > 0 : !!icon && (icon.innerText || '').trim() === 'image'),
+                 selected: o.getAttribute('aria-selected') === 'true' || /(^|[\\s-])(selected|active)\\b/.test(o.className) }; })()"""
+
+    # What the composer holds besides the text: each ingredient chip's icons ("cancel videocam" for a clip)
+    INGREDIENTS_JS = """(() => {
+        let box = document.querySelector('[contenteditable="true"]');
+        for (let i = 0; box && i < 8; i++, box = box.parentElement) {
+            const chips = Array.from(box.querySelectorAll('button'))
+              .filter(b => /^(ингредиент|ingredient)$/i.test((b.getAttribute('aria-label') || '').trim()));
+            if (chips.length) return chips.map(b => (b.innerText || '').replace(/\\s+/g, ' ').trim());
+        }
+        return []; })()"""
 
     async def _accept_image_rights(self, ws, wait: float) -> bool:
         """Accepts the image-rights dialog when Flow shows it (owner's call 2026-12-03).
@@ -520,7 +556,9 @@ class FlowAdapter(BaseAIAdapter):
         # Explicit and short: the agent otherwise brainstorms variations (slower, more credits)
         # The length is said too: without it Omni makes 4 s (measured 2026-12-22)
         await self._send(ws, f"Generate exactly 1 video with {model_label}, {seconds} seconds long, aspect ratio {aspect}. "
-                             f"Do not ask questions and do not make variations. Video description: {prompt}")
+                             f"Do not ask questions and do not make variations. "
+                             + ("Use the attached image as the first frame. " if image_path else "")
+                             + f"Video description: {prompt}")
         # Approval (skipped once "always approve" was chosen in the project) or a new rendering tile
         approved = False
         retried = False

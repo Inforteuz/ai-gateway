@@ -1828,7 +1828,8 @@ async def videos_generations(req: VideoRequest, request: Request):
                 raise ClusterError(400, "invalid_image", "`image` is not valid base64.")
             if len(raw) > cfg.MAX_ATTACHMENT_BYTES:
                 raise ClusterError(413, "request_too_large", "The image is too large.")
-            image_path = _os.path.join(store.dir, "first-frame." + mime.split("/")[1].replace("jpeg", "jpg"))
+            # A name of its own: the adapter finds the upload among the account's other files by it
+            image_path = _os.path.join(store.dir, f"frame-{uuid.uuid4().hex[:12]}." + mime.split("/")[1].replace("jpeg", "jpg"))
             with open(image_path, "wb") as f:
                 f.write(raw)
         tried: list = []

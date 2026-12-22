@@ -133,3 +133,53 @@ def test_an_uploaded_first_frame_is_not_taken_for_the_clip():
     out = subprocess.run([node, "-e", page], capture_output=True, text=True, timeout=20, check=True).stdout
     tiles, count = json.loads(out)
     assert count == 1 and [t["label"] for t in tiles] == ["Sailboat"] and tiles[0]["thumb"]
+
+
+@pytest.mark.parametrize("active, chips, ok", [
+    (True, ["cancel"], True),
+    (True, ["cancel videocam"], False),       # the previous clip went in instead of the picture
+    (True, ["cancel", "cancel videocam"], False),
+    (False, ["cancel"], False),               # the picker kept another file selected
+])
+def test_only_the_uploaded_picture_may_go_into_the_prompt(monkeypatch, active, chips, ok):
+    """2026-12-22: "Add to prompt" was pressed while the upload ran and took the project's last clip,
+    which may be someone else's. The row of this very file must be selected, and nothing else added."""
+    adapter, added = FlowAdapter(), []
+
+    async def js(ws, expr, timeout=15.0, await_promise=False):
+        if expr == adapter.INGREDIENTS_JS:
+            return chips
+        if "asset-title" in expr:
+            assert '"frame-1a2b.jpg"' in expr
+            return {"x": 1, "y": 2, "ready": True, "selected": active}
+        return "closed" if "= false;" in expr else "clicked"
+
+    async def wait_until(ws, expr, timeout, interval=0.1):
+        return ".selected" not in expr or active
+
+    async def nothing(*a, **k):
+        return {}
+
+    async def click_text(ws, texts, timeout=10.0):
+        if texts == flow_adapter.ADD_TO_PROMPT:
+            added.append(1)
+        return True
+
+    async def event(*a):
+        return {"backendNodeId": 7}
+
+    async def no_rights(ws, wait):
+        return False
+
+    monkeypatch.setattr(cdp, "call", nothing)
+    monkeypatch.setattr(cdp, "click_at", nothing)
+    monkeypatch.setattr(cdp, "click_text", click_text)
+    adapter._js, adapter.wait_until, adapter._wait_event, adapter._accept_image_rights = js, wait_until, event, no_rights
+    run = lambda: asyncio.run(adapter.attach_image(None, "/tmp/x/frame-1a2b.jpg"))
+    if ok:
+        run()
+    else:
+        with pytest.raises(FlowError) as e:
+            run()
+        assert e.value.code == "image_upload_failed"
+    assert bool(added) == active
