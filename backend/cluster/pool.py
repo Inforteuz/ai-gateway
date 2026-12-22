@@ -156,7 +156,11 @@ _URL_TO_MODEL = {
     "venice.ai": "venice",
     # Video only (adapters/flow_adapter.py); never a chat worker
     "flow.google.com": "flow",
+    # The video reserve (adapters/leonardo_adapter.py): has no worker, its tab lives for one clip
+    "leonardo.ai": "leonardo",
 }
+# Sites that share a chat site's browser: the port override names the chat site, not these
+VIDEO_SITES = ("flow", "leonardo")
 
 
 def detect_model_from_url(url: str) -> Optional[str]:
@@ -1483,7 +1487,7 @@ class ClusterPool:
                 # precedence over URL-based detection.
                 # A Flow tab opened in a Gemini browser is still Flow: the port override names the chat site.
                 url_model = detect_model_from_url(tab.get("url", ""))
-                model = url_model if url_model == "flow" else (cfg.PORT_MODEL_OVERRIDE.get(port) or url_model)
+                model = url_model if url_model in VIDEO_SITES else (cfg.PORT_MODEL_OVERRIDE.get(port) or url_model)
                 if not model:
                     continue
                 # If direct API token is configured, skip Chrome deepseek tab in favor of direct worker
@@ -1528,7 +1532,7 @@ class ClusterPool:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/json", timeout=3) as resp:
                 tabs = json.loads(resp.read().decode())
             chat = next((t for t in tabs if t.get("type") == "page"
-                         and detect_model_from_url(t.get("url", "")) not in (None, "flow")), None)
+                         and detect_model_from_url(t.get("url", "")) not in (None, *VIDEO_SITES)), None)
             if not chat:
                 return False
             urllib.request.urlopen(f"http://127.0.0.1:{port}/json/activate/{chat['id']}", timeout=3).read()
@@ -1582,7 +1586,7 @@ class ClusterPool:
         by_model: Dict[str, List[dict]] = {}
         for t in pages:
             url_model = detect_model_from_url(t.get("url", ""))
-            m = url_model if url_model == "flow" else (cfg.PORT_MODEL_OVERRIDE.get(port) or url_model)
+            m = url_model if url_model in VIDEO_SITES else (cfg.PORT_MODEL_OVERRIDE.get(port) or url_model)
             if m:
                 by_model.setdefault(m, []).append(t)
         for model, mine in by_model.items():

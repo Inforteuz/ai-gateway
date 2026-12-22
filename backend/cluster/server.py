@@ -1709,6 +1709,7 @@ class VideoRequest(BaseModel):
     image: Optional[str] = None      # data URI of the first frame (optional)
     seconds: Optional[int] = None    # informational: Flow clips are 8 s
     size: Optional[str] = None       # "720x1280" (portrait) or anything else for 16:9
+    reserve: Optional[bool] = False  # may use the reserve account when Flow cannot draw (the gateway sets it for the owner)
 
 
 _VIDEO_ERRORS = {
@@ -1740,6 +1741,24 @@ def _browser_siblings(pool, worker) -> list:
 
 
 @contextlib.asynccontextmanager
+async def _hold_tabs(port: int, tabs: list):
+    """Takes the locks of these tabs of one browser (each after VIDEO_SIBLING_WAIT at most), yields the ones it got."""
+    held = []
+    try:
+        for tab in tabs:
+            try:
+                await asyncio.wait_for(tab.lock.acquire(), timeout=cfg.VIDEO_SIBLING_WAIT)
+                held.append(tab)
+            except asyncio.TimeoutError:
+                log.warning("video port=%d: %s tab %s still busy after %ss",
+                            port, tab.model_name, tab.tab_id[:8], cfg.VIDEO_SIBLING_WAIT)
+        yield held
+    finally:
+        for tab in held:
+            tab.lock.release()
+
+
+@contextlib.asynccontextmanager
 async def _hold_browser(pool, worker):
     """Keeps the chat tabs of a Flow tab's browser free of requests while a clip is made.
 
@@ -1747,21 +1766,76 @@ async def _hold_browser(pool, worker):
     answer running in the other tab then stalls in the back (2026-12-03: a Gemini request on
     port 9222 waited 87 s while a clip was made there and ended up on another model). Their
     tab locks are taken for the whole clip, after any answer already running finishes
-    (VIDEO_SIBLING_WAIT at most), so the balancer sends chat requests to other browsers.
+    (VIDEO_SIBLING_WAIT at most, then the clip is made anyway), so the balancer sends chat
+    requests to other browsers.
     """
-    held = []
-    try:
-        for sib in _browser_siblings(pool, worker):
-            try:
-                await asyncio.wait_for(sib.lock.acquire(), timeout=cfg.VIDEO_SIBLING_WAIT)
-                held.append(sib)
-            except asyncio.TimeoutError:
-                log.warning("video port=%d: chat tab %s still busy after %ss, making the clip anyway",
-                            worker.browser_port, sib.tab_id[:8], cfg.VIDEO_SIBLING_WAIT)
+    async with _hold_tabs(worker.browser_port, _browser_siblings(pool, worker)):
         yield
-    finally:
-        for sib in held:
-            sib.lock.release()
+
+
+async def _front_to_chat(pool, port: int) -> None:
+    """A clip brings its own tab to the front; the chat tab of the same browser must get it back."""
+    activate = getattr(type(pool), "activate_chat_tab", None)
+    if activate and port > 0:
+        await asyncio.get_event_loop().run_in_executor(None, activate, port)
+
+
+# --- the reserve (2026-12-23) ---------------------------------------------------------------------
+# One account of another site with about one free clip a day. Its terms allow only the owner's own use, so the
+# gateway asks for it (`reserve`) only for the owner's jobs; its clips are returned exactly as downloaded.
+# Flow failures after which it may be asked. Not "generation_failed": Flow gives no reason there, and a
+# description it refused must not be tried elsewhere.
+_RESERVE_AFTER = {"quota_exceeded", "flow_unavailable", "generation_not_started", "timeout", "download_failed",
+                  "image_upload_failed", "account_error"}
+_RESERVE_LOGIN_REST = 1800
+_RESERVE_LOCK = asyncio.Lock()
+_reserve_rest_until = 0.0
+
+
+def _next_utc_midnight(margin: int = 600) -> float:
+    return (int(time.time()) // 86400 + 1) * 86400 + margin
+
+
+async def _reserve_clip(pool, prompt: str, image_path: Optional[str], aspect: str) -> Optional[tuple[bytes, dict]]:
+    """The clip from the reserve account, or None (off, resting, busy or failed). Never tried twice."""
+    global _reserve_rest_until
+    port = cfg.LEONARDO_PORT
+    if port <= 0 or time.time() < _reserve_rest_until or _RESERVE_LOCK.locked():
+        return None
+    from .adapters import leonardo_adapter
+    async with _RESERVE_LOCK:
+        # The Flow tab first, as a Flow clip takes the locks in that order too
+        tabs = sorted((w for w in getattr(pool, "workers", []) or [] if w.browser_port == port),
+                      key=lambda w: w.model_name != "flow")
+        async with _hold_tabs(port, tabs) as held:
+            if any(w.model_name == "flow" and w not in held for w in tabs):
+                return None         # a Flow clip is being made in this browser: both would fight for the front
+            t0 = time.monotonic()
+            try:
+                # The adapter keeps the time itself; the outer limit only frees the browser if it hangs
+                data, meta = await asyncio.wait_for(
+                    leonardo_adapter.reserve_clip(port, prompt, image_path=image_path, aspect=aspect,
+                                                  timeout=cfg.VIDEO_REQUEST_TIMEOUT),
+                    cfg.VIDEO_REQUEST_TIMEOUT + 60)
+                if data[4:8] != b"ftyp":
+                    raise leonardo_adapter.LeonardoError("leonardo_unavailable", "Unexpected clip format")
+            except leonardo_adapter.LeonardoError as e:
+                if e.code == "quota_exceeded":
+                    _reserve_rest_until = max(time.time() + 300, e.until or _next_utc_midnight())
+                elif e.code == "login_required":
+                    _reserve_rest_until = time.time() + _RESERVE_LOGIN_REST
+                log.warning("video reserve failed port=%d code=%s detail=%s", port, e.code, e)
+                return None
+            except asyncio.TimeoutError:
+                log.warning("video reserve port=%d hung", port)
+                return None
+            except Exception:
+                log.exception("video reserve crashed port=%d", port)
+                return None
+            finally:
+                await _front_to_chat(pool, port)
+            log.info("video reserve port=%d bytes=%d time=%.1fs", port, len(data), time.monotonic() - t0)
+            return data, dict(meta or {})
 
 
 @app.post("/v1/videos/generations", dependencies=[Depends(_auth)])
@@ -1845,59 +1919,76 @@ async def videos_generations(req: VideoRequest, request: Request):
             image_path = _os.path.join(store.dir, f"frame-{uuid.uuid4().hex[:12]}." + mime.split("/")[1].replace("jpeg", "jpg"))
             with open(image_path, "wb") as f:
                 f.write(raw)
-        tried: list = []
-        data = None
-        while data is None:
-            worker = await pick(tried)
-            tried.append(worker)
-            async with worker.lock, _hold_browser(pool, worker):
-                worker.last_used = time.time()
-                try:
-                    async def give_back(port=worker.browser_port):
-                        activate = getattr(type(pool), "activate_chat_tab", None)
-                        if activate and port > 0:
-                            await asyncio.get_event_loop().run_in_executor(None, activate, port)
-                    async with await worker.connect() as ws:
-                        data, meta = await worker.adapter.generate_video(
-                            ws, prompt, image_path=image_path, aspect="9:16" if portrait else "16:9",
-                            timeout=cfg.VIDEO_REQUEST_TIMEOUT, after_start=give_back,
-                            model_label=cfg.VIDEO_PRO_MODEL if better else cfg.VIDEO_MODEL)
-                except FlowError as e:
-                    worker.failed_requests += 1
-                    # Until Flow's own refresh time when it named one
-                    rest = min(86400, max(300, int(e.until - time.time()) + 120)) if e.until else cfg.VIDEO_QUOTA_COOLDOWN
-                    if e.code == "quota_exceeded" and better:
-                        _PRO_RESTS[worker.browser_port] = time.time() + rest
-                        unpaid += 1
-                        continue            # pick() asks the next account, then the plain model
-                    if e.code == "quota_exceeded":
-                        unpaid += 1
-                        worker.set_cooldown(rest, "quota")
-                    elif e.code in _VIDEO_RETRY_ELSEWHERE:
-                        worker.set_cooldown(1800, f"flow:{e.code}")
-                    log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
-                    # Used-up credits show before anything is drawn, so every account may be asked
-                    if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) - unpaid < 2)) and any(
-                            w not in tried and w.is_available() for w in pool.workers_for_model("flow")):
-                        continue
-                    status, code, message, retry = _VIDEO_ERRORS.get(e.code, _VIDEO_ERRORS["generation_failed"])
-                    raise ClusterError(status, code, message, retry)
-                except ClusterError:
-                    raise
-                except Exception as e:
-                    worker.failed_requests += 1
-                    log.exception("video crashed port=%d", worker.browser_port)
-                    raise ClusterError(502, "generation_failed", "The video could not be generated. Try again.") from e
-                finally:
-                    # The adapter brings Flow to the front to send; the chat tab of the same browser must get it back
-                    activate = getattr(type(pool), "activate_chat_tab", None)
-                    if activate and worker.browser_port > 0:
-                        await asyncio.get_event_loop().run_in_executor(None, activate, worker.browser_port)
-                worker.total_requests += 1
-                worker.last_finished = time.time()
+        may_reserve = True
 
-    fps = 24
-    if pro:
+        async def by_flow():
+            nonlocal unpaid, may_reserve
+            tried: list = []
+            data = None
+            while data is None:
+                worker = await pick(tried)
+                tried.append(worker)
+                async with worker.lock, _hold_browser(pool, worker):
+                    worker.last_used = time.time()
+                    try:
+                        async def give_back(port=worker.browser_port):
+                            await _front_to_chat(pool, port)
+                        async with await worker.connect() as ws:
+                            data, meta = await worker.adapter.generate_video(
+                                ws, prompt, image_path=image_path, aspect="9:16" if portrait else "16:9",
+                                timeout=cfg.VIDEO_REQUEST_TIMEOUT, after_start=give_back,
+                                model_label=cfg.VIDEO_PRO_MODEL if better else cfg.VIDEO_MODEL)
+                    except FlowError as e:
+                        worker.failed_requests += 1
+                        # Until Flow's own refresh time when it named one
+                        rest = min(86400, max(300, int(e.until - time.time()) + 120)) if e.until else cfg.VIDEO_QUOTA_COOLDOWN
+                        if e.code == "quota_exceeded" and better:
+                            _PRO_RESTS[worker.browser_port] = time.time() + rest
+                            unpaid += 1
+                            continue            # pick() asks the next account, then the plain model
+                        if e.code == "quota_exceeded":
+                            unpaid += 1
+                            worker.set_cooldown(rest, "quota")
+                        elif e.code in _VIDEO_RETRY_ELSEWHERE:
+                            worker.set_cooldown(1800, f"flow:{e.code}")
+                        log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
+                        # Used-up credits show before anything is drawn, so every account may be asked
+                        if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) - unpaid < 2)) and any(
+                                w not in tried and w.is_available() for w in pool.workers_for_model("flow")):
+                            continue
+                        may_reserve = e.code in _RESERVE_AFTER
+                        status, code, message, retry = _VIDEO_ERRORS.get(e.code, _VIDEO_ERRORS["generation_failed"])
+                        raise ClusterError(status, code, message, retry)
+                    except ClusterError:
+                        raise
+                    except Exception as e:
+                        worker.failed_requests += 1
+                        log.exception("video crashed port=%d", worker.browser_port)
+                        raise ClusterError(502, "generation_failed", "The video could not be generated. Try again.") from e
+                    finally:
+                        # The adapter brings Flow to the front to send; the chat tab of the same browser must get it back
+                        await _front_to_chat(pool, worker.browser_port)
+                    worker.total_requests += 1
+                    worker.last_finished = time.time()
+            return data, meta, worker
+
+        reserved = False
+        try:
+            data, meta, worker = await by_flow()
+            port = worker.browser_port
+        except ClusterError:
+            clip = await _reserve_clip(pool, prompt, image_path, "9:16" if portrait else "16:9") \
+                if req.reserve and may_reserve else None
+            if clip is None:
+                raise               # Flow's own error, whatever happened to the reserve
+            data, meta = clip
+            port, reserved = cfg.LEONARDO_PORT, True
+
+    fps, size = 24, "720x1280" if portrait else "1280x720"
+    if reserved:
+        # Returned as downloaded: no added frames, its metadata untouched
+        fps, size = meta.get("fps") or fps, meta.get("size") or size
+    elif pro:
         try:
             data = await video_post.raise_fps(data)
             fps = cfg.VIDEO_PRO_FPS
@@ -1905,12 +1996,12 @@ async def videos_generations(req: VideoRequest, request: Request):
             log.warning("video post-processing failed: %s", e)
             raise ClusterError(502, "generation_failed", "The video could not be finished. Try again.")
     import base64 as _b64
-    log.info("video port=%d pro=%s bytes=%d time=%.1fs", worker.browser_port, pro, len(data), time.monotonic() - t_start)
+    log.info("video port=%d pro=%s bytes=%d time=%.1fs", port, pro, len(data), time.monotonic() - t_start)
     prompt_tokens = max(1, int(len(prompt) / cfg.CHARS_PER_TOKEN))
     return {
         "created": int(time.time()), "model": "flow-pro" if pro else "flow",
         "data": [{"b64_mp4": _b64.b64encode(data).decode(), "mime_type": "video/mp4",
-                  "seconds": meta.get("seconds", 8), "size": "720x1280" if portrait else "1280x720", "fps": fps}],
+                  "seconds": round(meta.get("seconds") or 8), "size": size, "fps": fps}],
         # 1 clip = 1,000,000 output tokens: the gateway prices a clip at the model's output price
         "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": 1_000_000,
                   "total_tokens": prompt_tokens + 1_000_000},

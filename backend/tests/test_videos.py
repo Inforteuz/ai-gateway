@@ -331,3 +331,25 @@ def test_cheap_model_keeps_the_prompt_as_written(env, cluster):
     vid = env.client.post("/v1/videos", headers=bearer(key), json=BODY).json()["id"]
     assert wait_done(env, vid, key)["status"] == "completed"
     assert cluster["calls"][-1]["body"]["prompt"] == BODY["prompt"] and env.up.get("calls", 0) == 0
+
+
+@pytest.mark.parametrize("role, flag", [("admin", True), ("user", None)])
+def test_only_the_owners_clips_may_use_the_reserve(env, cluster, role, flag):
+    """The reserve account's terms allow the owner's own use only."""
+    paused(env)
+    uid = add_user(env, role=role, balance_som=12_000)
+    key, _ = add_key(env, uid)
+    assert env.client.post("/v1/videos", json={**BODY, "reserve": True}, headers=bearer(key)).status_code == 200
+    run_one(env)
+    assert cluster["calls"][0]["body"].get("reserve") is flag
+
+
+def test_a_switched_off_model_still_takes_the_owners_clip(env, cluster, monkeypatch):
+    paused(env)
+    monkeypatch.setattr(videos.model_gate, "state", lambda *a, **k: {"since": 1, "until": int(time.time()) + 900, "streak": 2})
+    codes = {}
+    for role in ("admin", "user"):
+        uid = add_user(env, f"{role}@test.uz", role=role, balance_som=12_000)
+        key, _ = add_key(env, uid)
+        codes[role] = env.client.post("/v1/videos", json=BODY, headers=bearer(key)).status_code
+    assert codes == {"admin": 200, "user": 503}

@@ -53,6 +53,7 @@ ENHANCE_SYSTEM = prompt_boost.VIDEO_SYSTEM
 # One clip is billed as this many output tokens, so its price is the model's price_out_per_1m.
 CLIP_TOKENS = 1_000_000
 UPSTREAM_TIMEOUT = 420.0      # the cluster renders a clip in a few minutes; past this it is not coming
+RESERVE_TIMEOUT = 600.0       # added for the owner's clips: the cluster may draw them again on the reserve account
 FILE_TTL = 86400              # finished clips are kept for a day (expires_at), then purged
 QUEUE_LIMIT = 3600            # a job still queued after an hour is failed and its hold released
 RECOVER_EVERY = 30            # seconds between scans for jobs whose worker died
@@ -141,6 +142,12 @@ def parse_size(value) -> str:
 def is_video_model(model) -> bool:
     return ((model["provider"] == "cluster" and model["upstream_name"] in VIDEO_UPSTREAMS)
             or ext_media.is_video_model(model))
+
+
+def _owners(db: Database, user_id: int) -> bool:
+    """The owner's own job (an admin account). Only these may use the reserve account, whose terms allow
+    personal use only (cluster/server.py _reserve_clip)."""
+    return db.scalar("SELECT role FROM users WHERE id=?", (user_id,)) == "admin"
 
 
 def _video_model(db: Database, model_id) -> tuple[dict, str]:
@@ -386,9 +393,13 @@ async def _render(state, job: dict) -> dict:
         prompt = await enhance_prompt(state, settings, prompt)
     payload = {"model": job["upstream"], "prompt": prompt, "image": job["input_image"],
                "seconds": int(job["seconds"]), "size": job["size"]}
+    timeout = UPSTREAM_TIMEOUT
+    if await run_in_threadpool(_owners, state.db, job["user_id"]):
+        payload["reserve"] = True
+        timeout += RESERVE_TIMEOUT
     try:
         resp = await client.post(f"{base}/videos/generations", json=payload, headers=headers,
-                                 timeout=httpx.Timeout(UPSTREAM_TIMEOUT, connect=5.0))
+                                 timeout=httpx.Timeout(timeout, connect=5.0))
     except (httpx.ConnectError, httpx.ConnectTimeout):
         return _failure(503, "model_offline", "The video model is offline. You were not charged.", "upstream_unavailable")
     except httpx.TimeoutException:
@@ -494,7 +505,8 @@ async def queue(state, key: dict, *, job_id: str, model_id, prompt, image: str |
     # Clips that keep failing switch the model off for a while (app/model_gate.py): refused here,
     # before a hold is taken and before the job waits in the queue for the same failure.
     gate = await run_in_threadpool(model_gate.state, db, model, settings)
-    if gate:
+    # The owner's clip goes through: the reserve may draw it while the usual accounts cannot.
+    if gate and (external or not await run_in_threadpool(_owners, db, key["user_id"])):
         raise model_gate.refusal(gate)
     free_mode = settings.get("free_mode") == "1"
     job = {"id": job_id, "user_id": key["user_id"], "key_id": key["id"], "model": model["id"],

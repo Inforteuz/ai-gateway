@@ -390,6 +390,20 @@ VIDEO_QUOTA_COOLDOWN = int(os.getenv("SF_CLUSTER_VIDEO_QUOTA_COOLDOWN", str(6 * 
 # one (owner's call 2026-12-22): 8 s cost about 24 of an account's 50 daily credits, the plain clip 10.
 VIDEO_MODEL = os.getenv("SF_CLUSTER_VIDEO_MODEL", "Veo 3.1 Lite")
 VIDEO_PRO_MODEL = os.getenv("SF_CLUSTER_VIDEO_PRO_MODEL", "Omni 1.2 Flash")
+# Reserve for the owner's own clips when no Flow account can draw one (adapters/leonardo_adapter.py): the port
+# of the one browser signed in there, 0 = off. Used only for requests that carry `reserve` (server._reserve_clip).
+# A new environment variable needs a new container, which restarts every signed-in browser, so the port may also
+# be written to a file that is read when the cluster program starts.
+def _port_from_file(path: str) -> int:
+    try:
+        with open(path) as f:
+            return int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+
+
+LEONARDO_PORT = int(os.getenv("SF_CLUSTER_LEONARDO_PORT", "0")) or _port_from_file(
+    os.getenv("SF_CLUSTER_LEONARDO_PORT_FILE", "/data/state/leonardo_port"))
 # "flow-pro": clips are motion-interpolated to this frame rate (cluster/video_post.py)
 VIDEO_PRO_FPS = int(os.getenv("SF_CLUSTER_VIDEO_PRO_FPS", "48"))
 VIDEO_POST_THREADS = int(os.getenv("SF_CLUSTER_VIDEO_POST_THREADS", "5"))    # cores for one clip
