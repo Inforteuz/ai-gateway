@@ -46,6 +46,7 @@ def reserve(monkeypatch):
     monkeypatch.setattr(cfg, "LEONARDO_PORT", PORT)
     monkeypatch.setattr(server, "_reserve_rest_until", 0.0)
     monkeypatch.setattr(server, "_PRO_RESTS", {})
+    monkeypatch.setattr(cfg, "DREAMINA_FILE", "")
     monkeypatch.setattr(video_post, "ffmpeg_path", lambda: "/bin/true")
     return fake
 

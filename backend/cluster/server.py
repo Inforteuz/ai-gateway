@@ -1781,8 +1781,9 @@ async def _front_to_chat(pool, port: int) -> None:
 
 
 # --- the reserve (2026-12-23) ---------------------------------------------------------------------
-# One account of another site with about one free clip a day. Its terms allow only the owner's own use, so the
-# gateway asks for it (`reserve`) only for the owner's jobs; its clips are returned exactly as downloaded.
+# The owner's own accounts on two other sites: Leonardo (about one free clip a day), then Dreamina (text clips, with
+# the site's visible mark). Their terms allow only personal use, so the gateway asks for them (`reserve`) only for
+# the owner's jobs; clips are returned exactly as downloaded.
 # Flow failures after which it may be asked. Not "generation_failed": Flow gives no reason there, and a
 # description it refused must not be tried elsewhere.
 _RESERVE_AFTER = {"quota_exceeded", "flow_unavailable", "generation_not_started", "timeout", "download_failed",
@@ -1790,6 +1791,13 @@ _RESERVE_AFTER = {"quota_exceeded", "flow_unavailable", "generation_not_started"
 _RESERVE_LOGIN_REST = 1800
 _RESERVE_LOCK = asyncio.Lock()
 _reserve_rest_until = 0.0
+_dreamina_rest_until = 0.0
+# After these the next reserve is not asked: the description was refused, or the time and the credits are spent
+_RESERVE_STOPS = {"content_refused", "timeout"}
+
+
+class _ReserveStop(Exception):
+    """This clip is not to be asked for anywhere else."""
 
 
 def _next_utc_midnight(margin: int = 600) -> float:
@@ -1797,7 +1805,42 @@ def _next_utc_midnight(margin: int = 600) -> float:
 
 
 async def _reserve_clip(pool, prompt: str, image_path: Optional[str], aspect: str) -> Optional[tuple[bytes, dict]]:
-    """The clip from the reserve account, or None (off, resting, busy or failed). Never tried twice."""
+    """The clip from one of the reserve accounts, or None. Each is asked at most once."""
+    try:
+        return (await _leonardo_clip(pool, prompt, image_path, aspect)
+                or (None if image_path else await _dreamina_clip(prompt, aspect)))
+    except _ReserveStop:
+        return None
+
+
+_DREAMINA_LOCK = asyncio.Lock()
+
+
+async def _dreamina_clip(prompt: str, aspect: str) -> Optional[tuple[bytes, dict]]:
+    global _dreamina_rest_until
+    from .adapters import dreamina_adapter
+    if not dreamina_adapter.ready(cfg.DREAMINA_FILE) or time.time() < _dreamina_rest_until or _DREAMINA_LOCK.locked():
+        return None
+    async with _DREAMINA_LOCK:
+        t0 = time.monotonic()
+        try:
+            data, meta = await dreamina_adapter.reserve_clip(cfg.DREAMINA_FILE, prompt, aspect=aspect)
+        except dreamina_adapter.DreaminaError as e:
+            if e.code == "quota_exceeded":
+                _dreamina_rest_until = max(time.time() + 300, e.until or _next_utc_midnight())
+            elif e.code == "login_required":
+                _dreamina_rest_until = time.time() + _RESERVE_LOGIN_REST
+            log.warning("video reserve 2 failed code=%s detail=%s", e.code, e)
+            return None
+        except Exception:
+            log.exception("video reserve 2 crashed")
+            return None
+        log.info("video reserve 2 bytes=%d time=%.1fs", len(data), time.monotonic() - t0)
+        return data, dict(meta or {})
+
+
+async def _leonardo_clip(pool, prompt: str, image_path: Optional[str], aspect: str) -> Optional[tuple[bytes, dict]]:
+    """None: off, resting, busy or failed. Never tried twice."""
     global _reserve_rest_until
     port = cfg.LEONARDO_PORT
     if port <= 0 or time.time() < _reserve_rest_until or _RESERVE_LOCK.locked():
@@ -1825,17 +1868,19 @@ async def _reserve_clip(pool, prompt: str, image_path: Optional[str], aspect: st
                 elif e.code == "login_required":
                     _reserve_rest_until = time.time() + _RESERVE_LOGIN_REST
                 log.warning("video reserve failed port=%d code=%s detail=%s", port, e.code, e)
+                if e.code in _RESERVE_STOPS:
+                    raise _ReserveStop from None
                 return None
             except asyncio.TimeoutError:
                 log.warning("video reserve port=%d hung", port)
-                return None
+                raise _ReserveStop from None
             except Exception:
                 log.exception("video reserve crashed port=%d", port)
                 return None
             finally:
                 await _front_to_chat(pool, port)
             log.info("video reserve port=%d bytes=%d time=%.1fs", port, len(data), time.monotonic() - t0)
-            return data, dict(meta or {})
+            return data, {**(meta or {}), "port": port}
 
 
 @app.post("/v1/videos/generations", dependencies=[Depends(_auth)])
@@ -1982,7 +2027,7 @@ async def videos_generations(req: VideoRequest, request: Request):
             if clip is None:
                 raise               # Flow's own error, whatever happened to the reserve
             data, meta = clip
-            port, reserved = cfg.LEONARDO_PORT, True
+            port, reserved = meta.get("port", 0), True
 
     fps, size = 24, "720x1280" if portrait else "1280x720"
     if reserved:

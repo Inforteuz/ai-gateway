@@ -404,6 +404,9 @@ def _port_from_file(path: str) -> int:
 
 LEONARDO_PORT = int(os.getenv("SF_CLUSTER_LEONARDO_PORT", "0")) or _port_from_file(
     os.getenv("SF_CLUSTER_LEONARDO_PORT_FILE", "/data/state/leonardo_port"))
+# The next reserve for the owner's text clips (adapters/dreamina_adapter.py): the file that holds the owner's grant.
+# No file = off. Written once when the owner approves access, renewed by the adapter; never in the repository.
+DREAMINA_FILE = os.getenv("SF_CLUSTER_DREAMINA_FILE", "/data/state/dreamina.json")
 # "flow-pro": clips are motion-interpolated to this frame rate (cluster/video_post.py)
 VIDEO_PRO_FPS = int(os.getenv("SF_CLUSTER_VIDEO_PRO_FPS", "48"))
 VIDEO_POST_THREADS = int(os.getenv("SF_CLUSTER_VIDEO_POST_THREADS", "5"))    # cores for one clip
