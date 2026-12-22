@@ -61,6 +61,13 @@ NEW_PROJECT = ["Новый проект", "New project"]
 # two accounts. Only a changelog is closed: it asks for no consent and grants nothing. A dialog with a
 # checkbox or a radio (first-run consent, settings) is never touched here.
 CHANGELOG_MARKERS = ["журналы изменений", "журнал изменений", "changelog", "release notes"]
+# The home page got a composer and "quick flows" of its own (seen 2026-12-22): the project list and the
+# "New project" button moved behind a "Projects" tab, and every clip failed with "no new-project button".
+PROJECT_LINK_JS = "Array.from(document.querySelectorAll('a[href*=\"/project/\"]'))[0]"
+PROJECTS_TAB_JS = "Array.from(document.querySelectorAll('[role=\"tab\"]')).find(t => /grid_view/.test(t.innerText || ''))"
+# Its guided tour ("1 / 3 Welcome to the new Flow homepage ... Next / Skip") covers the page. It asks for
+# no consent; one with a checkbox or a radio is left alone, like the announcements below.
+TOUR_SKIP = ["Skip", "Пропустить"]
 CHANGELOG_CLOSE = ["Начать", "Get started", "Got it", "Понятно", "Закрыть", "Close"]
 # The agent's own failure reply (measured on one account: "Something went wrong. Please try again.")
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
@@ -105,9 +112,10 @@ class FlowAdapter(BaseAIAdapter):
             if await self._js(ws, "location.pathname.startsWith('/age-restricted')"):
                 raise FlowError("flow_unavailable", "Flow is not available for this account")
             await self.close_changelog(ws)
+            await self.skip_tour(ws)
+            await self._show_projects(ws)
             # Reuse the newest existing project (a fresh one after every restart would pile up)
-            opened = await self._js(ws, """(() => { const a = Array.from(document.querySelectorAll('a[href*="/project/"]'))[0];
-                if (a) { a.click(); return true; } return false; })()""")
+            opened = await self._js(ws, f"(() => {{ const a = {PROJECT_LINK_JS}; if (a) {{ a.click(); return true; }} return false; }})()")
             if not opened and not await cdp.click_text(ws, NEW_PROJECT, timeout=10):
                 raise FlowError("flow_unavailable", "Flow home page has no new-project button")
             await self.wait_until(ws, "/\\/project\\//.test(location.pathname)", 20)
@@ -117,7 +125,31 @@ class FlowAdapter(BaseAIAdapter):
         if not await self.wait_until(ws, f"!!document.querySelector({json.dumps(COMPOSER)})", timeout):
             raise FlowError("flow_unavailable", "Flow composer did not appear")
         await self.close_changelog(ws)
+        await self.skip_tour(ws)
         return url
+
+    async def _show_projects(self, ws) -> None:
+        """Opens the home page's "Projects" tab; the older page shows its projects without one."""
+        await self.wait_until(ws, f"!!({PROJECT_LINK_JS} || {PROJECTS_TAB_JS})", 10, interval=0.25)
+        if await self._js(ws, f"""(() => {{ if ({PROJECT_LINK_JS}) return false;
+                const t = {PROJECTS_TAB_JS}; if (!t) return false; t.click(); return true; }})()"""):
+            # The list is loaded after the click; an account without projects only gets "New project"
+            await self.wait_until(ws, f"!!{PROJECT_LINK_JS}", 6, interval=0.25)
+
+    TOUR_JS = f"""(() => {{ const skip = {json.dumps(TOUR_SKIP)};
+        const d = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).find(x => x.offsetWidth > 0
+            && /^\\s*\\d+\\s*\\/\\s*\\d+/.test(x.innerText || '')
+            && !x.querySelector('input[type="checkbox"], [role="checkbox"], input[type="radio"], [role="radio"]'));
+        const b = d && Array.from(d.querySelectorAll('button')).find(x => skip.includes((x.innerText || '').trim()));
+        if (!b) return false; b.click(); return true; }})()"""
+
+    async def skip_tour(self, ws) -> bool:
+        """Skips the guided tour of a new page (see TOUR_SKIP). True if one was open."""
+        if not await self._js(ws, self.TOUR_JS):
+            return False
+        await asyncio.sleep(0.5)
+        log.info("flow: skipped a guided tour")
+        return True
 
     # {button: {x, y} | null} while a changelog announcement is open, null otherwise
     CHANGELOG_JS = f"""(() => {{ const marks = {json.dumps(CHANGELOG_MARKERS)}, close = {json.dumps(CHANGELOG_CLOSE)};

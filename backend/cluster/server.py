@@ -1792,7 +1792,10 @@ async def videos_generations(req: VideoRequest, request: Request):
             # Every tab failed its last session check (wrong page, login, onboarding): nothing
             # will free up by waiting. 2026-11-30 two clips waited the whole queue and were told
             # "busy" while no Flow tab was usable at all.
-            if all(isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False for w in tabs):
+            # The same goes for a tab that rests past the end of the queue (2026-12-22: every account
+            # rested 30 min after a page change and the next clip waited 120 s for a "busy").
+            if all((isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False)
+                   or w.cooldown_until - time.time() > cfg.VIDEO_QUEUE_WAIT for w in tabs):
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
             if time.monotonic() > deadline:
                 raise ClusterError(503, "server_busy", "All video slots are busy. Try again shortly.", 30)

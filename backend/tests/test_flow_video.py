@@ -158,6 +158,19 @@ def test_no_healthy_flow_tab_fails_at_once_as_unavailable(monkeypatch):
     assert _t.monotonic() - t0 < 5
 
 
+def test_a_queue_of_resting_and_unusable_tabs_fails_at_once(monkeypatch):
+    """2026-12-22: two accounts rested 30 min, the others were signed out; the clip waited 120 s."""
+    import time as _t
+    monkeypatch.setattr(server.cfg, "VIDEO_QUEUE_WAIT", 30)
+    tabs = [_Worker(19816 + i, f"flow-{i}", "flow", "ws://unused", _FakeFlow(result=MP4)) for i in range(2)]
+    tabs[0].last_probe = {"ts": 0, "ok": False, "reason": "flow_not_onboarded"}
+    tabs[1].cooldown_until = _t.time() + 1800
+    t0 = _t.monotonic()
+    r = _post(tabs, {"prompt": "x"})
+    assert r.status_code == 503 and r.json()["error"]["code"] == "model_unavailable"
+    assert _t.monotonic() - t0 < 5
+
+
 # --- pro model: frame-rate post-processing ---------------------------------------------------------------
 def test_pro_without_ffmpeg_fails_before_spending_credits(monkeypatch):
     from cluster import video_post
