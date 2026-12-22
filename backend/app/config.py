@@ -144,6 +144,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # when the first refuses with a quota/auth/server error. Key write-only, never returned.
     "external_backup_base_url": "",
     "external_backup_api_key": "",
+    # Last reserve for clips (app/video_reserve.py); empty = off. Write-only, never returned.
+    "video_reserve_key": "",
     # Key pool (provider "pool"): an OpenAI-compatible service on the gateway's own
     # Docker network that spreads requests over several upstream API keys. Separate
     # from "external", which the answer verifier (refine) uses.

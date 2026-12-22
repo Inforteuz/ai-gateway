@@ -35,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, branding, catalog, directions, ext_media, gateway, media_plan, model_gate, playground_media, prompt_boost
+from . import billing, branding, catalog, directions, ext_media, gateway, media_plan, model_gate, playground_media, prompt_boost, video_reserve
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -52,6 +52,7 @@ ENHANCE_TIMEOUT = 30.0
 ENHANCE_SYSTEM = prompt_boost.VIDEO_SYSTEM
 # One clip is billed as this many output tokens, so its price is the model's price_out_per_1m.
 CLIP_TOKENS = 1_000_000
+NOT_STARTED = "The video could not be started"      # cluster/server.py _VIDEO_ERRORS: nothing was drawn yet
 UPSTREAM_TIMEOUT = 420.0      # the cluster renders a clip in a few minutes; past this it is not coming
 RESERVE_TIMEOUT = 600.0       # added for the owner's clips: the cluster may draw them again on the reserve account
 FILE_TTL = 86400              # finished clips are kept for a day (expires_at), then purged
@@ -378,16 +379,35 @@ async def _render_external(state, settings: dict, job: dict) -> dict:
             "size": job["size"]}
 
 
+def _elsewhere(failure: dict, code: str = "", message: str = "") -> dict:
+    """Marks a failure of the main model's accounts, which another source may still draw. Not "generation_failed"
+    after the drawing began: no reason is given there, and a description it refused must not be tried elsewhere."""
+    failure["elsewhere"] = code in ("", "server_busy", "model_unavailable", "timeout") or message.startswith(NOT_STARTED)
+    return failure
+
+
 async def _render(state, job: dict) -> dict:
-    """Asks the cluster for the clip. Returns finish_job() arguments for success or failure."""
+    """Makes the clip. Returns finish_job() arguments for success or failure."""
     settings = await run_in_threadpool(state.db.get_settings)
     if job["upstream"] in ext_media.VIDEO_UPSTREAMS:
         return await _render_external(state, settings, job)
+    outcome = await _render_cluster(state, settings, job)
+    if outcome.pop("elsewhere", False) and video_reserve.ready(settings):
+        # The reserve's model wants a detailed English description, whichever model was asked for
+        prompt = await enhance_prompt(state, settings, job["prompt"])
+        clip = await video_reserve.render(state.ext_http, settings, prompt=prompt, size=job["size"],
+                                          seconds=int(job["seconds"]), image=job["input_image"])
+        return clip or outcome
+    return outcome
+
+
+async def _render_cluster(state, settings: dict, job: dict) -> dict:
+    """Asks the cluster for the clip."""
     # Same client and auth as cluster chat requests. The cluster semaphore is not taken: a clip
     # holds its slot for minutes and chat would queue behind it; video_max_concurrent bounds videos.
     client, base, headers, _sem = gateway._target(state, {"provider": "cluster"}, settings)
     if not base:
-        return _failure(503, "model_unavailable", "The video model is unavailable right now. You were not charged.")
+        return _elsewhere(_failure(503, "model_unavailable", "The video model is unavailable right now. You were not charged."))
     prompt = job["prompt"]
     if job["upstream"] == PRO_UPSTREAM:
         prompt = await enhance_prompt(state, settings, prompt)
@@ -401,7 +421,7 @@ async def _render(state, job: dict) -> dict:
         resp = await client.post(f"{base}/videos/generations", json=payload, headers=headers,
                                  timeout=httpx.Timeout(timeout, connect=5.0))
     except (httpx.ConnectError, httpx.ConnectTimeout):
-        return _failure(503, "model_offline", "The video model is offline. You were not charged.", "upstream_unavailable")
+        return _elsewhere(_failure(503, "model_offline", "The video model is offline. You were not charged.", "upstream_unavailable"))
     except httpx.TimeoutException:
         return _failure(504, "upstream_timeout", "The video model did not finish in time. You were not charged.")
     except httpx.HTTPError as e:
@@ -410,7 +430,12 @@ async def _render(state, job: dict) -> dict:
     if resp.status_code != 200:
         model = {"upstream_name": job["upstream"], "public_id": job["public_model"]}
         status, code, _uz, _headers, message = gateway.upstream_error(resp, resp.content, model)
-        return _failure(status, code, message, f"upstream_{resp.status_code}:{code}")
+        try:
+            error = resp.json()["error"]
+            own = str(error.get("code") or "-"), str(error.get("message") or "")
+        except (ValueError, KeyError, TypeError, AttributeError):
+            own = "-", ""
+        return _elsewhere(_failure(status, code, message, f"upstream_{resp.status_code}:{code}"), *own)
     try:
         item = resp.json()["data"][0]
         clip = base64.b64decode(item["b64_mp4"], validate=True)

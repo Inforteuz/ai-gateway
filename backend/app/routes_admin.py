@@ -685,6 +685,8 @@ class SettingsIn(BaseModel):
     external_backup_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https://[^\s]+)?$")
     external_backup_api_key: str | None = Field(default=None, max_length=300)
     clear_external_backup_api_key: bool = False
+    video_reserve_key: str | None = Field(default=None, max_length=300, pattern=r"^[\x21-\x7e\s]*$")
+    clear_video_reserve_key: bool = False
     refiner_model: str | None = Field(default=None, max_length=240)
     refine_timeout: int | None = Field(default=None, ge=3, le=120)
     cluster_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https?://[^\s]+)?$")
@@ -746,7 +748,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
     cfg = request.app.state.config
     text_keys = ("registration_open", "free_mode", "payment_info", "default_reasoning_effort", "alert_telegram_token", "alert_telegram_chat_id",
                  "last_daily_report", "external_base_url", "external_api_key", "external_backup_base_url",
-                 "external_backup_api_key", "refiner_model",
+                 "external_backup_api_key", "video_reserve_key", "refiner_model",
                  "cluster_base_url", "cluster_api_key", "pool_base_url", "pool_api_key", "omni_base_url", "omni_api_key", "omni_manage_key",
                  "site_base_url", "google_client_id", "google_client_secret",
                  "telegram_login_token", "telegram_login_bot", "telegram_login_enabled",
@@ -763,6 +765,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "external_api_key_set": bool(s.get("external_api_key")),         # nor is the key itself
             "external_backup_base_url": s.get("external_backup_base_url", ""),
             "external_backup_api_key_set": bool(s.get("external_backup_api_key")),
+            "video_reserve_key_set": bool(s.get("video_reserve_key")),
             "cluster_base_url": s.get("cluster_base_url", ""),
             "cluster_api_key_set": bool(s.get("cluster_api_key")),
             "pool_base_url": s.get("pool_base_url", ""),
@@ -829,6 +832,12 @@ def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin
         changes["external_api_key"] = ""
     if changes.pop("clear_external_backup_api_key", False):
         changes["external_backup_api_key"] = ""
+    if changes.pop("clear_video_reserve_key", False):
+        changes["video_reserve_key"] = ""
+    elif "video_reserve_key" in changes:
+        changes["video_reserve_key"] = changes["video_reserve_key"].strip()
+        if not changes["video_reserve_key"]:
+            changes.pop("video_reserve_key")     # an empty field must not erase the stored key
     if changes.pop("clear_cluster_api_key", False):
         changes["cluster_api_key"] = ""
     if changes.pop("clear_pool_api_key", False):
