@@ -7,6 +7,9 @@ a "Projects" tab. The adapter looked for them on the page itself, so every clip 
 from __future__ import annotations
 
 import asyncio
+import json
+import shutil
+import subprocess
 
 import pytest
 
@@ -114,3 +117,19 @@ def test_a_home_page_without_projects_or_a_button_rests_the_tab():
 def test_a_tour_that_asks_for_consent_is_left_alone():
     assert 'input[type="checkbox"]' in FlowAdapter.TOUR_JS and 'input[type="radio"]' in FlowAdapter.TOUR_JS
     assert "grid_view" in PROJECTS_TAB_JS      # the tab's icon, the same in every language
+
+
+def test_an_uploaded_first_frame_is_not_taken_for_the_clip():
+    """Run in Node on a fake page: the upload's tile comes first, the clip's tile second."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    page = """
+      const tile = (label, image, text) => ({ innerText: text, getAttribute: () => label,
+        querySelector: s => s === 'flow-image-tile' ? (image ? {} : null) : s.startsWith('img') ? {} : null });
+      const all = [tile('first-frame.jpg', true, ''), tile('Sailboat', false, 'play_circle')];
+      globalThis.document = { querySelectorAll: () => all };
+      console.log(JSON.stringify([%s, %s.length]));""" % (FlowAdapter.TILES_JS, FlowAdapter.CLIP_TILES_JS)
+    out = subprocess.run([node, "-e", page], capture_output=True, text=True, timeout=20, check=True).stdout
+    tiles, count = json.loads(out)
+    assert count == 1 and [t["label"] for t in tiles] == ["Sailboat"] and tiles[0]["thumb"]

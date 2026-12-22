@@ -279,7 +279,11 @@ class FlowAdapter(BaseAIAdapter):
         return None
 
     # --- tiles ------------------------------------------------------------------------------------
-    TILES_JS = """(() => Array.from(document.querySelectorAll('flow-grid-tile-container')).map(t => {
+    # An uploaded first frame gets a tile of its own, newest first. Counted, it passed for the new clip:
+    # it has a picture and no percentage, so the picture was opened and "Download menu not found" (2026-12-22).
+    CLIP_TILES_JS = ("Array.from(document.querySelectorAll('flow-grid-tile-container'))"
+                     ".filter(t => !t.querySelector('flow-image-tile'))")
+    TILES_JS = "(() => " + CLIP_TILES_JS + """.map(t => {
         const txt = (t.innerText || '');
         const pct = txt.match(/(\\d{1,3})\\s*%/);
         return { label: t.getAttribute('aria-label') || '', pct: pct ? +pct[1] : null,
@@ -575,7 +579,7 @@ class FlowAdapter(BaseAIAdapter):
         except Exception:
             pass
         await self._js(ws, "performance.clearResourceTimings(); 1")
-        opened = await self._js(ws, """(() => { const t = document.querySelector('flow-grid-tile-container');
+        opened = await self._js(ws, "(() => { const t = " + self.CLIP_TILES_JS + """[0];
             const target = t && (t.querySelector('img') || t); if (!target) return false;
             target.click(); return true; })()""")
         if not opened or not await self.wait_until(ws, "/\\/edit\\//.test(location.pathname)", 15):
