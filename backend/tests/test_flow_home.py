@@ -149,6 +149,8 @@ def test_only_the_uploaded_picture_may_go_into_the_prompt(monkeypatch, active, c
     async def js(ws, expr, timeout=15.0, await_promise=False):
         if expr == adapter.INGREDIENTS_JS:
             return chips
+        if expr == adapter.UPLOAD_BUTTON_JS:
+            return {"x": 5, "y": 6}
         if "asset-title" in expr:
             assert '"frame-1a2b.jpg"' in expr
             return {"x": 1, "y": 2, "ready": True, "selected": active}
@@ -183,3 +185,15 @@ def test_only_the_uploaded_picture_may_go_into_the_prompt(monkeypatch, active, c
             run()
         assert e.value.code == "image_upload_failed"
     assert bool(added) == active
+
+
+def test_the_agents_own_words_about_credits_are_understood():
+    """2026-12-22: the agent answered "You need 24 credits ... you have 16 credits remaining (refreshes ...)";
+    the adapter waited two minutes for a clip and reported that nothing had started."""
+    from datetime import datetime, timezone
+    said = ("You need 24 credits for an 8s 720p video with Omni 1.2 Flash, but you have 16 credits remaining "
+            "(refreshes 2026-12-22 21:18 UTC). You can upgrade or get more credits or choose an option below.").lower()
+    want = datetime(2026, 12, 22, 21, 18, tzinfo=timezone.utc).timestamp()
+    assert flow_adapter.credit_refusals(said) == [want]
+    assert flow_adapter.credit_refusals(said + " " + said) == [want, want]       # an old message stays in the chat
+    assert flow_adapter.credit_refusals("i'll generate 1 video. you have 40 credits remaining") == []

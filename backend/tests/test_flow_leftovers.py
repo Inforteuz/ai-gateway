@@ -83,7 +83,7 @@ def test_leftovers_go_before_the_new_picture_is_attached():
 
     adapter.ensure_project = step("project", "https://flow.google.com/project/x")
     adapter.drop_leftover_ingredients = step("drop", 0)
-    adapter.tiles = step("tiles", [])
+    adapter.tiles, adapter._js = step("tiles", []), step("js", "")
     adapter._agent_errors = step("errors", 0)
     adapter._approvals = step("approvals", 0)
     adapter._to_front = step("front", True)

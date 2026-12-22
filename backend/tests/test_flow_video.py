@@ -192,19 +192,35 @@ def test_pro_takes_the_better_model_and_the_answer_never_names_it(monkeypatch):
         assert r.status_code == 200 and "Veo" not in r.text and "Omni" not in r.text
 
 
-def test_an_account_short_of_credits_for_pro_still_makes_a_plain_clip(monkeypatch):
+class _Poor(_FakeFlow):
+    """An account that can pay for a plain clip only."""
+    async def generate_video(self, ws, prompt, *, model_label="", **kw):
+        self.error = FlowError("quota_exceeded", "no credits", until=self.until) if model_label == server.cfg.VIDEO_PRO_MODEL else None
+        return await super().generate_video(ws, prompt, model_label=model_label, **kw)
+
+
+def test_pro_falls_back_to_the_plain_model_when_no_account_can_pay(monkeypatch):
+    import time as _t
     _pro_ready(monkeypatch)
-    tabs = [_Worker(19840 + i, f"flow-{i}", "flow", "ws://unused",
+    tabs = [_Worker(19840 + i, f"flow-{i}", "flow", "ws://unused", _Poor(result=MP4)) for i in range(3)]
+    for w in tabs:
+        w.adapter.until = _t.time() + 7200
+    asked = lambda: [c["model"] for w in tabs for c in w.adapter.calls]
+    assert _post(tabs, {"prompt": "x", "model": "flow-pro"}).status_code == 200
+    assert sorted(asked()) == sorted([server.cfg.VIDEO_PRO_MODEL] * 3 + [server.cfg.VIDEO_MODEL])
+    assert all(7000 < server._PRO_RESTS[w.browser_port] - _t.time() < 7400 for w in tabs)     # Flow's refresh time
+    assert _post(tabs, {"prompt": "x", "model": "flow-pro"}).status_code == 200
+    assert asked().count(server.cfg.VIDEO_PRO_MODEL) == 3        # not asked again before the refresh
+    assert _post(tabs, {"prompt": "x"}).status_code == 200       # and none of them rests for plain clips
+
+
+def test_nobody_can_pay_for_any_clip(monkeypatch):
+    _pro_ready(monkeypatch)
+    tabs = [_Worker(19850 + i, f"flow-{i}", "flow", "ws://unused",
                     _FakeFlow(error=FlowError("quota_exceeded", "no credits"))) for i in range(3)]
     r = _post(tabs, {"prompt": "x", "model": "flow-pro"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "server_busy"
-    assert [len(w.adapter.calls) for w in tabs] == [1, 1, 1]          # every account was asked
-    assert _post(tabs, {"prompt": "x", "model": "flow-pro"}).status_code == 503
-    assert [len(w.adapter.calls) for w in tabs] == [1, 1, 1]          # and rests for pro only
-    tabs[0].adapter.error, tabs[0].adapter.result = None, MP4
-    tabs[1].adapter.error, tabs[1].adapter.result = None, MP4
-    tabs[2].adapter.error, tabs[2].adapter.result = None, MP4
-    assert _post(tabs, {"prompt": "x"}).status_code == 200
+    assert [len(w.adapter.calls) for w in tabs] == [2, 2, 2]     # each once per model, then it stops
 
 
 def test_the_clip_length_is_read_from_the_file():

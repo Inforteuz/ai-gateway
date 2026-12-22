@@ -1784,28 +1784,39 @@ async def videos_generations(req: VideoRequest, request: Request):
     pool = request.app.state.balancer.pool
     await pool.scan(force=False)
 
+    def unusable(w) -> bool:
+        # A failed session check (wrong page, login, onboarding), or a rest past the end of the queue
+        # (2026-12-22: every account rested 30 min after a page change, the next clip waited for a "busy")
+        return ((isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False)
+                or w.cooldown_until - time.time() > cfg.VIDEO_QUEUE_WAIT)
+
+    better = pro        # drawn by the better model while any account can pay for it
+
     async def pick(exclude) -> Any:
+        nonlocal better
         deadline = time.monotonic() + cfg.VIDEO_QUEUE_WAIT
         while True:
             tabs = [w for w in pool.workers_for_model("flow") if w not in exclude]
+            if better:
+                rich = [w for w in tabs if _PRO_RESTS.get(w.browser_port, 0.0) <= time.time()]
+                if any(not unusable(w) for w in rich):
+                    tabs = rich
+                else:
+                    # No account has the credits for it today: the plain model draws the pro clip (as it
+                    # did before 2026-12-22) rather than nobody
+                    log.info("video: no account can pay for %s, drawing with %s", cfg.VIDEO_PRO_MODEL, cfg.VIDEO_MODEL)
+                    better = False
+                    exclude.clear()
+                    continue
             if not tabs:
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
-            if pro:
-                tabs = [w for w in tabs if _PRO_RESTS.get(w.browser_port, 0.0) <= time.time()]
-                if not tabs:
-                    status, code, message, retry = _VIDEO_ERRORS["quota_exceeded"]
-                    raise ClusterError(status, code, message, retry)
             free = [w for w in tabs if w.is_available() and not w.lock.locked()]
             if free:
                 # A tab whose browser's chat tab is idle first: the clip then waits for nobody
                 return min(free, key=lambda w: (any(s.lock.locked() for s in _browser_siblings(pool, w)), w.last_used))
-            # Every tab failed its last session check (wrong page, login, onboarding): nothing
-            # will free up by waiting. 2026-11-30 two clips waited the whole queue and were told
+            # Nothing will free up by waiting. 2026-11-30 two clips waited the whole queue and were told
             # "busy" while no Flow tab was usable at all.
-            # The same goes for a tab that rests past the end of the queue (2026-12-22: every account
-            # rested 30 min after a page change and the next clip waited 120 s for a "busy").
-            if all((isinstance(w.last_probe, dict) and w.last_probe.get("ok") is False)
-                   or w.cooldown_until - time.time() > cfg.VIDEO_QUEUE_WAIT for w in tabs):
+            if all(unusable(w) for w in tabs):
                 raise ClusterError(503, "model_unavailable", "Video generation is unavailable right now.", 60)
             if time.monotonic() > deadline:
                 raise ClusterError(503, "server_busy", "All video slots are busy. Try again shortly.", 30)
@@ -1848,13 +1859,16 @@ async def videos_generations(req: VideoRequest, request: Request):
                         data, meta = await worker.adapter.generate_video(
                             ws, prompt, image_path=image_path, aspect="9:16" if portrait else "16:9",
                             timeout=cfg.VIDEO_REQUEST_TIMEOUT, after_start=give_back,
-                            model_label=cfg.VIDEO_PRO_MODEL if pro else cfg.VIDEO_MODEL)
+                            model_label=cfg.VIDEO_PRO_MODEL if better else cfg.VIDEO_MODEL)
                 except FlowError as e:
                     worker.failed_requests += 1
-                    if e.code == "quota_exceeded" and pro:
-                        _PRO_RESTS[worker.browser_port] = time.time() + cfg.VIDEO_QUOTA_COOLDOWN
-                    elif e.code == "quota_exceeded":
-                        worker.set_cooldown(cfg.VIDEO_QUOTA_COOLDOWN, "quota")
+                    # Until Flow's own refresh time when it named one
+                    rest = min(86400, max(300, int(e.until - time.time()) + 120)) if e.until else cfg.VIDEO_QUOTA_COOLDOWN
+                    if e.code == "quota_exceeded" and better:
+                        _PRO_RESTS[worker.browser_port] = time.time() + rest
+                        continue            # pick() asks the next account, then the plain model
+                    if e.code == "quota_exceeded":
+                        worker.set_cooldown(rest, "quota")
                     elif e.code in _VIDEO_RETRY_ELSEWHERE:
                         worker.set_cooldown(1800, f"flow:{e.code}")
                     log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)

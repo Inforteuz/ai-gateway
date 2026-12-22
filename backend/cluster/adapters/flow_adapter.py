@@ -29,10 +29,12 @@ import base64
 import json
 import logging
 import os
+import re
 import shutil
 import struct
 import tempfile
 import time
+from datetime import datetime, timezone
 from typing import Optional
 
 import websockets
@@ -49,7 +51,11 @@ APPROVE = ["Одобрить", "Approve"]
 # Preferred: approves this one and every later generation in the project (no confirmation round trip)
 APPROVE_ALWAYS = ["Всегда одобрять в проекте", "Always approve in project", "Always approve in this project"]
 NO_CREDITS = ["недостаточно бонус", "not enough credit", "out of credits", "сменить тарифный план", "upgrade your plan"]
-UPLOAD = ["Загрузить", "Upload"]
+UPLOAD = ["Загрузить", "Upload", "Upload media"]
+# The agent's own words when an account cannot pay for the clip (measured 2026-12-22): "You need 24 credits
+# for an 8s 720p video with Omni 1.2 Flash, but you have 16 credits remaining (refreshes 2026-12-22 21:18 UTC)".
+SHORT_OF_CREDITS = re.compile(r"you need \d+ credits?\b.{0,160}?\bcredits? remaining(?: \(refreshes (\d{4}-\d\d-\d\d \d\d:\d\d) utc\))?",
+                              re.S)
 ADD_TO_PROMPT = ["Добавить в запрос", "Add to prompt"]
 # Shown when an image is uploaded ("Права на использование этого изображения ... Отмена / Принимаю").
 # The owner chose on 2026-12-03 that the adapter accepts it on the cluster's Flow accounts.
@@ -73,6 +79,7 @@ CHANGELOG_CLOSE = ["Начать", "Get started", "Got it", "Понятно", "�
 # The agent's own failure reply (measured on one account: "Something went wrong. Please try again.")
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
 TRY_AGAIN = ["Try again", "Повторить попытку", "Повторить", "Попробовать ещё раз"]
+BODY_JS = "document.body.innerText.toLowerCase()"
 MAX_VIDEO_BYTES = 40 * 1024 * 1024
 FLOW_HOME = "https://flow.google.com/"
 
@@ -80,9 +87,20 @@ FLOW_HOME = "https://flow.google.com/"
 class FlowError(RuntimeError):
     """A generation that did not produce a clip; `code` is safe to show to clients."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, until: float | None = None):
         super().__init__(message)
         self.code = code
+        self.until = until      # when the account's credits refresh, if Flow said so
+
+
+def credit_refusals(body: str) -> list[float | None]:
+    """Every "no credits" message in the page's lower-cased text, as the time the credits refresh (or None).
+    The chat keeps old messages, so only one more than before the send belongs to this request."""
+    found: list[float | None] = [None] * sum(body.count(n) for n in NO_CREDITS)
+    for m in SHORT_OF_CREDITS.finditer(body):
+        at = m.group(1)
+        found.append(datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp() if at else None)
+    return found
 
 
 def clip_seconds(data: bytes) -> Optional[int]:
@@ -406,7 +424,11 @@ class FlowAdapter(BaseAIAdapter):
         await cdp.call(ws, "Page.enable")
         try:
             await cdp.call(ws, "Page.setInterceptFileChooserDialog", {"enabled": True})
-            await cdp.click_text(ws, UPLOAD, timeout=5)
+            spot = await self._js(ws, self.UPLOAD_BUTTON_JS)      # by its icon: the label changes
+            if spot:
+                await cdp.click_at(ws, spot["x"], spot["y"])
+            else:
+                await cdp.click_text(ws, UPLOAD, timeout=5)
             ev = await self._wait_event(ws, "Page.fileChooserOpened", 8)
             if not ev or not ev.get("backendNodeId"):
                 raise FlowError("image_upload_failed", "Flow did not open a file chooser")
@@ -440,6 +462,12 @@ class FlowAdapter(BaseAIAdapter):
         chips = await self._js(ws, self.INGREDIENTS_JS) or []
         if len(chips) != 1 or "videocam" in chips[0]:
             raise FlowError("image_upload_failed", f"The composer holds {chips} instead of the uploaded image")
+
+    UPLOAD_BUTTON_JS = """(() => {
+        const b = Array.from(document.querySelectorAll('.cdk-overlay-container button')).find(x => x.offsetWidth > 0
+            && Array.from(x.querySelectorAll('mat-icon')).some(i => (i.innerText || '').trim() === 'upload'));
+        if (!b) return null; const r = b.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"""
 
     # The picker's row of one file, by its exact name: where to click, uploaded or not, selected or not
     UPLOADED_ROW_JS = """(() => { const name = %s;
@@ -547,6 +575,7 @@ class FlowAdapter(BaseAIAdapter):
         # Counted BEFORE sending: an approval or error left over from an earlier prompt must never be acted on
         errors_before = await self._agent_errors(ws)
         approvals_before = await self._approvals(ws)
+        refusals_before = len(credit_refusals(await self._js(ws, BODY_JS) or ""))
         if not image_path:
             await self.close_picker(ws)
         if image_path:
@@ -564,9 +593,10 @@ class FlowAdapter(BaseAIAdapter):
         retried = False
         end = time.monotonic() + 120
         while time.monotonic() < end:
-            body = (await self._js(ws, "document.body.innerText.toLowerCase()") or "")
-            if any(n in body for n in NO_CREDITS):
-                raise FlowError("quota_exceeded", "Flow daily credits are used up on this account")
+            refusals = credit_refusals(await self._js(ws, BODY_JS) or "")
+            if len(refusals) > refusals_before:
+                raise FlowError("quota_exceeded", f"Not enough Flow credits on this account for {model_label}",
+                                until=max((u for u in refusals if u), default=None))
             if await self._agent_errors(ws) > errors_before:
                 if retried or not await cdp.click_text(ws, TRY_AGAIN, timeout=3):
                     raise FlowError("account_error", "Flow agent answered with an error on this account")
