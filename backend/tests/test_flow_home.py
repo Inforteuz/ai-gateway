@@ -197,3 +197,9 @@ def test_the_agents_own_words_about_credits_are_understood():
     assert flow_adapter.credit_refusals(said) == [want]
     assert flow_adapter.credit_refusals(said + " " + said) == [want, want]       # an old message stays in the chat
     assert flow_adapter.credit_refusals("i'll generate 1 video. you have 40 credits remaining") == []
+    # The same refusal, worded differently an hour later on another account
+    other = ("This generation requires 24 credits, but you only have 4 credits remaining (refreshing 2026-12-22 21:55 UTC). "
+             "You can upgrade or get more credits or switch to a shorter, lower-resolution option below.").lower()
+    assert flow_adapter.credit_refusals(other) == [datetime(2026, 12, 22, 21, 55, tzinfo=timezone.utc).timestamp()]
+    assert flow_adapter.credit_refusals("it costs 24 credits, and you have only 4 credits left today") == [None]
+    assert flow_adapter.credit_refusals("this uses 10 credits, you have 28 credits remaining") == []

@@ -52,10 +52,12 @@ APPROVE = ["Одобрить", "Approve"]
 APPROVE_ALWAYS = ["Всегда одобрять в проекте", "Always approve in project", "Always approve in this project"]
 NO_CREDITS = ["недостаточно бонус", "not enough credit", "out of credits", "сменить тарифный план", "upgrade your plan"]
 UPLOAD = ["Загрузить", "Upload", "Upload media"]
-# The agent's own words when an account cannot pay for the clip (measured 2026-12-22): "You need 24 credits
-# for an 8s 720p video with Omni 1.2 Flash, but you have 16 credits remaining (refreshes 2026-12-22 21:18 UTC)".
-SHORT_OF_CREDITS = re.compile(r"you need \d+ credits?\b.{0,160}?\bcredits? remaining(?: \(refreshes (\d{4}-\d\d-\d\d \d\d:\d\d) utc\))?",
-                              re.S)
+# The agent says in its own, ever-changing words that an account cannot pay, so the two numbers are compared
+# instead of the sentence. Both seen on 2026-12-22: "You need 24 credits for an 8s 720p video with Omni 1.2 Flash,
+# but you have 16 credits remaining (refreshes 2026-12-22 21:18 UTC)" and "This generation requires 24 credits,
+# but you only have 4 credits remaining (refreshing 2026-12-22 21:55 UTC)".
+SHORT_OF_CREDITS = re.compile(r"\b(\d+) credits?\b.{0,200}?\bhave (?:only |just )?(\d+) (?:\w+ )?credits?\b"
+                              r"(?:.{0,60}?\brefresh\w*[^\d.]{0,20}(\d{4}-\d\d-\d\d \d\d:\d\d) utc)?", re.S)
 ADD_TO_PROMPT = ["Добавить в запрос", "Add to prompt"]
 # Shown when an image is uploaded ("Права на использование этого изображения ... Отмена / Принимаю").
 # The owner chose on 2026-12-03 that the adapter accepts it on the cluster's Flow accounts.
@@ -98,7 +100,9 @@ def credit_refusals(body: str) -> list[float | None]:
     The chat keeps old messages, so only one more than before the send belongs to this request."""
     found: list[float | None] = [None] * sum(body.count(n) for n in NO_CREDITS)
     for m in SHORT_OF_CREDITS.finditer(body):
-        at = m.group(1)
+        need, have, at = m.groups()
+        if int(have) >= int(need):
+            continue
         found.append(datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp() if at else None)
     return found
 
