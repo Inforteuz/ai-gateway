@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -1732,9 +1732,14 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         if ext_media.is_image_model(model) and endpoint == "images/generations":
             # The external source draws on its own native route; the answer is reshaped into an
             # OpenAI images response and billed per picture like any other (_respond_json).
-            pictures = await ext_media.generate_image(
-                client, settings, model["upstream_name"], str(body.get("prompt") or ""),
-                ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
+            try:
+                pictures = await ext_media.generate_image(
+                    client, settings, model["upstream_name"], str(body.get("prompt") or ""),
+                    ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
+            except ApiError as e:
+                if ext_media.plan_out(e):
+                    await run_in_threadpool(media_plan.hide, state.db, model["upstream_name"])
+                raise
             ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
             return await _respond_json(httpx.Response(200, json=pictures), ticket, _public_id(model))
 

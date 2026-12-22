@@ -35,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, branding, catalog, directions, ext_media, gateway, model_gate, playground_media, prompt_boost
+from . import billing, branding, catalog, directions, ext_media, gateway, media_plan, model_gate, playground_media, prompt_boost
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -357,8 +357,11 @@ async def _render_external(state, settings: dict, job: dict) -> dict:
         clip = await ext_media.render_video(state.ext_http, settings, job["upstream"], job["prompt"], job["size"],
                                             job["input_image"])
     except ApiError as e:
+        out = ext_media.plan_out(e)
+        if out:
+            await run_in_threadpool(media_plan.hide, state.db, job["upstream"])
         return _failure(e.status, e.code, f"{e.body(english=True)['error']['message']} You were not charged.",
-                        f"external:{e.code}")
+                        "external:plan_out" if out else f"external:{e.code}")
     except httpx.HTTPError as e:
         return _failure(502, "upstream_error", "The connection to the video model failed. You were not charged.",
                         f"upstream_error: {type(e).__name__}")

@@ -137,6 +137,48 @@ def _upstream_code(resp: httpx.Response) -> str:
     return code if isinstance(code, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", code) else ""
 
 
+def plan_refused(resp: httpx.Response) -> bool:
+    """The account cannot pay (credits used up, plan expired, key gone), as opposed to a short burst limit.
+    The source's codes (seen live 2026-12-23 with "1-month quota has been exhausted"): 429 insufficient_quota / Throttling.AllocationQuota for a used-up plan,
+    Throttling and Throttling.RateQuota for a burst; 401/403 when the key or the plan is no longer valid."""
+    code = _upstream_code(resp) or _openai_code(resp)
+    if resp.status_code in (401, 402, 403):
+        return code not in FACE_CODES
+    return ((resp.status_code == 429 and ("insufficient_quota" in code or "AllocationQuota" in code))
+            or code == "Arrearage")
+
+
+def _openai_code(resp: httpx.Response) -> str:
+    try:
+        code = resp.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        return ""
+    return code if isinstance(code, str) else ""
+
+
+def _refusal(resp: httpx.Response, code: str) -> ApiError:
+    if plan_refused(resp):
+        exc = ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error",
+                       en="The requested model is unavailable right now.")
+        exc.plan_out = True
+        return exc
+    return _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
+
+
+def plan_out(exc: ApiError) -> bool:
+    """Every account refused for want of credits: app/media_plan.py takes the model off the catalog."""
+    return bool(getattr(exc, "plan_out", False))
+
+
+def _both(first: ApiError, second: ApiError) -> ApiError:
+    """The second account's refusal is final; the plan is out only when the first one cannot pay either.
+    A connection the source cut counts as "cannot": a dead key is refused while a large picture is still
+    being sent, which looks like `model_offline` (2026-12-23, every image-to-video clip of the evening)."""
+    if plan_out(second) and not plan_out(first) and first.code != "model_offline":
+        second.plan_out = False
+    return second
+
+
 def _upstream_failure(status: int, label: str, code: str = "") -> ApiError:
     """Maps the source's status to the gateway's retryable/final errors, without its own text."""
     if code in FACE_CODES:
@@ -183,7 +225,10 @@ async def generate_image(client: httpx.AsyncClient, settings: dict, upstream: st
         if backup is None or not _try_backup(exc):
             raise
         log.warning("external media: picture goes to the second account after %s", exc.code)
-        return await _generate_image(client, backup, upstream, prompt, size, n)
+        try:
+            return await _generate_image(client, backup, upstream, prompt, size, n)
+        except ApiError as second:
+            raise _both(exc, second)
 
 
 async def _generate_image(client: httpx.AsyncClient, settings: dict, upstream: str, prompt: str,
@@ -210,7 +255,7 @@ async def _generate_image(client: httpx.AsyncClient, settings: dict, upstream: s
     if resp.status_code != 200:
         code = _upstream_code(resp)
         log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
-        raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
+        raise _refusal(resp, code)
     try:
         choices = resp.json()["output"]["choices"]
         urls = [part["image"] for ch in choices for part in ch["message"]["content"]
@@ -263,7 +308,7 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
         if resp.status_code != 200:
             code = _upstream_code(resp)
             log.warning("external media refused status=%s code=%s", resp.status_code, code or "-")
-            raise _upstream_failure(resp.status_code, f"HTTP {resp.status_code}", code)
+            raise _refusal(resp, code)
         return resp
 
     try:
@@ -276,7 +321,10 @@ async def render_video(client: httpx.AsyncClient, settings: dict, upstream: str,
             raise
         log.warning("external media: clip goes to the second account after %s", exc.code)
         settings, host = backup, _host(backup)
-        resp = await start(settings)
+        try:
+            resp = await start(settings)
+        except ApiError as second:
+            raise _both(exc, second)
     try:
         task_id = resp.json()["output"]["task_id"]
         if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):

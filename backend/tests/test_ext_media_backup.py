@@ -116,7 +116,7 @@ def test_both_accounts_refusing_ends_with_the_second_refusal(env, two):
     two["backup"] = "429"
     with pytest.raises(ApiError) as err:
         _clip(env)
-    assert err.value.code == "model_busy"
+    assert err.value.code == "model_unavailable"         # a used-up plan is not "busy": retrying cannot help
     assert two["calls"] == [("clip", PRIMARY), ("clip", BACKUP)]
 
 
