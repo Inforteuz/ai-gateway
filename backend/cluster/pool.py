@@ -933,6 +933,12 @@ class WorkerTab:
             sent = await send_once()
             mark("send")
             if not sent:
+                # A used-up daily limit keeps the send button disabled: rest the account, no retry
+                notice = await read_notice(self.adapter, ws)
+                if notice and notice.get("kind") == "limit":
+                    self.apply_notice(notice)
+                    self._record_outcome(False)
+                    raise RuntimeError(f"{self.model_name}: daily quota exhausted (limit banner), request not sent")
                 # After a reset the page may not have finished reloading, so the
                 # input field is not ready yet. Wait and retry once
                 # (measured: after a new chat ChatGPT sometimes stays

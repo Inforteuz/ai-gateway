@@ -74,6 +74,56 @@ def test_a_message_dropped_by_the_page_does_not_wait_for_an_answer(monkeypatch, 
         assert loads == [ga.GEMINI_HOME]          # the next request finds a fresh page
 
 
+# --- a daily limit that keeps the send button disabled --------------------------------------------
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_a_refused_send_rests_an_account_whose_daily_limit_is_used_up(monkeypatch, limited):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from cluster import runmeta
+    sends = []
+
+    @asynccontextmanager
+    async def connection():
+        yield object()
+
+    async def connect(open_timeout=5):
+        return connection()
+
+    async def yes(*a, **k):
+        return True
+
+    async def no_op(*a, **k):
+        pass
+
+    async def send(ws, text):
+        sends.append(text)
+        return False
+
+    async def notice(ws, timeout=4.0):
+        return {"kind": "limit", "text": "Daily limit reached", "reset_at": None} if limited else None
+
+    monkeypatch.setattr(pool_mod.asyncio, "sleep", no_op)
+    adapter = SimpleNamespace(wait_for_input=no_op, select_variant=no_op, set_effort=no_op,
+                              dismiss_overlays=no_op, clear_attachments=no_op, clear_composer_text=no_op,
+                              send_prompt=send, detect_challenge=no_op, page_notice=notice)
+    w = pool_mod.WorkerTab(19881, "daily", "venice", "ws://unused", adapter)
+    pool_mod._ACCOUNT_BLOCKED.pop(w.account_key, None)
+    w.connect, w._reuse_clean_chat, w._lookup_ws_url = connect, yes, lambda: w.ws_url
+
+    async def run():
+        runmeta.start()
+        await w._run_once("hi", 30)
+
+    try:
+        with pytest.raises(RuntimeError, match="quota" if limited else "could not type"):
+            asyncio.run(run())
+        assert len(sends) == (1 if limited else 2)
+        assert (w.needs_attention == "quota") is limited
+    finally:
+        pool_mod._ACCOUNT_BLOCKED.pop(w.account_key, None)
+
+
 # --- a page that still shows a conversation -------------------------------------------------------
 
 def _dirty_worker(monkeypatch, answers):
