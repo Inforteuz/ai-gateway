@@ -607,4 +607,8 @@ CHALLENGE_RELOAD_PAUSE = float(os.getenv("SF_CLUSTER_CHALLENGE_RELOAD_PAUSE", "2
 # (saves Qwen ~6 s, ChatGPT ~2.5 s, DeepSeek ~1.3 s). The next request uses the page only if the
 # adapter STRICTLY confirms it with `is_fresh_chat`; otherwise it opens a new chat as usual.
 PREWARM_ENABLED = os.getenv("SF_CLUSTER_PREWARM", "1") not in ("0", "false", "no")
+
+# How long a page may take to show an empty chat after "new chat" before it is loaded afresh
+# (pool._require_clean_chat)
+CLEAN_CHAT_WAIT = float(os.getenv("SF_CLUSTER_CLEAN_CHAT_WAIT", "3"))
 PREWARM_MAX_AGE = int(os.getenv("SF_CLUSTER_PREWARM_MAX_AGE", "600"))

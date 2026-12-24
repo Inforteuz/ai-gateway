@@ -117,10 +117,29 @@ QWEN_VIDEO_PROMO = Screen(
     re.compile(r"create videos up to \d+ seconds|happywan is the world", re.I),
     frozenset({"not now", "не сейчас", "hozir emas"}),
 )
+# ChatGPT's offer of a trial (2026-12-24, #10: "Claim your free month of ChatGPT Plus ... [Try Plus
+# for $0] [Close dialog]") kept a healthy account out of work. It names a subscription, so it is
+# recognised by its own words; only its close button is allowed, never the offer.
+CHAT_PLUS_PROMO = Screen(
+    re.compile(r"free month of chatgpt|try (chatgpt )?(plus|go|pro) for|get (chatgpt )?(plus|go) free", re.I),
+    frozenset({"close dialog", "close", "not now", "maybe later", "no thanks", "закрыть", "не сейчас"}),
+)
+# Offers whose text would otherwise read as a payment dialog
+PROMOS = (CHAT_PLUS_PROMO,)
+# Any other notice may be DECLINED, on every provider (owner's call 2026-12-24: more automatic
+# recovery): one of these buttons only, the most explicit refusal first. They accept nothing. A
+# dialog that asks for something - an agreement, a permission, a choice, a text - stays with the owner.
+DECLINE = ("not now", "maybe later", "no thanks", "no, thanks", "skip", "dismiss", "close dialog", "close",
+           "не сейчас", "позже", "нет, спасибо", "пропустить", "закрыть", "hozir emas", "keyinroq", "yopish")
+_ASKS = re.compile(
+    r"\bterms\b|\bpolic(y|ies)\b|privacy|consent|\bagree|permission|\baccept|acknowledge|\bverify|confirm|"
+    r"unsaved|discard|\bdelete|suspicious|unusual activity|security|"
+    r"услови|политик|конфиденц|соглас|соглаш|разреш|принять|принима|подтверд|безопасност|удал|"
+    r"shartlar|maxfiylik|rozilik|ruxsat|tasdiq|xavfsizlik", re.I)
 # Each provider starts with no permissions until a screen and its controls are verified.
 DIALOGS = {
     "flow": (FLOW_CONSENT,),
-    "chatgpt": (CHAT_MEMORY,),
+    "chatgpt": (CHAT_MEMORY, CHAT_PLUS_PROMO),
     "gemini": (),
     "qwen": (QWEN_VIDEO_PROMO,),
     "deepseek": (),
@@ -167,6 +186,24 @@ def allowed(item: dict, page_url: str) -> bool:
     return item.get("kind") == "button" or (item.get("kind") == "checkbox" and not item.get("checked"))
 
 
+def promo(model: str, state: dict) -> bool:
+    """A known offer whose only allowed control is its refusal."""
+    text = state.get("dialog_text") or ""
+    return bool(state.get("dialog")) and any(
+        screen in PROMOS and screen.phrase.search(text) for screen in DIALOGS.get(model, ()))
+
+
+def declinable(state: dict, items: list[dict]) -> list[dict]:
+    """The one refusal button of a notice nobody has described yet; [] when it asks for anything."""
+    text = state.get("dialog_text") or ""
+    if not text or _ASKS.search(text) or any(
+            item.get("in_dialog") and item.get("kind") == "checkbox" for item in state.get("items", [])):
+        return []
+    inside = {item["label"].casefold(): item for item in reversed(items)
+              if item.get("in_dialog") and item["kind"] == "button"}
+    return next(([inside[label]] for label in DECLINE if label in inside), [])
+
+
 def candidates(model: str, state: dict) -> tuple[list[dict], str | None]:
     url = state["url"]
     items = [item for item in state.get("items", []) if allowed(item, url)]
@@ -182,6 +219,8 @@ def candidates(model: str, state: dict) -> tuple[list[dict], str | None]:
             boxes = [item for item in inside if item["kind"] == "checkbox" and item["label"].casefold() in screen.boxes]
             buttons = [item for item in inside if item["kind"] == "button" and item["label"].casefold() in screen.buttons]
             return boxes or buttons, match.group()
+    if model in DIALOGS and (found := declinable(state, items)):
+        return found, ""
     return [], None
 
 
@@ -229,7 +268,8 @@ async def run(ws, model: str, adapter, site_ok, ai: dict | None = None) -> dict:
         if not isinstance(state, dict):
             reason = "page_unreadable"
             break
-        if stop := owner_only(state, site_ok):
+        stop = owner_only(state, site_ok)
+        if stop and not (stop == "sensitive_dialog" and promo(model, state)):
             reason = stop
             break
         items, phrase = candidates(model, state)

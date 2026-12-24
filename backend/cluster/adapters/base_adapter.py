@@ -394,6 +394,22 @@ class BaseAIAdapter(ABC):
         '[class*="composer-attachment" i] button, button.close-button'
     )
 
+    # Does the page need to be the visible tab of its browser to take clicks?
+    NEEDS_FRONT = False
+
+    async def ensure_front(self, ws, timeout: float = 3.0) -> bool:
+        """Puts this tab in front when another one covers it. One quick read when it already is."""
+        if not self.NEEDS_FRONT:
+            return True
+        try:
+            if await cdp.evaluate(ws, "document.visibilityState", timeout=5) == "visible":
+                return True
+            await cdp.call(ws, "Page.bringToFront", timeout=5)
+            return await self.wait_until(ws, "document.visibilityState === 'visible'", timeout, interval=0.1)
+        except Exception as e:
+            log.debug("%s: could not bring the tab to the front: %s", self.name, type(e).__name__)
+            return False
+
     async def dismiss_overlays(self, ws) -> int:
         """Closes modal/overlay layers covering the page.
 

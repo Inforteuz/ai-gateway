@@ -36,6 +36,7 @@ from .live import LiveStream
 from .pool import CLASS_OK, ClusterPool, classify_response, is_degenerate_response
 from . import proxy_health
 from . import self_heal
+from . import cpu_guard
 from . import memory_guard as mg
 from .proxies import auto_refresh as proxy_auto_refresh, get_pool as get_proxy_pool
 
@@ -340,6 +341,19 @@ async def memory_guard_watchdog(app: FastAPI, interval: float) -> None:
         await asyncio.sleep(interval)
 
 
+async def cpu_guard_watchdog(app: FastAPI, interval: float) -> None:
+    """Reloads the tabs of a browser that keeps burning CPU while idle (`cpu_guard.py`)."""
+    await asyncio.sleep(120)  # after the scan, the prewarm and the first session sweep
+    while True:
+        try:
+            await cpu_guard.run_once(app.state.pool, inst._BUSY)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("cpu watchdog error: %s", e)
+        await asyncio.sleep(interval)
+
+
 async def video_quiet_watchdog(app: FastAPI, interval: float) -> None:
     """Keep page videos paused on idle tabs (see cfg.VIDEO_QUIET_INTERVAL)."""
     await asyncio.sleep(60)  # after the scan and the startup prewarm
@@ -375,6 +389,8 @@ async def lifespan(app: FastAPI):
     if cfg.MEM_GUARD_INTERVAL:
         tasks.append(asyncio.create_task(
             memory_guard_watchdog(app, cfg.MEM_GUARD_INTERVAL)))
+    if cpu_guard.INTERVAL:
+        tasks.append(asyncio.create_task(cpu_guard_watchdog(app, cpu_guard.INTERVAL)))
     if cfg.VIDEO_QUIET_INTERVAL:
         tasks.append(asyncio.create_task(video_quiet_watchdog(app, cfg.VIDEO_QUIET_INTERVAL)))
     if cfg.PROXY_LIST_URL and cfg.PROXY_REFRESH_INTERVAL:
@@ -519,8 +535,10 @@ async def instances_list(request: Request):
     await pool.scan(force=False)
     items = inst.snapshot(pool)
     mem = mg.report(pool)
+    cpu = {c["instance"]: c for c in cpu_guard.report()}
     for it in items:
         it["memory"] = mem["instances"].get(it["instance"])
+        it["cpu"] = cpu.get(it["instance"])
     return {"ts": int(time.time()), "instances": items, "system": mem["system"], "memory_guard": mem["config"]}
 
 

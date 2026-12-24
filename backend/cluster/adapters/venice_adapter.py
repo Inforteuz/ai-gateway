@@ -41,6 +41,35 @@ QUIET_BACKGROUND_JS = r"""(() => {
         window.__gatewayQuietVeniceBackground = true;
     }
     document.querySelectorAll('video').forEach(quiet);
+    // MEASURED 2026-12-24: the site replaced that video with two full-window canvases redrawn on
+    // every frame; in software they kept a whole CPU core busy for 30 hours without one request
+    // (111 % -> 32 % once stopped). Only canvases marked aria-hidden outside a conversation count
+    // as decoration: their drawing is skipped, and the frame callback that asked for it is not
+    // scheduled again. Every other animation frame runs as before.
+    if (window.CanvasRenderingContext2D && !window.__gatewayQuietVeniceCanvas) {
+        window.__gatewayQuietVeniceCanvas = true;
+        const decoration = c => c instanceof window.HTMLCanvasElement && c.getAttribute('aria-hidden') === 'true'
+            && !c.closest('[data-chat-turn-anchor], .assistant, .assistant-content');
+        const schedule = window.requestAnimationFrame;
+        const stopped = new WeakSet();
+        let current = null;
+        window.requestAnimationFrame = callback => stopped.has(callback) ? 0 : schedule.call(window, time => {
+            const outer = current;
+            current = callback;
+            try { callback(time); } finally { current = outer; }
+        });
+        const proto = window.CanvasRenderingContext2D.prototype;
+        for (const name of ['clearRect', 'fillRect', 'strokeRect', 'fill', 'stroke', 'drawImage', 'putImageData', 'fillText']) {
+            const draw = proto[name];
+            proto[name] = function (...args) {
+                if (!decoration(this.canvas)) return draw.apply(this, args);
+                if (current) stopped.add(current);
+            };
+        }
+        const style = document.createElement('style');
+        style.textContent = '.minds-chat-container > canvas[aria-hidden="true"]{display:none!important}';
+        (document.head || document.documentElement).appendChild(style);
+    }
 })()"""
 
 # "Worked for 3s · 1 step" / "Worked for < 1s · 2 steps" - the agent's own progress line

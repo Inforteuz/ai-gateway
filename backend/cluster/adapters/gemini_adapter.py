@@ -22,8 +22,19 @@ from .base_adapter import READ_TEXT_JS, BaseAIAdapter, Capabilities
 log = logs.get("gemini")
 
 GEMINI_HOME = "https://gemini.google.com/app"
-GEMINI_INPUT = 'rich-textarea div.ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"]'
-GEMINI_SEND = 'button.send-button, button[aria-label="Send message"], button[aria-label*="Отправить" i]'
+# MEASURED 2026-12-24 (#3): Google is moving accounts to a second page layout (React). The old
+# elements are gone there: the editor is Lexical (no `.ql-editor`, no Quill object), and questions
+# and answers are `section[data-test-id]` instead of `user-query` / `model-response`. The adapter
+# found no input field on it, so every request on that account failed after ~15 s. Each selector
+# below therefore names both layouts.
+GEMINI_INPUT = ('rich-textarea div.ql-editor[contenteditable="true"], div.ql-editor[contenteditable="true"], '
+                '[data-test-id="prompt-input"][contenteditable="true"]')
+GEMINI_SEND = ('button.send-button, button[data-test-id="send-button"], button[aria-label="Send message"], '
+               'button[aria-label*="Отправить" i]')
+GEMINI_ANSWER = 'model-response, [data-test-id="model-response"]'
+GEMINI_QUESTION = 'user-query, [data-test-id="user-query"]'
+# In the new layout one answer block also holds the action bar and a header above each code block
+# ("Python", copy, download); they are hidden while the text is read (see read_response).
 # The account UI may be in Russian — button labels are matched in both languages
 _STOP_RE = "/stop|останов/i"
 _TEMP_RE = "/temporary chat|временный чат/i"
@@ -42,7 +53,8 @@ _LOGGED_OUT_JS = """(() => [...document.querySelectorAll('a, button')].filter(e 
 # Fallback: the explanatory text on the page (ru/en). NOTE: "Временные чаты" is a link: it is
 # followed by a line break and the invisible text "Откроется в новом окне" (opens in a new window).
 _TEMP_STATE_JS = """(() => {
-    if (document.querySelector('chat-window.is-temporary-chat')) return true;
+    if (document.querySelector('chat-window.is-temporary-chat, [data-test-id="temporary-chat-zero-state"], '
+        + '[data-test-id="temporary-chat-header"]')) return true;
     const t = (document.body.innerText || '').replace(/\\s+/g, ' ');
     // The link carries invisible "Откроется в новом окне" text — allow a short gap in between
     return /Временные чаты.{0,60}не появляются|Temporary chats.{0,60}(won.t|don.t|aren.t|are not|do not)/i.test(t);
@@ -50,6 +62,9 @@ _TEMP_STATE_JS = """(() => {
 
 
 class GeminiAdapter(BaseAIAdapter):
+    # MEASURED 2026-12-24: behind the Flow tab of the same browser the send button and the
+    # temporary chat button take no click: a request lost 26 s on it, then failed.
+    NEEDS_FRONT = True
     IMAGE_DONE_RELIABLE = True
     # The input field truncates everything beyond 32 000 characters (MEASURED) — the pool
     # fits long requests to this limit with compose.fit_prompt.
@@ -199,6 +214,19 @@ class GeminiAdapter(BaseAIAdapter):
 
     # How long to wait for the "Временный чат" button on a cold load (seconds)
     TEMP_BUTTON_WAIT = 8.0
+    # ... and on a page that was already open, before it is loaded afresh
+    TEMP_BUTTON_WAIT_STALE = 3.0
+
+    async def _temp_button(self, ws, wait: float) -> Optional[dict]:
+        """Centre of the temporary chat button once it shows; None after `wait` s or when logged out."""
+        for _ in range(int(wait / 0.5)):
+            pos = await cdp.evaluate(ws, _TEMP_BUTTON_JS, timeout=5)
+            if isinstance(pos, dict):
+                return pos
+            if await cdp.evaluate(ws, _LOGGED_OUT_JS, timeout=5):
+                return None
+            await asyncio.sleep(0.5)
+        return None
 
     async def reset_chat(self, ws, timeout: float = 12.0) -> None:
         """Every request runs in a new TEMPORARY chat.
@@ -216,8 +244,8 @@ class GeminiAdapter(BaseAIAdapter):
         })()""", timeout=5)
         if spa:
             await asyncio.sleep(0.8)
-            if not await cdp.evaluate(ws, """(() => document.querySelectorAll('model-response').length === 0
-                    && /^\\/app\\/?$/.test(location.pathname))()""", timeout=5):
+            if not await cdp.evaluate(ws, """(() => document.querySelectorAll(%s).length === 0
+                    && /^\\/app\\/?$/.test(location.pathname))()""" % json.dumps(GEMINI_ANSWER), timeout=5):
                 spa = False
         if not spa:
             await self.goto(ws, GEMINI_HOME)
@@ -237,13 +265,16 @@ class GeminiAdapter(BaseAIAdapter):
         if await cdp.evaluate(ws, self._DRAWER_OPEN_JS, timeout=5):
             await cdp.evaluate(ws, self._CLOSE_PANEL_JS, timeout=5)
             await asyncio.sleep(0.8)
-        pos = None
-        for _ in range(int(self.TEMP_BUTTON_WAIT / 0.5)):
-            pos = await cdp.evaluate(ws, _TEMP_BUTTON_JS, timeout=5)
-            if isinstance(pos, dict) or await cdp.evaluate(ws, _LOGGED_OUT_JS, timeout=5):
-                break
-            await asyncio.sleep(0.5)
-        if not isinstance(pos, dict):
+        pos = await self._temp_button(ws, self.TEMP_BUTTON_WAIT_STALE)
+        if pos is None and not await cdp.evaluate(ws, _LOGGED_OUT_JS, timeout=5):
+            # MEASURED 2026-12-24 (#2, #11, #17): a page left open for hours loses the button for
+            # good (its side panel shows an endless spinner); every request then waited 8 s and ran
+            # in a regular chat. After one full load the button is there within 2.4 s.
+            log.info("gemini: no temporary chat button on this page — loading it afresh")
+            await self.goto(ws, GEMINI_HOME)
+            await self.wait_for_input(ws, timeout=timeout, selector=GEMINI_INPUT)
+            pos = await self._temp_button(ws, self.TEMP_BUTTON_WAIT)
+        if pos is None:
             if not await cdp.evaluate(ws, _LOGGED_OUT_JS, timeout=5):
                 log.warning("gemini: 'Временный чат' button not found — the request goes to a regular chat")
             return   # logged out: no button, history is not saved anyway
@@ -338,10 +369,12 @@ class GeminiAdapter(BaseAIAdapter):
     async def verify_clean_chat(self, ws) -> bool:
         return await cdp.evaluate(ws, """(() => {
             const p = location.pathname.replace(/\\/+$/, '');
-            return (p === '/app' || p === '') && document.querySelectorAll('model-response, user-query').length === 0
-                && [...document.querySelectorAll('rich-textarea .ql-editor')].some(e => e.offsetWidth && e.offsetHeight)
+            return (p === '/app' || p === '') && document.querySelectorAll(__TURNS__).length === 0
+                && [...document.querySelectorAll(__INPUT__)].some(e => e.offsetWidth && e.offsetHeight)
                 && ![...document.querySelectorAll('button')].some(b => __STOP__.test(b.getAttribute('aria-label') || ''));
-        })()""".replace("__STOP__", _STOP_RE), timeout=8) is True
+        })()""".replace("__STOP__", _STOP_RE)
+            .replace("__TURNS__", json.dumps(f"{GEMINI_ANSWER}, {GEMINI_QUESTION}"))
+            .replace("__INPUT__", json.dumps(GEMINI_INPUT)), timeout=8) is True
 
     async def is_fresh_chat(self, ws) -> bool:
         if not await self.verify_clean_chat(ws):
@@ -377,7 +410,7 @@ class GeminiAdapter(BaseAIAdapter):
         }})()"""
         if not await cdp.evaluate(ws, focus_js, timeout=10):
             return False
-        submitted_before = await cdp.evaluate(ws, "document.querySelectorAll('user-query').length", timeout=5) or 0
+        submitted_before = await cdp.evaluate(ws, f"document.querySelectorAll({json.dumps(GEMINI_QUESTION)}).length", timeout=5) or 0
         want = len("".join(prompt_text.split()))
         # 2) FASTEST: the editor's own Quill object (`.ql-container.__quill`) — `setText`
         #    sets 47k characters in 0.12 s (MEASURED; Input.insertText took 16-44 s).
@@ -420,8 +453,8 @@ class GeminiAdapter(BaseAIAdapter):
                 return False
 
         sent_js = f"""(() => {{
-            if (document.querySelectorAll('user-query').length > {int(submitted_before)}) return true;
-            if (document.querySelectorAll('model-response').length > 0) return true;
+            if (document.querySelectorAll({json.dumps(GEMINI_QUESTION)}).length > {int(submitted_before)}) return true;
+            if (document.querySelectorAll({json.dumps(GEMINI_ANSWER)}).length > 0) return true;
             if ([...document.querySelectorAll('button')].some(b => {_STOP_RE}.test(b.getAttribute('aria-label') || ''))) return true;
             const el = document.querySelector({json.dumps(GEMINI_INPUT)});
             return el ? (el.innerText || '').trim().length === 0 : false;
@@ -468,7 +501,7 @@ class GeminiAdapter(BaseAIAdapter):
             const visible = e => !!(e.offsetWidth || e.offsetHeight);
             if ([...document.querySelectorAll('button')].some(b => visible(b)
                     && /stop|останов/i.test(b.getAttribute('aria-label') || ''))) return null;
-            const last = [...document.querySelectorAll('model-response')].pop();
+            const last = [...document.querySelectorAll('model-response, [data-test-id="model-response"]')].pop();
             const scope = last || document.querySelector('[role="alert"], .error-message');
             if (!scope) return null;
             const labels = /^(redo|retry|try again|regenerate( response)?|повторить( попытку)?|попробовать (еще|ещё) раз|сгенерировать заново)$/i;
@@ -519,10 +552,21 @@ class GeminiAdapter(BaseAIAdapter):
             const READ = __READ__;
             const generating = [...document.querySelectorAll('button')]
                 .some(b => __STOP__.test(b.getAttribute('aria-label') || ''));
-            const rs = document.querySelectorAll('model-response');
+            const rs = document.querySelectorAll(__ANSWER__);
             const last = rs[rs.length - 1];
             let answer = '';
-            if (last) {
+            if (last && last.tagName !== 'MODEL-RESPONSE') {
+                // New layout: the block itself, without the action bar, the code headers and the
+                // scrollbars around the code (their labels would join the answer).
+                const extra = [...last.querySelectorAll('[role="toolbar"], [data-suppress-highlight-to-ask], '
+                    + '[aria-hidden="true"]')].map(e => [e, e.style.display]);
+                try {
+                    extra.forEach(([e]) => { e.style.display = 'none'; });
+                    answer = READ(last.querySelector('[data-inline-copy-host]') || last);
+                } finally {
+                    extra.forEach(([e, d]) => { e.style.display = d; });
+                }
+            } else if (last) {
                 const md = last.querySelector('message-content .markdown')
                         || last.querySelector('.markdown')
                         || last.querySelector('message-content');
@@ -534,7 +578,7 @@ class GeminiAdapter(BaseAIAdapter):
                 // Only the model answer and error/alert blocks — the user's question
                 // (user-query) is excluded from the search: otherwise a word like "лимит"
                 // in the question would fake a "quota exhausted".
-                const tail = [...document.querySelectorAll('model-response, [role=alert], mat-snack-bar-container, .error-message')]
+                const tail = [...document.querySelectorAll(__ANSWER__ + ', [role=alert], mat-snack-bar-container, .error-message')]
                     .map(e => e.innerText || '').join(' ').slice(-800);
                 const HINTS = ["reached your limit", "limit reached", "try again later",
                                "something went wrong", "too many requests",
@@ -544,7 +588,7 @@ class GeminiAdapter(BaseAIAdapter):
                 }
             }
             return { answer: answer, generating: generating };
-        })()""".replace("__READ__", READ_TEXT_JS).replace("__STOP__", _STOP_RE)
+        })()""".replace("__READ__", READ_TEXT_JS).replace("__STOP__", _STOP_RE).replace("__ANSWER__", json.dumps(GEMINI_ANSWER))
         raw = await self.poll_answer(ws, script, timeout=timeout, initial_delay=1.0)
         return _fix_code_labels(raw) if raw else raw
 
@@ -590,7 +634,7 @@ class GeminiAdapter(BaseAIAdapter):
 
     _ATTACH_DIAG_JS = """(() => ({
         path: location.pathname,
-        editors: [...document.querySelectorAll('rich-textarea .ql-editor')].filter(e => e.offsetParent).length,
+        editors: [...document.querySelectorAll('rich-textarea .ql-editor, [data-test-id="prompt-input"]')].filter(e => e.offsetParent).length,
         chips: document.querySelectorAll('uploader-file-preview').length,
         overlays: [...document.querySelectorAll('mat-dialog-container, .cdk-overlay-pane, mat-snack-bar-container')]
             .filter(e => e.offsetParent).map(e => (e.innerText || '').trim().slice(0, 80)),
@@ -657,11 +701,11 @@ class GeminiAdapter(BaseAIAdapter):
     # Images are taken ONLY from the last <model-response>: an image the user sent
     # (for editing) lives in <user-query> and must not be part of the result.
     _IMAGES_JS = """(() => {
-        const rs = document.querySelectorAll('model-response');
+        const rs = document.querySelectorAll('model-response, [data-test-id="model-response"]');
         const last = rs[rs.length - 1];
         if (!last) return [];
         return [...last.querySelectorAll('img')].filter(i => {
-            if (i.closest('user-query')) return false;
+            if (i.closest('user-query, [data-test-id="user-query"]')) return false;
             if (!i.complete || i.naturalWidth < 200 || i.naturalHeight < 200) return false;
             const s = i.currentSrc || i.src || '';
             return s.startsWith('http') || s.startsWith('blob:') || s.startsWith('data:image');
@@ -694,7 +738,7 @@ class GeminiAdapter(BaseAIAdapter):
         try:
             return bool(await cdp.evaluate(ws, """(() => {
                 const generating = %s;
-                const rs = document.querySelectorAll('model-response');
+                const rs = document.querySelectorAll('model-response, [data-test-id="model-response"]');
                 const last = rs[rs.length - 1];
                 if (generating || !last) return false;
                 if (last.querySelector('generated-image, single-image')) return false;
@@ -715,7 +759,7 @@ class GeminiAdapter(BaseAIAdapter):
                 rest.append(u)
                 continue
             data = await cdp.evaluate(ws, """(() => {
-                const i = [...document.querySelectorAll('model-response img')]
+                const i = [...document.querySelectorAll('model-response img, [data-test-id="model-response"] img')]
                     .find(i => (i.currentSrc || i.src) === %s);
                 if (!i || !i.naturalWidth) return null;
                 const c = document.createElement('canvas');

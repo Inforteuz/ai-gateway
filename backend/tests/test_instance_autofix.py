@@ -50,7 +50,49 @@ QWEN_PROMO = {"url": "https://chat.qwen.ai/", "dialog": True,
 def test_qwen_video_promo_is_dismissed_with_not_now_only():
     items, phrase = af.candidates("qwen", QWEN_PROMO)
     assert [i["label"] for i in items] == ["Not now"] and phrase
-    assert af.candidates("gemini", QWEN_PROMO) == ([], None)          # a Qwen screen grants nothing elsewhere
+    # Elsewhere the same notice may only be declined (owner's call 2026-12-24)
+    assert [i["label"] for i in af.candidates("gemini", QWEN_PROMO)[0]] == ["Not now"]
+    assert af.candidates("someone-else", QWEN_PROMO) == ([], None)
+
+
+def notice(text, *labels, box=False):
+    items = [item(i, label, in_dialog=True) for i, label in enumerate(labels)]
+    if box:
+        items.append(item(9, "Send me news", "checkbox", checked=False, in_dialog=True))
+    return {"url": "https://chatgpt.com/", "dialog": True, "dialog_text": text, "text": text, "items": items}
+
+
+PLUS_PROMO = notice("Claim your free month of ChatGPT Plus. Then billing starts, cancel your subscription any time.",
+                    "Try Plus for $0", "Close dialog")
+on_chatgpt = lambda url: af._host(url) == "chatgpt.com"     # noqa: E731
+
+
+def test_plus_offer_is_only_ever_closed():
+    items, phrase = af.candidates("chatgpt", PLUS_PROMO)
+    assert [i["label"] for i in items] == ["Close dialog"] and phrase
+    # It names a subscription, which stops every other dialog
+    assert af.owner_only(PLUS_PROMO, on_chatgpt) == "sensitive_dialog" and af.promo("chatgpt", PLUS_PROMO)
+    failed = notice("Your payment failed. Update your subscription.", "Update", "Close")
+    assert af.owner_only(failed, on_chatgpt) == "sensitive_dialog" and not af.promo("chatgpt", failed)
+
+
+def test_an_unknown_notice_is_declined_with_the_most_explicit_refusal():
+    pick = lambda st: [i["label"] for i in af.candidates("gemini", st)[0]]     # noqa: E731
+    assert pick(notice("Try the new canvas", "Try it", "Close", "Maybe later")) == ["Maybe later"]
+    assert pick(notice("Попробуйте новый режим", "Попробовать", "Закрыть")) == ["Закрыть"]
+    assert pick(notice("Try the new canvas", "Try it", "Got it")) == []        # nothing here refuses
+
+
+@pytest.mark.parametrize("state", [
+    notice("We updated our Terms of Service", "I agree", "Close"),
+    notice("Allow notifications? This needs your permission", "Allow", "Not now"),
+    notice("Мы обновили политику конфиденциальности", "Принять", "Закрыть"),
+    notice("Discard unsaved changes?", "Discard", "Close"),
+    notice("Suspicious activity on your account", "Review", "Dismiss"),
+    notice("Stay in the loop", "Continue", "Close", box=True),
+])
+def test_a_dialog_that_asks_for_something_stays_with_the_owner(state):
+    assert af.candidates("gemini", state) == ([], None)
 
 
 def test_known_flow_screens_allow_only_controls_from_their_own_policy():

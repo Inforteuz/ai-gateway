@@ -110,7 +110,8 @@ def test_failed_clean_chat_verification_prevents_prompt_send(provider):
         pass
     async def send(*args, **kw):
         sent.append(True)
-    adapter = SimpleNamespace(wait_for_input=noop, verify_clean_chat=no, send_prompt=send)
+    # The one fresh load it now gets first (2026-12-24) must not let the prompt through either
+    adapter = SimpleNamespace(wait_for_input=noop, verify_clean_chat=no, send_prompt=send, goto=noop, reset_chat=noop)
     worker = pool.WorkerTab(19900, "audit", provider, "ws://unused", adapter)
     worker.connect, worker._reuse_clean_chat, worker._reset_phase = connect, no, noop
     worker._lookup_ws_url = lambda: worker.ws_url

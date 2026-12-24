@@ -1,5 +1,6 @@
 """Latency reductions must preserve fresh-chat isolation and history ownership."""
 import asyncio
+import json
 import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -46,12 +47,12 @@ def test_prewarm_does_not_navigate_an_already_clean_chat(monkeypatch):
 
 
 def test_gemini_reuse_checks_user_messages_and_active_generation(monkeypatch):
+    from cluster.adapters import gemini_adapter
     async def evaluate(ws,js,timeout=8):
         if 'const p =' in js:
-            assert 'model-response, user-query' in js and 'offsetWidth' in js and '__STOP__' not in js
+            assert gemini_adapter.GEMINI_ANSWER.split(',')[0] in js and 'user-query' in js and 'offsetWidth' in js and '__STOP__' not in js
             return False
         raise AssertionError('A dirty chat must stop before temporary-mode check')
-    from cluster.adapters import gemini_adapter
     monkeypatch.setattr(gemini_adapter.cdp,'evaluate',evaluate)
     assert asyncio.run(GeminiAdapter().is_fresh_chat(None)) is False
 
@@ -82,7 +83,7 @@ def test_gemini_send_confirmation_detects_new_user_query_and_polls_immediately(m
     from cluster.adapters import gemini_adapter as ga
     seen={}
     async def evaluate(ws,js,timeout=20,**kw):
-        if js=="document.querySelectorAll('user-query').length":return 0
+        if js==f"document.querySelectorAll({json.dumps(ga.GEMINI_QUESTION)}).length":return 0
         if 'q.setText' in js:return 30
         if 'return { x:' in js:return {'x':10,'y':20}
         if 'replace(/\\s+/g' in js:return 30
@@ -94,7 +95,7 @@ def test_gemini_send_confirmation_detects_new_user_query_and_polls_immediately(m
     monkeypatch.setattr(ga,'cdp',SimpleNamespace(evaluate=evaluate,click_at=click))
     adapter=ga.GeminiAdapter();adapter.wait_until=wait
     assert asyncio.run(adapter.send_prompt(None,'hello'))
-    assert "querySelectorAll('user-query').length > 0" in seen['js']
+    assert f"querySelectorAll({json.dumps(ga.GEMINI_QUESTION)}).length > 0" in seen['js']
     assert seen['timeout']==10 and seen['interval']==.1
 
 

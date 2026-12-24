@@ -102,3 +102,16 @@ def test_fresh_check_rejects_page_before_temp_button_appears(page):
 
 def test_temp_state_prefers_chat_window_class():
     assert "chat-window.is-temporary-chat" in ga._TEMP_STATE_JS
+
+
+def test_a_stale_page_without_the_button_is_loaded_afresh_once(page):
+    """2026-12-24: a page open for hours never shows the button again; one full load brings it back."""
+    fake = FakeGeminiPage(button_after=6)          # nothing within the first 3 s
+    a, loads = page(fake), []
+
+    async def goto(ws, url):
+        loads.append(url)
+    a.goto = goto
+    asyncio.run(a.reset_chat(object()))
+    assert loads == [ga.GEMINI_HOME, ga.GEMINI_HOME]     # the new chat itself, then the fresh load
+    assert fake.clicks == 1 and fake.temp is True

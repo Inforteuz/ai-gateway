@@ -21,7 +21,7 @@ from . import cdp, logs
 from . import runmeta
 from . import settings as cfg
 from .adapters import get_adapter
-from .adapters.base_adapter import BaseAIAdapter
+from .adapters.base_adapter import _HOME_URLS, BaseAIAdapter
 from .circuit import exponential_cooldown
 from .compose import OVERFLOW_FILE_NAME, fit_prompt, split_for_file
 
@@ -198,6 +198,13 @@ async def read_notice(adapter, ws, previous: Optional[Dict[str, Any]] = None) ->
         return await fn(ws)
     except Exception:
         return previous
+
+
+async def _to_front(adapter, ws) -> None:
+    """Uncovers the tab for a provider whose page needs it (BaseAIAdapter.ensure_front)."""
+    front = getattr(adapter, "ensure_front", None)
+    if front is not None:
+        await front(ws)
 
 
 class WorkerTab:
@@ -558,6 +565,7 @@ class WorkerTab:
         """
         try:
             async with await self.connect() as ws:
+                await _to_front(self.adapter, ws)
                 if for_images:
                     # Image mode menus can require a foreground tab. Serialize
                     # just setup within an account so parallel image requests
@@ -668,6 +676,33 @@ class WorkerTab:
             except Exception as e:
                 self.warm_since = 0.0
                 log.debug("prewarm skipped model=%s: %s", self.model_name, e)
+
+    async def _require_clean_chat(self, ws) -> None:
+        """Refuses to send into a page that still shows another conversation.
+
+        MEASURED 2026-12-24 (ChatGPT #10, Gemini #3): the page was read once, right after the new
+        chat click, and a page that was only slow to change failed the request on a healthy
+        account. Now it gets cfg.CLEAN_CHAT_WAIT seconds, then one full load, and only then fails.
+        """
+        verify = getattr(self.adapter, "verify_clean_chat", None)
+        if verify is None:
+            return
+        for attempt in (0, 1):
+            deadline = time.monotonic() + cfg.CLEAN_CHAT_WAIT
+            while True:
+                if await verify(ws) is not False:
+                    return
+                if time.monotonic() >= deadline:
+                    break
+                await asyncio.sleep(0.25)
+            home = _HOME_URLS.get(self.model_name)
+            if attempt or not home:
+                break
+            log.info("%s: the page still shows a conversation — loading it afresh", self.model_name)
+            await self.adapter.goto(ws, home)
+            await self.adapter.wait_for_input(ws, timeout=10)
+            await self.adapter.reset_chat(ws)
+        raise RuntimeError(f"{self.model_name}: new chat isolation check failed")
 
     async def _reuse_clean_chat(self, for_images: bool = False) -> bool:
         """DOM state, not the age of our hint, decides whether a chat is empty.
@@ -798,11 +833,10 @@ class WorkerTab:
         # Phase 2: prompt + answer, on a fresh, stable connection
         async with await self.connect() as ws:
             # The page may still be loading: wait for the input field
+            await _to_front(self.adapter, ws)
             await self.adapter.wait_for_input(ws, timeout=15)
             if not warm and not want_images:
-                verify_reset = getattr(self.adapter, "verify_clean_chat", None)
-                if verify_reset is not None and await verify_reset(ws) is False:
-                    raise RuntimeError(f"{self.model_name}: new chat isolation check failed")
+                await self._require_clean_chat(ws)
             mark("page")
 
             # Bot check: pause + reload ONCE without cache (owner's decision).
