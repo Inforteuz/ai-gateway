@@ -124,6 +124,33 @@ def test_a_refused_send_rests_an_account_whose_daily_limit_is_used_up(monkeypatc
         pool_mod._ACCOUNT_BLOCKED.pop(w.account_key, None)
 
 
+# --- a picture the page may not read (another domain, no CORS) -------------------------------------
+
+@pytest.mark.parametrize("mime,url,ok", [("image/webp", "https://x.example/a", True),
+                                         ("text/html", "https://x.example/a", False),
+                                         ("image/png", "http://x.example/a", False)])
+def test_a_picture_is_loaded_by_the_browser_itself(monkeypatch, mime, url, ok):
+    import base64
+    from cluster import cdp
+    parts, closed = [b"RIFF", b"data"], []
+
+    async def call(ws, method, params=None, timeout=20.0):
+        if method == "Page.getFrameTree":
+            return {"frameTree": {"frame": {"id": "f"}}}
+        if method == "Network.loadNetworkResource":
+            assert params["url"] == url and params["frameId"] == "f"
+            return {"resource": {"success": True, "stream": "h", "headers": {"Content-Type": mime}}}
+        if method == "IO.close":
+            closed.append(params["handle"])
+            return {}
+        return {"data": base64.b64encode(parts.pop(0)).decode(), "base64Encoded": True, "eof": not parts}
+
+    monkeypatch.setattr(cdp, "call", call)
+    got = asyncio.run(cdp.load_resource(None, url))
+    assert got == (("image/webp", base64.b64encode(b"RIFFdata").decode()) if ok else None)
+    assert closed == (["h"] if url.startswith("https") else [])
+
+
 # --- a page that still shows a conversation -------------------------------------------------------
 
 def _dirty_worker(monkeypatch, answers):

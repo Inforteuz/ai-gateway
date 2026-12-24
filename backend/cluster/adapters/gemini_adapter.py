@@ -300,6 +300,7 @@ class GeminiAdapter(BaseAIAdapter):
         "xhigh": ("Высокий", "Высокая", "Высокое", "High"),
     }
     DEFAULT_EFFORT = "low"
+    _MENU_ITEMS = '.cdk-overlay-pane [role^=menuitem], [role=menu] [role^=menuitem]'
 
     async def set_effort(self, ws, effort: Optional[str]) -> Optional[str]:
         """Pick the level on this page, never infer it from another account/tab.
@@ -311,7 +312,11 @@ class GeminiAdapter(BaseAIAdapter):
         labels = self.EFFORT_LABELS.get(effort)
         if not labels:
             return None
+        # MEASURED 2026-12-24: accounts without a plan have no levels at all, only "Auto" and three
+        # locked modes. Looking for a level took 3-4 s of every request, and the menu stayed open.
+        # The page remembers that it has none (for an hour, until it is loaded again).
         pos = await cdp.evaluate(ws, """(() => {
+            if (window.__sfNoLevels && Date.now() - window.__sfNoLevels < 3600000) return null;
             const b = [...document.querySelectorAll('button')]
                 .find(b => /Выбор режима|mode picker|choose.*mode|select.*mode/i.test(b.getAttribute('aria-label') || ''));
             if (!b) return null; const r = b.getBoundingClientRect();
@@ -322,6 +327,7 @@ class GeminiAdapter(BaseAIAdapter):
         await cdp.click_at(ws, pos["x"], pos["y"])
         item = None
         expanded = False
+        listed = 0
         for _ in range(10):
             await asyncio.sleep(0.25)
             item = await cdp.evaluate(ws, """(() => {
@@ -346,6 +352,14 @@ class GeminiAdapter(BaseAIAdapter):
                 if isinstance(sub, dict):
                     expanded = True
                     await cdp.click_at(ws, sub["x"], sub["y"])
+                    continue
+                # The whole menu is there (same length twice) and has neither a level nor a submenu
+                count = await cdp.evaluate(ws, "[...document.querySelectorAll('%s')].filter(e => "
+                                               "e.getBoundingClientRect().width > 0).length" % self._MENU_ITEMS, timeout=5)
+                if isinstance(count, int) and count >= 2 and count == listed:
+                    await cdp.evaluate(ws, "window.__sfNoLevels = Date.now()", timeout=5)
+                    break
+                listed = count
         if isinstance(item, dict):
             # A menu state check costs one quick DOM read and avoids a click,
             # menu re-render, and selection verification when the requested
@@ -360,7 +374,7 @@ class GeminiAdapter(BaseAIAdapter):
                 await cdp.click_at(ws, item["x"], item["y"])
                 await asyncio.sleep(0.4)
         # Close the menu if it stayed open
-        if await cdp.evaluate(ws, "!!document.querySelector('.cdk-overlay-pane [role=menuitem]')", timeout=5):
+        if await cdp.evaluate(ws, "!!document.querySelector('%s')" % self._MENU_ITEMS, timeout=5):
             await cdp.key(ws, "Escape", "Escape", 27)
         return effort if isinstance(item, dict) else None
 
@@ -638,6 +652,14 @@ class GeminiAdapter(BaseAIAdapter):
     # and busy means only a visible spinner (it shows for ~1 s after a paste).
     _UPLOAD_STATE_JS = """(() => {
         const area = document.querySelector('input-area-v2') || document.body;
+        const tiles = [...document.querySelectorAll('[data-test-id="attachment-tile"]')];
+        if (tiles.length) {   // second layout: "Uploading shape.png" is a label beside the tile
+            const list = tiles[0].closest('ul') || tiles[0].parentElement;
+            const busy = [...list.querySelectorAll('div[aria-label], span[aria-label], [role="progressbar"]')]
+                .some(e => e.getAttribute('role') === 'progressbar'
+                    || /^(uploading|загру|отправ)/i.test(e.getAttribute('aria-label') || ''));
+            return { imgs: tiles.length, named: 0, busy };
+        }
         const chips = area.querySelectorAll('uploader-file-preview').length;
         const busy = [...area.querySelectorAll('mat-spinner, mat-progress-spinner, mat-progress-bar, [role="progressbar"]')]
             .some(e => e.offsetParent !== null);
@@ -656,7 +678,7 @@ class GeminiAdapter(BaseAIAdapter):
     _ATTACH_DIAG_JS = """(() => ({
         path: location.pathname,
         editors: [...document.querySelectorAll('rich-textarea .ql-editor, [data-test-id="prompt-input"]')].filter(e => e.offsetParent).length,
-        chips: document.querySelectorAll('uploader-file-preview').length,
+        chips: document.querySelectorAll('uploader-file-preview, [data-test-id="attachment-tile"]').length,
         overlays: [...document.querySelectorAll('mat-dialog-container, .cdk-overlay-pane, mat-snack-bar-container')]
             .filter(e => e.offsetParent).map(e => (e.innerText || '').trim().slice(0, 80)),
     }))()"""
@@ -666,6 +688,13 @@ class GeminiAdapter(BaseAIAdapter):
             return bool(await cdp.evaluate(ws, self._CONSENT_JS, timeout=5))
         except Exception:
             return False
+
+    async def upload_order(self, ws):
+        """MEASURED 2026-12-24 (#3): the second layout ignores a synthetic paste and drop, and its
+        file input is always there. The order is chosen per page: the accounts share this adapter,
+        so the method remembered from one layout would cost the other 12 s."""
+        second = await cdp.evaluate(ws, "!!document.querySelector('[data-test-id=\"prompt-input\"]')", timeout=5)
+        return ("input", "paste", "drop") if second is True else self.UPLOAD_METHODS
 
     async def attach_files(self, ws, paths, images_only: bool = False, timeout: float = 40.0) -> bool:
         """The base mechanism + two Gemini-specific cases.
@@ -701,7 +730,10 @@ class GeminiAdapter(BaseAIAdapter):
         the remaining chips stayed (measured: "8 removed" for a single chip)."""
         js = """(() => {
             const chip = document.querySelector('input-area-v2 uploader-file-preview');
-            const b = chip && chip.querySelector(%s);
+            const tile = document.querySelector('[data-test-id="attachment-tile"]');
+            const b = chip ? chip.querySelector(%s)
+                : tile && (tile.closest('li') || tile.parentElement || tile).querySelector(
+                    'button[aria-label^="Remove" i], button[aria-label^="Удалить" i], button[aria-label*="закрыть" i]');
             if (!b) return false; b.click(); return true;
         })()""" % json.dumps(self.ATTACHMENT_REMOVE)
         n = 0
@@ -763,6 +795,11 @@ class GeminiAdapter(BaseAIAdapter):
                 const last = rs[rs.length - 1];
                 if (generating || !last) return false;
                 if (last.querySelector('generated-image, single-image')) return false;
+                if (last.tagName !== 'MODEL-RESPONSE') {   // second layout: a picture has its own buttons
+                    const own = last.querySelector('[data-inline-copy-host]');
+                    return !!own && !last.querySelector('img, [data-test-id="edit-image-button"], [role="progressbar"]')
+                        && (own.innerText || '').trim().length > 0;
+                }
                 const md = last.querySelector('message-content .markdown');
                 return !!md && (md.innerText || '').trim().length > 0;
             })()""" % self._GENERATING_JS, timeout=5))

@@ -343,10 +343,7 @@ class BaseAIAdapter(ABC):
         # The method that worked last time is tried first. Measured (ChatGPT): in a
         # regular (non-temporary) chat `input` waits 12 s with no result while `paste`
         # works in 4 s — trying `input` first every time wasted time.
-        pref = getattr(self, "_upload_pref", None)
-        methods = ([pref] if pref in self.UPLOAD_METHODS else []) + [
-            m for m in self.UPLOAD_METHODS if m != pref]
-        for method in methods:
+        for method in await self.upload_order(ws):
             if method == "input":
                 hint = self.IMAGE_INPUT if (images_only and self.IMAGE_INPUT) else self.FILE_INPUT
                 selector = await cdp.file_input_selector(ws, hint)
@@ -379,6 +376,12 @@ class BaseAIAdapter(ABC):
         log.warning("%s: could not attach the file (%d methods tried)",
                     self.name, len(self.UPLOAD_METHODS))
         return False
+
+    async def upload_order(self, ws) -> Sequence[str]:
+        """The attach methods for this page, the likeliest first."""
+        pref = getattr(self, "_upload_pref", None)
+        return ([pref] if pref in self.UPLOAD_METHODS else []) + [
+            m for m in self.UPLOAD_METHODS if m != pref]
 
     async def upload_state(self, ws, names: Sequence[str]) -> dict:
         """Measures how many attachments are visible in the composer.
@@ -681,7 +684,7 @@ class BaseAIAdapter(ABC):
                 if payload:
                     out.append((head[5:].split(";")[0] or "image/png", payload))
                 continue
-            got = await cdp.fetch_as_base64(ws, u)
+            got = await cdp.fetch_as_base64(ws, u) or await cdp.load_resource(ws, u)
             if got:
                 out.append(got)
         return out

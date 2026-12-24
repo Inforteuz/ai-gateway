@@ -12,6 +12,7 @@ waits for the reply with exactly that ID, and discards events.
 from __future__ import annotations
 
 import asyncio
+import base64
 import itertools
 import json
 from typing import Any, Optional
@@ -198,6 +199,46 @@ async def file_input_selector(ws, extra: Optional[str] = None) -> Optional[str]:
         except Exception:
             continue
     return None
+
+
+async def load_resource(ws, url: str, timeout: float = 30.0,
+                        max_bytes: int = 12 * 1024 * 1024) -> Optional[tuple[str, str]]:
+    """Load an https picture with the browser's own network stack: (mime, base64) or None.
+
+    MEASURED 2026-12-24 (Gemini's second layout): the picture is an <img> from another domain
+    without CORS, so `fetch` in the page fails and a canvas is tainted. This is the call DevTools
+    uses for source maps: the page's cookies, no CORS check, 0.5 s for a finished picture.
+    """
+    if not url.startswith("https://"):
+        return None
+    handle = None
+    try:
+        tree = await call(ws, "Page.getFrameTree", timeout=5)
+        res = (await call(ws, "Network.loadNetworkResource", {
+            "frameId": tree["frameTree"]["frame"]["id"], "url": url,
+            "options": {"disableCache": False, "includeCredentials": True}}, timeout=timeout))["resource"]
+        handle = res.get("stream")
+        mime = next((str(v) for k, v in (res.get("headers") or {}).items() if k.lower() == "content-type"), "")
+        mime = mime.split(";")[0].strip().lower()
+        if not res.get("success") or not handle or not mime.startswith("image/"):
+            return None
+        data = b""
+        while True:
+            part = await call(ws, "IO.read", {"handle": handle, "size": 1 << 20}, timeout=timeout)
+            data += base64.b64decode(part["data"]) if part.get("base64Encoded") else part["data"].encode()
+            if len(data) > max_bytes:
+                return None
+            if part.get("eof"):
+                return (mime, base64.b64encode(data).decode()) if data else None
+    except (RuntimeError, asyncio.TimeoutError, KeyError, ValueError):
+        return None
+    finally:
+        if handle:
+            try:
+                await call(ws, "IO.close", {"handle": handle}, timeout=5)
+            except (RuntimeError, asyncio.TimeoutError):
+                pass
+
 
 async def fetch_as_base64(ws, url: str, timeout: float = 60.0,
                           max_bytes: int = 12 * 1024 * 1024) -> Optional[tuple[str, str]]:

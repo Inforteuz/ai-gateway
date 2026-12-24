@@ -53,7 +53,7 @@ def test_gemini_effort_skips_reselecting_the_active_menu_item(monkeypatch, selec
             return selected
         if "want.some(w => (e.innerText || '').trim().startsWith(w))" in js:
             return {"x": 30, "y": 40}
-        if "document.querySelector('.cdk-overlay-pane [role=menuitem]')" in js:
+        if js == "!!document.querySelector('%s')" % GeminiAdapter._MENU_ITEMS:
             return True
         raise AssertionError(js[:160])
 
@@ -74,6 +74,55 @@ def test_gemini_effort_skips_reselecting_the_active_menu_item(monkeypatch, selec
     assert len(clicks) == expected_clicks
     if not selected:
         assert clicks[-1] == (30, 40)
+
+
+def test_a_page_without_levels_is_asked_once(monkeypatch):
+    # 2026-12-24: accounts without a plan offer only "Auto" and locked modes: 3-4 s per request
+    page, clicks, keys, reads = {"flag": False, "open": False}, [], [], []
+
+    async def evaluate(ws, js, timeout=20.0, **kwargs):
+        reads.append(js)
+        if "Выбор режима|mode picker" in js:
+            return None if page["flag"] else {"x": 1, "y": 2}
+        if js.startswith("window.__sfNoLevels ="):
+            page["flag"] = True
+            return 1
+        if js.startswith("!!document.querySelector("):
+            return page["open"]
+        return 4 if js.endswith(".length") else None
+
+    async def click(ws, x, y):
+        clicks.append((x, y))
+        page["open"] = True
+
+    async def key(ws, name, *args):
+        keys.append(name)
+        page["open"] = False
+
+    async def sleep(seconds):
+        pass
+
+    monkeypatch.setattr(gemini_adapter.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(gemini_adapter.cdp, "click_at", click)
+    monkeypatch.setattr(gemini_adapter.cdp, "key", key)
+    monkeypatch.setattr(gemini_adapter.asyncio, "sleep", sleep)
+    g = GeminiAdapter()
+    assert asyncio.run(g.set_effort(None, "low")) is None
+    assert len(clicks) == 1 and keys == ["Escape"] and page == {"flag": True, "open": False}
+    reads.clear()
+    assert asyncio.run(g.set_effort(None, "low")) is None
+    assert len(reads) == 1 and len(clicks) == 1          # the second request opens nothing
+
+
+@pytest.mark.parametrize("second,first_method", [(True, "input"), (False, "paste")])
+def test_each_gemini_layout_gets_its_own_attach_order(monkeypatch, second, first_method):
+    async def evaluate(ws, js, timeout=20.0, **kwargs):
+        return second
+    monkeypatch.setattr(gemini_adapter.cdp, "evaluate", evaluate)
+    g = GeminiAdapter()
+    g._upload_pref = "drop"                              # remembered from another account: ignored
+    order = asyncio.run(g.upload_order(None))
+    assert order[0] == first_method and sorted(order) == ["drop", "input", "paste"]
 
 
 def test_variant_is_offered_only_when_a_fallback_model_differs(monkeypatch):

@@ -148,7 +148,8 @@ def test_sign_up_button_runs_to_the_end(env, tg, caplog):
     say(env, "/start")
     with caplog.at_level("WARNING", logger="topup_telegram"):
         press(env, "paybot:register")
-    assert not [r for r in caplog.records if "failed" in r.getMessage()]
+    # Only the bot's own log: the USD rate task of the app may warn on a machine without network
+    assert not [r for r in caplog.records if r.name == "topup_telegram" and "failed" in r.getMessage()]
     assert "Assalomu alaykum" in texts_to(tg, PERSON)[-1]
 
 
