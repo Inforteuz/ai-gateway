@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import re
 import time
 from urllib.parse import urlsplit
@@ -114,6 +115,17 @@ def image_size(value) -> str:
         raise ApiError(400, "invalid_size", f"Bu model uchun 'size': {sizes}.",
                        en=f"`size` for this model must be one of: {sizes}.")
     return IMAGE_SIZES[value.strip()]
+
+
+def nearest_size(value) -> str:
+    """The offered size closest in shape to what another model was asked for (a stand-in must not refuse it)."""
+    m = re.fullmatch(r"\s*(\d{1,5})\s*[x:*]\s*(\d{1,5})\s*", value) if isinstance(value, str) else None
+    if not m or not int(m[1]) or not int(m[2]):
+        return DEFAULT_IMAGE_SIZE
+
+    def shape(w, h):
+        return math.log(int(w) / int(h))
+    return min(IMAGE_SIZES, key=lambda s: abs(shape(*s.split("x")) - shape(m[1], m[2])))
 
 
 def image_count(value) -> int:

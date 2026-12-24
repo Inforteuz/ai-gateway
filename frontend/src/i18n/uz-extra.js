@@ -1764,6 +1764,7 @@ export default {
   "api.err.free_daily_limit": "Bepul kunlik token chegarasi tugagan.",
   "api.err.server_busy": "Model band. Birozdan keyin qayta urinib ko‘ring.",
   "api.err.model_busy": "Model band. Birozdan keyin qayta urinib ko‘ring.",
+  "api.err.invalid_video_key": "Video zaxirasi kaliti hf_ bilan boshlanishi kerak.",
   "api.err.upstream_failed": "Model javob bera olmadi.",
   "api.err.daily_limit": "Bu modelning bugungi rasmlari tugadi. Ertaga qayta urinib ko'ring.",
   "api.err.rate_limited": "Model hozir band. Birozdan keyin qayta urinib ko'ring.",

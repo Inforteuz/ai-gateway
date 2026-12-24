@@ -19,7 +19,7 @@ from collections import deque
 
 from fastapi.concurrency import run_in_threadpool
 
-from . import catalog
+from . import catalog, image_free
 
 log = logging.getLogger("gateway.capacity")
 
@@ -424,13 +424,29 @@ def omni_image_stand_in(db, model) -> str | None:
     """OR's picture row for a browser picture that failed. Image Pro too (owner's call 2026-12-08:
     27% of its requests failed with nothing behind them); gateway._execute then asks OR for 2K and
     doubles an edit, so the backup still delivers what was paid for (app/image_upscale.py)."""
-    if not (image_eligible(model or {}) or image_pro(model)):
+    if not (image_eligible(model or {}) or image_pro(model) or image_free.is_model(model or {"provider": "", "upstream_name": ""})):
         return None
     s = db.get_settings()
     name = _image_row_name(s)
     if name and omni_ready(s) and db.one("SELECT 1 FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,)):
         return name
     return None
+
+
+def image_last_resort(db, model, endpoint: str) -> str | None:
+    """The second and last stand-in for a new picture, when OR's row failed too (owner's call 2026-12-24): the
+    free-allowance model draws for Image Pro, Image Pro draws for that model. Edits have none: the free model
+    only draws new pictures."""
+    if endpoint != "images/generations":
+        return None
+    if image_pro(model) and image_free.ready(db.get_settings()):
+        provider, upstream = "external", catalog.FREE_IMAGE_UPSTREAM
+    elif model and image_free.is_model(model):
+        provider, upstream = "cluster", catalog.IMAGE_PRO_UPSTREAM
+    else:
+        return None
+    return db.scalar("SELECT id FROM models WHERE provider=? AND upstream_name=? AND enabled=1 ORDER BY id LIMIT 1",
+                     (provider, upstream))
 
 
 def cover_state(settings) -> dict:
@@ -469,7 +485,7 @@ def last_resort_allowed(db, row, asked_for: str) -> bool:
     asked for keeps failing: `last_resort_failures` failed requests (busy, 429, 5xx) of that
     model or its `-zaxira` within `last_resort_window` seconds. The current request's own
     failed attempt is already logged, so it counts."""
-    if (row or {}).get("provider") != "external":
+    if (row or {}).get("provider") != "external" or row["upstream_name"] == catalog.FREE_IMAGE_UPSTREAM:
         return True
     s = db.get_settings()
     try:

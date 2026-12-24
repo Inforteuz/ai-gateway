@@ -48,7 +48,10 @@ def compatible(source, target, endpoint="chat/completions"):
     if endpoint != "chat/completions" and target["provider"] != source["provider"]:
         # Pictures may move between the browser cluster and OR in either direction (shared load,
         # overflow, failures); every other non-chat endpoint stays on its own provider.
-        if not (endpoint in IMAGE_ENDPOINTS and {source["provider"], target["provider"]} == {"cluster", "omni"}):
+        # The picture model on a free allowance and OR's picture row stand in for each other too.
+        free = catalog.FREE_IMAGE_UPSTREAM in (source.get("upstream_name"), target.get("upstream_name"))
+        pair = {source["provider"], target["provider"]}
+        if not (endpoint in IMAGE_ENDPOINTS and (pair == {"cluster", "omni"} or (free and pair == {"external", "omni"}))):
             return False
     return True
 

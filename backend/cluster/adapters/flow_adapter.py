@@ -204,9 +204,10 @@ class FlowAdapter(BaseAIAdapter):
         const r = b.getBoundingClientRect();
         return {{button: {{x: r.left + r.width / 2, y: r.top + r.height / 2}}}}; }})()"""
 
-    async def close_changelog(self, ws) -> bool:
+    async def close_changelog(self, ws, escape_only: bool = False) -> bool:
         """Closes a "what's new" announcement covering the page (see CHANGELOG_MARKERS).
-        Escape first; then the dialog's own button, clicked like a user. True if one was closed."""
+        Escape first; then the dialog's own button, clicked like a user. True if one was closed.
+        `escape_only`: leave one that Escape does not close (the click takes the browser's front)."""
         found = await self._js(ws, self.CHANGELOG_JS)
         if not found:
             return False
@@ -217,6 +218,8 @@ class FlowAdapter(BaseAIAdapter):
             if not found:
                 break
         else:
+            if escape_only:
+                return False
             button = (found or {}).get("button") if isinstance(found, dict) else None
             if not button:
                 raise FlowError("flow_unavailable", "A Flow announcement covers the page and has no close button")
@@ -272,6 +275,14 @@ class FlowAdapter(BaseAIAdapter):
             return False, "flow_not_onboarded"
         if await self.detect_challenge(ws):
             return False, "captcha"
+        if recover:
+            # A tour or an announcement counts as a dialog over the page, so the account gets no clips, and only
+            # a clip used to close it: #1 stayed out from 2026-12-23 until this check closed it (2026-12-24).
+            try:
+                await self.skip_tour(ws)
+                await self.close_changelog(ws, escape_only=True)
+            except Exception as e:
+                log.info("flow: a notice over the page stays: %s", type(e).__name__)
         # The home page and a tile editor have no composer; both are fine between jobs.
         return True, "ok"
 

@@ -32,6 +32,9 @@ MAX_BYTES = 32 * 1024 * 1024
 USED_UP, BUSY = 3036, 3040          # the source's own codes, both sent with 429
 _MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF")
 
+# Refusals after which another source may draw the picture (gateway._stand_in_for): none is about the description
+SPENT = frozenset({"daily_limit", "rate_limited"})
+
 _rest: tuple[str, float] = ("", 0.0)      # (key, until): the day's allowance of this key is used up
 
 

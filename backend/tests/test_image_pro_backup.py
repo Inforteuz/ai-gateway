@@ -10,6 +10,7 @@ import dataclasses
 import io
 
 import httpx
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from PIL import Image
@@ -176,3 +177,76 @@ def test_image_pro_asks_the_cluster_for_any_browser_account(env):
     env.db.set_setting("image_pro_base", "auto")
     calls, key = _env(env, cluster_status=200)
     assert _draw(env, key).status_code == 200 and calls["cluster_model"] == "auto"
+
+
+# --- the free-allowance model as a stand-in, and its own stand-ins (2026-12-24) ---
+def _with_free(env, monkeypatch, *, status=200, code=0, message="no", ready=True, **kw):
+    from app import catalog, image_free
+    calls, key = _env(env, **kw)
+    calls["free"], calls["free_form"] = 0, ""
+    inner = env.app.state.ext_http
+
+    async def handle(request):
+        if request.url.host != "api.cloudflare.com":
+            r = await inner.request(request.method, str(request.url), content=request.content, headers=dict(request.headers))
+            return httpx.Response(r.status_code, content=r.content, headers={"content-type": r.headers["content-type"]})
+        calls["free"] += 1
+        calls["free_form"] = request.content.decode()
+        if status != 200:
+            return httpx.Response(status, json={"errors": [{"code": code, "message": message}]})
+        return httpx.Response(200, json={"result": {"image": _picture(1024, 1024, "JPEG")}})
+
+    env.app.state.ext_http = httpx.AsyncClient(transport=httpx.MockTransport(handle), base_url="http://front-tunnel")
+    monkeypatch.setattr(image_free, "_rest", ("", 0.0))
+    if ready:
+        env.db.set_setting("image_free_account", "0123456789abcdef" * 2)
+        env.db.set_setting("image_free_key", "free-key")
+    add_model(env, "sable-image", upstream=catalog.FREE_IMAGE_UPSTREAM, provider="external", price_in=0)
+    return key, calls
+
+
+def _new(env, key, model, size="1024x1024"):
+    return env.client.post("/v1/images/generations", headers=bearer(key), json={"model": model, "prompt": "echki", "size": size})
+
+
+def test_image_pro_has_a_second_stand_in_of_the_same_size(env, monkeypatch):
+    key, calls = _with_free(env, monkeypatch, omni_status=503)
+    r = _new(env, key, "sable-image-pro", "2048x1152")          # a size only Image Pro takes
+    assert r.status_code == 200, r.text
+    assert (calls["cluster"], calls["omni"], calls["free"]) == (1, 1, 1)
+    assert _size(r.json()["data"][0]["b64_json"])[1] == (2048, 2048)
+    assert 'name="width"\r\n\r\n1792' in calls["free_form"]
+
+
+def test_image_pro_edits_and_a_missing_key_end_at_the_first_stand_in(env, monkeypatch):
+    key, calls = _with_free(env, monkeypatch, omni_status=503, ready=False)
+    assert _new(env, key, "sable-image-pro").status_code >= 500 and calls["free"] == 0
+    env.db.set_setting("image_free_account", "0123456789abcdef" * 2)
+    env.db.set_setting("image_free_key", "free-key")
+    assert _draw(env, key, edit=True).status_code >= 500 and calls["free"] == 0
+
+
+@pytest.mark.parametrize("status, code", [(429, 3036), (429, 3040), (500, 0), (401, 10000)])
+def test_the_free_model_is_drawn_by_or_when_it_cannot(env, monkeypatch, status, code):
+    key, calls = _with_free(env, monkeypatch, status=status, code=code)
+    r = _new(env, key, "sable-image")
+    assert r.status_code == 200, r.text
+    assert (calls["free"], calls["omni"], calls["cluster"]) == (1, 1, 0)
+
+
+def test_then_by_the_browser_accounts(env, monkeypatch):
+    key, calls = _with_free(env, monkeypatch, status=500, omni_status=503, cluster_status=200)
+    assert _new(env, key, "sable-image").status_code == 200
+    assert (calls["free"], calls["omni"], calls["cluster"]) == (1, 1, 1)
+
+
+def test_a_refused_description_goes_nowhere_else(env, monkeypatch):
+    key, calls = _with_free(env, monkeypatch, status=400, message="flagged as NSFW")
+    assert _new(env, key, "sable-image").status_code == 400
+    assert calls["omni"] == calls["cluster"] == 0
+
+
+def test_a_stand_in_takes_the_nearest_shape():
+    from app import ext_media
+    assert [ext_media.nearest_size(v) for v in ("2048x2048", "16:9", "9:16", "1200x900", None, "auto", "0x5")] == [
+        "1024x1024", "1792x1024", "1024x1792", "1536x1152", "1024x1024", "1024x1024", "1024x1024"]

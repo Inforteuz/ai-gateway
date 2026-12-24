@@ -679,6 +679,9 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
             # A second and last hop (owner's call 2026-11-29): when the stand-in fails the same way
             # (busy, 429 from its provider, 5xx), its own fallback_to answers. That is how a
             # `*-zaxira` row hands over to the hidden last-resort row; nothing chains further.
+            if endpoint in routing.IMAGE_ENDPOINTS:
+                model2 = {**model2, "fallback_to": await run_in_threadpool(
+                    capacity.image_last_resort, state.db, model, endpoint)}
             last = await run_in_threadpool(_last_resort, state.db, model2, exc2, endpoint, ticket.model_id,
                                            needs_vision=needs_vision)
             if not last:
@@ -694,7 +697,7 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
                 await _log_rejection(state, key, retry_id, endpoint, ctx, exc3, client_ip(request))
                 raise
             stand_in = last
-            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None},
+            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None, **pro},
                                       max_out2, stream2)
         # A catalog stand-in is named; a hidden one (OR, key pool, *-zaxira) only announced
         named = bool(model2.get("listed")) and not catalog.internal_reserve(model2)
@@ -808,7 +811,7 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
     if exc.code == "server_busy":
         if not target or target["provider"] == (actual_provider or model["provider"]):
             return None
-    elif exc.status not in (502, 503, 504):
+    elif exc.status not in (502, 503, 504) and not (exc.code in image_free.SPENT and image_free.is_model(model)):
         return None
     if target is not None and not routing.compatible(model, target, endpoint):
         return None
@@ -943,6 +946,9 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
     if ext_media.is_image_model(model) and endpoint != "images/generations":
         raise ApiError(400, "unsupported_endpoint", "Bu model faqat /v1/images/generations orqali ishlaydi.",
                        en="This model works only through /v1/images/generations.")
+    if ext_media.is_image_model(model) and force_model:
+        # Standing in for another model: the client's size was valid there
+        body = {**body, "size": ext_media.nearest_size(body.get("size"))}
     if ext_media.is_image_model(model):
         ext_media.image_size(body.get("size"))       # checked here, before any money is held
         ext_media.image_count(body.get("n"))
@@ -1751,7 +1757,10 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
                     await run_in_threadpool(media_plan.hide, state.db, model["upstream_name"])
                 raise
             ticket.ttfb_ms = int((time.monotonic() - ticket.t0) * 1000)
-            return await _respond_json(httpx.Response(200, json=pictures), ticket, _public_id(model))
+            resp = httpx.Response(200, json=pictures, request=httpx.Request("POST", "http://pictures"))
+            if model.get("sf_image_pro"):
+                resp = await _image_pro_size(resp)
+            return await _respond_json(resp, ticket, _public_id(model))
 
         payload = fastpath.payload(body, model["upstream_name"], max_out) if fast else dict(body)
         cache_mode = None

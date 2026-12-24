@@ -216,3 +216,38 @@ def test_the_new_project_button_is_pressed_by_its_own_words(text, label, pressed
         const r = {flow_adapter.NEW_PROJECT_JS}; console.log(JSON.stringify([r, n]));"""
     out = subprocess.run(["node", "-e", script], capture_output=True, text=True)
     assert json.loads(out.stdout) == [pressed, int(pressed)], out.stderr
+
+
+def _checked(tour=False, changelog=False, recover=True, broken=False):
+    did = []
+
+    class Tab(FlowAdapter):
+        async def _js(self, ws, expr, timeout=15.0, await_promise=False):
+            if broken and "location.host" not in expr:
+                raise RuntimeError("the page went away")
+            if expr == self.TOUR_JS:
+                did.append("tour")
+                return tour
+            if expr == self.CHANGELOG_JS:
+                did.append("changelog")
+                return {"button": {"x": 1, "y": 1}} if changelog else None
+            return {"host": "flow.google.com", "path": "/", "consent": False, "signin": False}
+
+        async def detect_challenge(self, ws):
+            return None
+
+        async def _to_front(self, ws, timeout=5.0):
+            raise AssertionError("a check must not take the browser's front")
+
+    return asyncio.run(Tab().check_session(None, recover=recover)), did
+
+
+def test_the_session_check_closes_a_tour_that_keeps_the_account_out(monkeypatch):
+    """2026-12-24: the tour counted as a dialog over the page, so #1 got no clips, and only a clip closed it."""
+    async def key(*a):
+        return None
+    monkeypatch.setattr(cdp, "key", key)
+    assert _checked(tour=True) == ((True, "ok"), ["tour", "changelog"])
+    assert _checked(changelog=True)[0] == (True, "ok")              # Escape did not close it: left as it is
+    assert _checked(tour=True, recover=False) == ((True, "ok"), [])     # a read-only look touches nothing
+    assert _checked(broken=True)[0] == (True, "ok")

@@ -45,8 +45,14 @@ class ReserveError(RuntimeError):
         self.rest = rest
 
 
+def valid_key(key) -> bool:
+    """Only this source's own keys: another service's key entered here by mistake must not be sent to it."""
+    return bool(re.fullmatch(r"hf_[A-Za-z0-9]{8,}", (key or "").strip()))
+
+
 def _key(settings: dict) -> str:
-    return (settings.get("video_reserve_key") or "").strip()
+    key = (settings.get("video_reserve_key") or "").strip()
+    return key if valid_key(key) else ""
 
 
 def ready(settings: dict) -> bool:

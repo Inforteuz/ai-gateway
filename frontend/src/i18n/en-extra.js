@@ -1764,6 +1764,7 @@ export default {
   "api.err.free_daily_limit": "The free daily token limit has been reached.",
   "api.err.server_busy": "The gateway is busy. Try again shortly.",
   "api.err.model_busy": "The model is busy. Try again shortly.",
+  "api.err.invalid_video_key": "The video backup key must start with hf_.",
   "api.err.upstream_failed": "The model did not return an answer.",
   "api.err.daily_limit": "Today's pictures of this model are used up. Try again tomorrow.",
   "api.err.rate_limited": "The model is busy right now. Try again shortly.",

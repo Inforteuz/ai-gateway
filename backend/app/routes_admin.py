@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, geoip, captcha, fx, image_free, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups
+from . import audit, geoip, captcha, fx, image_free, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups, video_reserve
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, client_ip, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -768,7 +768,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "external_api_key_set": bool(s.get("external_api_key")),         # nor is the key itself
             "external_backup_base_url": s.get("external_backup_base_url", ""),
             "external_backup_api_key_set": bool(s.get("external_backup_api_key")),
-            "video_reserve_key_set": bool(s.get("video_reserve_key")),
+            "video_reserve_key_set": video_reserve.valid_key(s.get("video_reserve_key")),
             "image_free_account": s.get("image_free_account", ""),
             "image_free_key_set": bool(s.get("image_free_key")),
             "cluster_base_url": s.get("cluster_base_url", ""),
@@ -843,6 +843,9 @@ def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin
         changes["video_reserve_key"] = changes["video_reserve_key"].strip()
         if not changes["video_reserve_key"]:
             changes.pop("video_reserve_key")     # an empty field must not erase the stored key
+        elif not video_reserve.valid_key(changes["video_reserve_key"]):
+            raise ApiError(400, "invalid_video_key", "Video zaxirasi kaliti hf_ bilan boshlanishi kerak.",
+                           en="The video backup key must start with hf_.")
     if "image_free_account" in changes:
         changes["image_free_account"] = changes["image_free_account"].strip().lower()
     if changes.pop("clear_image_free_key", False):
