@@ -1,8 +1,9 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useSite } from '../auth.js'
 import { MICRO, fmtInt, fmtPrice, fmtSom } from '../format.js'
 import { MODEL_PLACEHOLDER } from '../site.js'
+import { reducedMotion } from '../motion.js'
 import { useT } from '../i18n/index.jsx'
 
 // Prompt texts live in the dictionaries under `receipt.sample.<id>`.
@@ -14,62 +15,128 @@ const SAMPLES = [
 const START_BALANCE = 50_000 * MICRO
 const cost = (tokens, per1m) => Math.ceil((tokens * per1m) / MICRO)
 
-/** Live receipt on the landing page: the prompt is typed, tokens are counted, the price appears. Cycles quietly. */
-export default function DemoReceipt({ priceIn, priceOut, model = MODEL_PLACEHOLDER, free = false }) {
+const LINE_MS = 290      // one line feed
+const CHAR_MS = 26       // the prompt is printed letter by letter
+const REST_MS = 4600     // how long a finished receipt stays before the next one
+const PROMPT_LINE = 2
+
+/** One receipt coming out of the printer: `[data-line]` elements are fed out one by one, then
+ *  the paper is torn off. The whole receipt is laid out from the start and hidden below the
+ *  slot, so nothing on the page moves while it prints. */
+function Paper({ sample, still, waiting, last, onDone, priceIn, priceOut, model, free, ornament }) {
   useLocaleRefresh()
   const site = useSite()
   const t = useT()
-  const reduce = useMemo(() => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches, [])
-  const [n, setN] = useState(0)           // which sample
-  const [typed, setTyped] = useState(reduce ? Infinity : 0)
-  const [step, setStep] = useState(reduce ? 5 : 0) // 0 typing, 1 input, 2 output, 3 total, 4 balance, 5 done
-  const [count, setCount] = useState(reduce ? SAMPLES[0].tout : 0)
-  const s = SAMPLES[n]
-  const prompt = t(`receipt.sample.${s.id}`)
+  const ref = useRef(null)
+  const [line, setLine] = useState(-1)
+  const [typed, setTyped] = useState(still ? Infinity : 0)
+  const [phase, setPhase] = useState(still ? 'torn' : 'print')
+  const [offset, setOffset] = useState(null)
+  const done = useRef(onDone)
+  done.current = onDone
+  const prompt = t(`receipt.sample.${sample.id}`)
 
   useEffect(() => {
-    if (reduce) return undefined
-    setTyped(0); setStep(0); setCount(0)
+    if (still || waiting) return undefined
+    const count = ref.current.querySelectorAll('[data-line]').length
     const timers = []
     const at = (ms, fn) => timers.push(setTimeout(fn, ms))
-    let ms = 350
-    for (let i = 1; i <= prompt.length; i++) { const k = i; at(ms + i * 34, () => setTyped(k)) }
-    ms += prompt.length * 34 + 450
-    at(ms, () => setStep(1))
-    at(ms + 450, () => setStep(2))
-    const ticks = 22
-    for (let i = 1; i <= ticks; i++) { const k = i; at(ms + 500 + i * 38, () => setCount(Math.round((s.tout * k) / ticks))) }
-    at(ms + 500 + ticks * 38 + 250, () => setStep(3))
-    at(ms + 500 + ticks * 38 + 750, () => setStep(4))
-    at(ms + 500 + ticks * 38 + 1100, () => setStep(5))
-    at(ms + 500 + ticks * 38 + 4600, () => setN((x) => (x + 1) % SAMPLES.length))
+    let ms = 160
+    for (let i = 0; i < count; i++) {
+      const k = i
+      at(ms, () => setLine(k))
+      ms += LINE_MS
+      if (i === PROMPT_LINE) {
+        for (let c = 1; c <= prompt.length; c++) { const n = c; at(ms + c * CHAR_MS, () => setTyped(n)) }
+        ms += prompt.length * CHAR_MS + 260
+      }
+    }
+    at(ms + 120, () => setPhase('torn'))
+    if (!last) {
+      at(ms + REST_MS, () => setPhase('leaving'))
+      at(ms + REST_MS + 380, () => done.current())
+    }
     return () => timers.forEach(clearTimeout)
-  }, [n, reduce, prompt, s.tout])
+  }, [still, waiting, last, prompt])
 
-  const cin = free ? 0 : cost(s.tin, priceIn), cout = free ? 0 : cost(s.tout, priceOut), total = cin + cout
+  // How far the paper still sits below the slot: everything under the line printed last
+  useLayoutEffect(() => {
+    const paper = ref.current
+    const lines = paper.querySelectorAll('[data-line]')
+    const el = lines[line]
+    setOffset(still || line === lines.length - 1 ? 0
+      : el ? Math.max(0, paper.offsetHeight - (el.offsetTop + el.offsetHeight + 12)) : null)
+  }, [line, still])
+
+  const cin = free ? 0 : cost(sample.tin, priceIn), cout = free ? 0 : cost(sample.tout, priceOut), total = cin + cout
   return (
-    <div className="receipt" role="img" aria-label={t('receipt.aria', { in: s.tin, out: s.tout, total: free ? t('receipt.free') : t('receipt.totalAmount', { amount: fmtSom(total) }) })}>
-      <div className="receipt-head"><b>{tr(site.brand_name)}</b><span>{t('receipt.title')}</span></div>
-      <div className="rline"><span>{t('receipt.model')}</span><span>{tr(model)}</span></div>
-      <div className="rline"><span>{t('receipt.prompt')}</span><span /></div>
-      <div className="receipt-prompt">
-        {prompt.slice(0, typed)}{step === 0 && <span className="caret" />}
+    <div ref={ref} className={`printer-paper is-${phase}`} aria-hidden="true"
+      style={{ '--below': offset == null ? 'calc(100% + 40px)' : `${offset}px` }}>
+      {ornament}
+      <div className="receipt">
+        <div className="receipt-head" data-line><b>{tr(site.brand_name)}</b><span>{t('receipt.title')}</span></div>
+        <div className="rline" data-line><span>{t('receipt.model')}</span><span>{tr(model)}</span></div>
+        <div data-line>
+          <div className="rline"><span>{t('receipt.prompt')}</span><span /></div>
+          <div className="receipt-prompt">
+            {/* the unprinted rest keeps its place, so the box never changes height */}
+            {prompt.slice(0, typed)}<span style={{ visibility: 'hidden' }}>{prompt.slice(typed)}</span>
+          </div>
+        </div>
+        <div className="rline rline--item" data-line>
+          <div className="rline"><span>{t('receipt.inTokens')}</span><span>{fmtInt(sample.tin)}</span></div>
+          {!free && <div className="rline rcalc"><span>{fmtInt(sample.tin)} x {fmtPrice(priceIn)} / 1M</span><span>{fmtSom(cin)}</span></div>}
+        </div>
+        <div className="rline rline--item" data-line>
+          <div className="rline"><span>{t('receipt.outTokens')}</span><span>{fmtInt(sample.tout)}</span></div>
+          {!free && <div className="rline rcalc"><span>{fmtInt(sample.tout)} x {fmtPrice(priceOut)} / 1M</span><span>{fmtSom(cout)}</span></div>}
+        </div>
+        <div data-line>
+          <hr className="rsep" />
+          <div className="rtotal"><span>{tr(free ? t('receipt.payment') : t('receipt.total'))}</span><b>{tr(free ? t('receipt.free') : fmtSom(total))}</b></div>
+          {!free && <div className="rline" style={{ marginTop: 6 }}><span>{t('receipt.left')}</span><span>{fmtSom(START_BALANCE - total)}</span></div>}
+        </div>
+        <div className="rfoot" data-line>{t('receipt.foot')} req_{tr(sample.id)}</div>
       </div>
-      {step >= 1 && (
-        <div className="rline rline--item print-in">
-          <div className="rline"><span>{t('receipt.inTokens')}</span><span>{fmtInt(s.tin)}</span></div>
-          {!free && <div className="rline rcalc"><span>{fmtInt(s.tin)} x {fmtPrice(priceIn)} / 1M</span><span>{fmtSom(cin)}</span></div>}
-        </div>
-      )}
-      {step >= 2 && (
-        <div className="rline rline--item print-in">
-          <div className="rline"><span>{t('receipt.outTokens')}</span><span>{fmtInt(count)}</span></div>
-          {!free && <div className="rline rcalc"><span>{fmtInt(s.tout)} x {fmtPrice(priceOut)} / 1M</span><span>{tr(step >= 3 ? fmtSom(cout) : '...')}</span></div>}
-        </div>
-      )}
-      {step >= 3 && (<><hr className="rsep" /><div className="rtotal print-in"><span>{tr(free ? t('receipt.payment') : t('receipt.total'))}</span><b>{tr(free ? t('receipt.free') : fmtSom(total))}</b></div></>)}
-      {step >= 4 && !free && <div className="rline print-in" style={{ marginTop: 6 }}><span>{t('receipt.left')}</span><span>{fmtSom(START_BALANCE - total)}</span></div>}
-      {step >= 5 && <div className="rfoot print-in">{t('receipt.foot')} req_{tr(s.id)}</div>}
+    </div>
+  )
+}
+
+/**
+ * The product's own proof: what a request costs, printed as a receipt. It prints each sample
+ * once and rests on the last; `feed` adds the printer's button, which prints another one.
+ * `ornament` rides on the paper's top edge (what the season leaves there).
+ */
+export default function DemoReceipt({ priceIn, priceOut, model = MODEL_PLACEHOLDER, free = false, feed = false, ornament }) {
+  useLocaleRefresh()
+  const t = useT()
+  const [still] = useState(reducedMotion)
+  const [run, setRun] = useState(0)
+  const [seen, setSeen] = useState(still)
+  const ref = useRef(null)
+  const sample = SAMPLES[run % SAMPLES.length]
+
+  // On a phone the printer is below the first screen: it starts when it is seen
+  useEffect(() => {
+    if (seen) return undefined
+    if (typeof IntersectionObserver === 'undefined') { setSeen(true); return undefined }
+    const io = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) setSeen(true) }, { threshold: 0.2 })
+    io.observe(ref.current)
+    return () => io.disconnect()
+  }, [seen])
+
+  const total = free ? 0 : cost(sample.tin, priceIn) + cost(sample.tout, priceOut)
+  return (
+    <div className="printer" ref={ref}>
+      <div className="printer-window" role="img" aria-label={t('receipt.aria', { in: sample.tin, out: sample.tout, total: free ? t('receipt.free') : t('receipt.totalAmount', { amount: fmtSom(total) }) })}>
+        <Paper key={run} sample={sample} still={still} waiting={!seen} last={run >= SAMPLES.length - 1} onDone={() => setRun((r) => r + 1)}
+          priceIn={priceIn} priceOut={priceOut} model={model} free={free} ornament={ornament} />
+      </div>
+      <div className="printer-slot">
+        {feed && (
+          <button type="button" onClick={() => setRun((r) => r + 1)} title={tr('Yana bitta chek')} aria-label={tr('Yana bitta chek')} />
+        )}
+      </div>
     </div>
   )
 }

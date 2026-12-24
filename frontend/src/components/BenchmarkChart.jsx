@@ -1,5 +1,6 @@
 import { translateText as tr, useLang as useLocaleRefresh, useT } from '../i18n/index.jsx'
 import { useState } from 'react'
+import { useSeen } from '../motion.js'
 
 // Benchmark results (data: /portal/benchmark). The catalog holds ~40 models, so one bar per
 // model no longer fits: the names ran into each other and "100" was cut to "00" inside thin
@@ -28,6 +29,7 @@ const level = (r) => (r >= 0.999 ? 'is-ok' : r >= 0.5 ? 'is-warn' : 'is-bad')
 export function OverallChart({ items, highlight }) {
   useLocaleRefresh()
   const t = useT()
+  const seen = useSeen()
   if (!items?.length) return null
   const rows = []
   for (const m of [...items].sort(byScore)) {
@@ -37,7 +39,7 @@ export function OverallChart({ items, highlight }) {
     else rows.push({ key, ratio: m.ratio, models: [m] })
   }
   return (
-    <figure className="bench-levels" aria-label={t('bench.overallAria')}>
+    <figure ref={seen} className="bench-levels" aria-label={t('bench.overallAria')}>
       {rows.map((r) => (
         <div key={r.key} className="bench-level">
           <div className="bench-level__score">

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { translateText as tr, useT } from '../i18n/index.jsx'
 import { fmtDay, fmtInt } from '../format.js'
+import { useSeen } from '../motion.js'
 import { dateLabels, scale, useChartWidth } from './BarChart.jsx'
 
 /**
@@ -21,6 +22,7 @@ export default function TokenTrend({ items }) {
   const label = (s) => s.cache ? t('promptCache.read') : tr(s.name)
   const [hot, setHot] = useState(null)
   const [ref, W] = useChartWidth()
+  const seen = useSeen()
   const H = W < 480 ? 210 : 260
   const pad = { l: 44, r: 8, t: 10, b: 26 }
   const plotW = W - pad.l - pad.r
@@ -52,7 +54,7 @@ export default function TokenTrend({ items }) {
         </div>
       </div>
       <div className="chart" ref={ref}>
-        <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tr('Tokenlar trendi')} onMouseMove={onMove} onMouseLeave={() => setHot(null)}>
+        <svg ref={seen} width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={tr('Tokenlar trendi')} onMouseMove={onMove} onMouseLeave={() => setHot(null)}>
           {ticks.map((t) => (
             <g key={t}>
               <line className="grid" x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} />
@@ -60,7 +62,7 @@ export default function TokenTrend({ items }) {
             </g>
           ))}
           {d && <line className="trend-cross" x1={x(cur)} x2={x(cur)} y1={pad.t} y2={pad.t + plotH} />}
-          {series.map((s) => <path key={s.key} className="trend-line" stroke={s.color} d={linePath(s)} />)}
+          <g className="trend-draw">{series.map((s) => <path key={s.key} className="trend-line" stroke={s.color} d={linePath(s)} />)}</g>
           {d && series.filter((s) => known(s, d)).map((s) => <circle key={s.key} className="trend-dot"
             cx={x(cur)} cy={y(d[s.key] || 0)} r="4" fill={s.color} />)}
           {dateLabels(items, x, W - pad.r).map((l) => (

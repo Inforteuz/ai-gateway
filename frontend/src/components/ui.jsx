@@ -1,10 +1,12 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTheme } from '../theme.js'
 import { api } from '../api.js'
 import { useAuth } from '../auth.js'
 import { LANGS, getLang, getUsdRate, sourceKey, translate, useLang, useT } from '../i18n/index.jsx'
-import { IconCheck, IconCopy, IconEye, IconEyeOff, IconMoon, IconSun, IconSunMoon } from './icons.jsx'
+import { fadeOutCopy } from '../motion.js'
+import { rolling } from './Rolling.jsx'
+import { IconAlert, IconCheck, IconCopy, IconEye, IconEyeOff, IconMoon, IconSun, IconSunMoon, IconX } from './icons.jsx'
 
 // ---------- theme toggle ----------
 export function ThemeToggle() {
@@ -128,19 +130,21 @@ export function PageHead({ eyebrow, title, lead, action, crumbs }) {
 }
 
 // ---------- stat card ----------
-export function StatCard({ icon, label, value, unit, trend, trendDir, note, tone }) {
+/** `extra`: a small figure under the note (a sparkline, a gauge). */
+export function StatCard({ icon, label, value, unit, trend, trendDir, note, tone, extra }) {
   useLocaleRefresh()
   return (
     <div className={`metric ${tone ? `metric--${tone}` : ''}`}>
       {icon && <span className="metric-ico" aria-hidden="true">{tr(icon)}</span>}
       <span className="label">{tr(label)}</span>
-      <b>{tr(value)}{unit && <small>{tr(unit)}</small>}</b>
+      <b>{rolling(tr(value))}{unit && <small>{tr(unit)}</small>}</b>
       {(trend || note) && (
         <span className="trend">
           {trend && <span className={`trend-pill ${trendDir === 'down' ? 'trend-pill--down' : trendDir === 'up' ? 'trend-pill--up' : ''}`}>{tr(trend)}</span>}
           {tr(note)}
         </span>
       )}
+      {extra}
     </div>
   )
 }
@@ -160,9 +164,9 @@ export function CopyIcon({ text, title }) {
     setDone(true); setTimeout(() => setDone(false), 1600)
   }
   return (
-    <button type="button" className="icon-btn" onClick={copy} title={tr(label)} aria-label={tr(label)}>
+    <button type="button" className={`icon-btn ${done ? 'is-done' : ''}`} onClick={copy} title={tr(label)} aria-label={tr(label)}>
       {done
-        ? <IconCheck />
+        ? <IconCheck className="ico-draw" />
         : <IconCopy />}
     </button>
   )
@@ -228,16 +232,28 @@ export const useToast = () => useContext(ToastCtx)
 export function ToastProvider({ children }) {
   useLocaleRefresh()
   const [items, setItems] = useState([])
+  // A toast leaves in two steps: it plays its exit, then it is removed.
+  const dismiss = useCallback((id) => {
+    setItems((x) => x.map((i) => (i.id === id ? { ...i, leaving: true } : i)))
+    setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), 200)
+  }, [])
   const push = useCallback((message, kind = 'ok') => {
     const id = Math.random()
-    setItems((x) => [...x, { id, text: toastText(message), kind }])
-    setTimeout(() => setItems((x) => x.filter((i) => i.id !== id)), kind === 'error' ? 6000 : 3200)
-  }, [])
+    const life = kind === 'error' ? 6000 : 3200
+    setItems((x) => [...x, { id, text: toastText(message), kind, life }])
+    setTimeout(() => dismiss(id), life)
+  }, [dismiss])
   return (
     <ToastCtx.Provider value={push}>
       {children}
       <div className="toast-area" role="status" aria-live="polite">
-        {items.map((t) => <div key={t.id} className={`toast ${t.kind === 'error' ? 'toast--error' : ''}`}>{t.text()}</div>)}
+        {items.map((t) => (
+          <div key={t.id} className={`toast ${t.kind === 'error' ? 'toast--error' : ''} ${t.leaving ? 'is-leaving' : ''}`} style={{ '--life': `${t.life}ms` }}>
+            {t.kind === 'error' ? <IconAlert /> : <IconCheck className="ico-draw" />}
+            <span>{t.text()}</span>
+            <button type="button" onClick={() => dismiss(t.id)} aria-label={tr('Yopish')}><IconX /></button>
+          </div>
+        ))}
       </div>
     </ToastCtx.Provider>
   )
@@ -247,6 +263,12 @@ export function ToastProvider({ children }) {
 export function Modal({ title, onClose, children, wide, actions }) {
   useLocaleRefresh()
   const overlayRef = useRef(null)
+  useLayoutEffect(() => {
+    const node = overlayRef.current
+    const host = node.closest('.console') || document.body
+    // checked a moment later: StrictMode runs this cleanup on an overlay that stays
+    return () => queueMicrotask(() => { if (!node.isConnected) fadeOutCopy(node, host) })
+  }, [])
   useEffect(() => {
     // Only the topmost modal answers Escape: a confirm dialog over a user card must not close both
     const onKey = (e) => {

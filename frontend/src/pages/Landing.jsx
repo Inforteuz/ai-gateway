@@ -1,4 +1,5 @@
 import SeasonOrnament from '../components/SeasonOrnament.jsx'
+import PriceCalculator from '../components/PriceCalculator.jsx'
 import { useState } from 'react'
 import { translateText as tr, useLang as useLocaleRefresh, modelDescription } from '../i18n/index.jsx'
 import { Link } from 'react-router-dom'
@@ -284,8 +285,7 @@ export default function Landing() {
               </div>
               {/* The product's own proof: what that request costs, in so'm, as a receipt */}
               <div className="hero-receipt">
-                <SeasonOrnament />
-                <DemoReceipt priceIn={receiptModel.price_in_per_1m} priceOut={receiptModel.price_out_per_1m} model={receiptModel.id} free={freeMode} />
+                <DemoReceipt feed ornament={<SeasonOrnament />} priceIn={receiptModel.price_in_per_1m} priceOut={receiptModel.price_out_per_1m} model={receiptModel.id} free={freeMode} />
               </div>
             </div>
           </div>
@@ -431,6 +431,7 @@ export default function Landing() {
               <span className="price-bar__rate">{t('landing.priceRate', { rate: fmtNumber(getUsdRate(), 2) })}</span>
             </div>
           )}
+          {!freeMode && <PriceCalculator models={list} initial={receiptModel.id} />}
           {pricingGroups(list, t).map((g) => (
             <PriceGroup key={g.key} group={g} freeMode={freeMode} t={t} lang={lang} />
           ))}

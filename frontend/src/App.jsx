@@ -4,6 +4,7 @@ import { api } from './api.js'
 import { AuthCtx, useAuth } from './auth.js'
 import { forgetReferral } from './referral.js'
 import { normalizeSite } from './site.js'
+import { installSlidingSelection } from './motion.js'
 import { LangProvider, setUsdRate } from './i18n/index.jsx'
 import { BrandLoader, DialogProvider, ToastProvider } from './components/ui.jsx'
 import UpdateBanner from './components/UpdateBanner.jsx'
@@ -78,6 +79,7 @@ export default function App() {
     }
   }, [])
   useEffect(() => { refresh() }, [refresh])
+  useEffect(() => installSlidingSelection(), [])
   // The referral code only matters for new accounts — don't keep it for signed-in users.
   useEffect(() => { if (auth.user) forgetReferral() }, [auth.user])
   // Browser title from the platform name (pages that set their own title win)

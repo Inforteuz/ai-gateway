@@ -591,7 +591,7 @@
   background: linear-gradient(140deg, color-mix(in srgb, var(--primary) 24%, transparent), color-mix(in srgb, var(--primary) 8%, transparent));
   color: var(--primary);
 }
-.console .ctop-balance span { font-weight: 700; color: var(--primary); }
+.console .ctop-balance > span { font-weight: 700; color: var(--primary); }
 .console .lang-switch { border-radius: 12px; height: 42px; padding: 4px; box-shadow: var(--shadow-sm); }
 .console .lang-switch button { border-radius: 8px; }
 .console .umenu .avatar {
@@ -918,7 +918,7 @@
   .console .ctop-tools > .ctop-balance { flex: 0 1 auto; min-width: 0; padding: 0 8px; }
   .console .ctop .lang-switch button { padding: 0 5px; }
   .console .ctop-balance svg { display: none; }
-  .ctop-balance span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .ctop-balance > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .console .umenu-btn { padding: 0; gap: 0; }
 }
 /* phones under 390px: tighten the bar a little more so an 8-digit amount is not cut */

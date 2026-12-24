@@ -8,6 +8,9 @@ import DonutShare from '../components/DonutShare.jsx'
 import TokenTrend from '../components/TokenTrend.jsx'
 import TodayTokens from '../components/TodayTokens.jsx'
 import RequestList from '../components/RequestList.jsx'
+import Runway from '../components/Runway.jsx'
+import Spark from '../components/Spark.jsx'
+import { runway } from '../runway.js'
 import { useT } from '../i18n/index.jsx'
 import { ErrorNote, Loading, PageHead, StatCard, useLoad } from '../components/ui.jsx'
 import {
@@ -60,6 +63,10 @@ export default function Dashboard() {
   const s = sum.data
   const low = s && s.balance - s.held < 1000 * MICRO
   const models = byModel.data?.items || []
+  const fortnight = (daily.data?.items || []).slice(-14)
+  const trend = (pick) => (fortnight.length ? <Spark values={fortnight.map(pick)} label={tr('So‘nggi 14 kun')} /> : null)
+  const left = s && !freeMode && daily.data ? runway(s.balance, s.held, daily.data.items) : null
+  const leftText = left && tr('Shu sur’atda ≈{v0} kunga yetadi', { v0: fmtInt(left.days) })
   // Median of the last successful chat answers: one picture (up to 200 s) or a failed call
   // made the old mean of the last 5 rows swing between 3 s and 40 s.
   const done = (lat.data?.items || [])
@@ -99,14 +106,16 @@ export default function Dashboard() {
             {freeMode
               ? <StatCard tone="accent" icon={<IconWallet />} label={t('dash.usageLabel')} value={t('common.free')} note={t('dash.freeNote')} />
               : <StatCard tone="accent" icon={<IconWallet />} label={t('dash.balance')} value={fmtSom(s.balance, { unit: false })} unit={moneyUnit()}
-                          note={s.held > 0 ? `${t('dash.held')}: ${fmtSom(s.held)}` : t('dash.balanceNote')} />}
+                          note={s.held > 0 ? `${t('dash.held')}: ${fmtSom(s.held)}` : leftText || t('dash.balanceNote')}
+                          extra={left && <Runway days={left.days} label={`${leftText}. ${tr('So‘nggi 7 kunlik o‘rtacha sarf: kuniga {v0}', { v0: fmtSom(left.perDay) })}`} />} />}
             <StatCard tone="sky" icon={<IconKey />} label={t('dash.activeKeys')} value={fmtInt(s.active_keys)}
                       note={<Link to="/app/keys">{t('shell.keys')}</Link>} />
             <StatCard tone="violet" icon={<IconChart />} label={tr('Bugungi so‘rovlar')} value={fmtInt(s.today.requests)}
-                      note={`${tr('Shu oy')}: ${fmtInt(s.month.requests)}`} />
+                      note={`${tr('Shu oy')}: ${fmtInt(s.month.requests)}`} extra={trend((d) => d.requests)} />
             {!freeMode && <StatCard tone="amber" icon={<IconCoins />} label={tr('Bugungi sarf')} value={fmtSom(s.today.cost, { unit: false })} unit={moneyUnit()}
-                      note={`${t('dash.spentMonth')}: ${fmtSom(s.month.cost)}`} />}
-            <StatCard tone="rose" icon={<IconLayers />} label={t('dash.tokens')} value={fmtInt(s.month.tokens)} note={tr('shu oy')} />
+                      note={`${t('dash.spentMonth')}: ${fmtSom(s.month.cost)}`} extra={trend((d) => d.cost)} />}
+            <StatCard tone="rose" icon={<IconLayers />} label={t('dash.tokens')} value={fmtInt(s.month.tokens)} note={tr('shu oy')}
+                      extra={trend((d) => d.prompt_tokens + d.completion_tokens)} />
             <StatCard tone="sky" icon={<IconClock />} label={tr('Javob vaqti (mediana)')}
                       value={medLat != null ? t('common.seconds', { n: medLat.toFixed(1) }) : '—'} note={tr('so‘nggi chat javoblari bo‘yicha')} />
           </div>

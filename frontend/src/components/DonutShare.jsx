@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
 import { fmtInt, fmtNumber, fmtSom } from '../format.js'
+import { useSeen } from '../motion.js'
 
 /**
  * Share of usage per group (model, upstream, client) as a donut with a legend table.
@@ -15,6 +16,7 @@ import { fmtInt, fmtNumber, fmtSom } from '../format.js'
 const SLOTS = 6
 const R = 64
 const WIDTH = 22
+const FULL = 2 * Math.PI
 
 const tokens = (r) => (r.prompt_tokens || 0) + (r.completion_tokens || 0)
 // Token counts run to seven digits; in full they crowded the cost column out of
@@ -32,6 +34,7 @@ export default function DonutShare({ title, hint, rows }) {
   useLocaleRefresh()
   const [metric, setMetric] = useState('tokens')
   const [hot, setHot] = useState(null)
+  const seen = useSeen()
   const value = (r) => (metric === 'cost' ? r.cost || 0 : tokens(r))
   const fmt = (n) => (metric === 'cost' ? fmtSom(n) : fmtInt(n))
 
@@ -52,7 +55,7 @@ export default function DonutShare({ title, hint, rows }) {
   let angle = 0
   const segments = total > 0 ? groups.map((g) => {
     const share = value(g) / total
-    const seg = { ...g, share, a0: angle, a1: angle + share * 2 * Math.PI }
+    const seg = { ...g, share, a0: angle, a1: angle + share * FULL }
     angle = seg.a1
     return seg
   }).filter((s) => s.share > 0) : []
@@ -68,21 +71,29 @@ export default function DonutShare({ title, hint, rows }) {
       </div>
       {!segments.length ? <p className="muted">{tr("Bu davrda so'rov bo'lmagan.")}</p> : (
         <div className="share-card__body">
-          <svg className="donut" viewBox="0 0 160 160" role="img" aria-label={title} onMouseLeave={() => setHot(null)}>
-            {segments.length === 1
-              ? <circle cx="80" cy="80" r={R} fill="none" stroke={segments[0].color} strokeWidth={WIDTH}
-                        onMouseEnter={() => setHot(segments[0].key)} />
-              : segments.map((s) => (
-                <path key={s.key} d={arc(80, 80, R, s.a0, s.a1)} fill="none" stroke={s.color} strokeWidth={WIDTH}
-                      className={`donut__seg ${hot && hot !== s.key ? 'is-dim' : ''}`}
-                      onMouseEnter={() => setHot(s.key)} tabIndex={0} onFocus={() => setHot(s.key)}
-                      aria-label={`${s.name}: ${fmt(value(s))} (${Math.round(s.share * 100)}%)`} />
-              ))}
+          <svg ref={seen} className="donut" viewBox="0 0 160 160" role="img" aria-label={title} onMouseLeave={() => setHot(null)}>
+            {/* Drawn as dashes on one circle: a dash can change its length and place, so
+                switching the measure resizes the segments instead of swapping the picture. */}
+            {segments.map((s) => (
+              <circle key={s.key} cx="80" cy="80" r={R} fill="none" stroke={s.color} strokeWidth={WIDTH} pathLength="1"
+                      strokeDasharray={`${s.share} ${1 - s.share}`} strokeDashoffset={-s.a0 / FULL}
+                      transform="rotate(-90 80 80)" className={`donut__arc ${hot && hot !== s.key ? 'is-dim' : ''}`}
+                      style={{ '--at': s.a0 / FULL, '--share': s.share }} />
+            ))}
             {segments.length > 1 && segments.map((s) => (
               // 2px surface gap between neighbours, so adjacent hues never touch
-              <line key={`gap-${s.key}`} className="donut__gap" x1={80 + (R - WIDTH / 2 - 1) * Math.sin(s.a0)} y1={80 - (R - WIDTH / 2 - 1) * Math.cos(s.a0)}
-                    x2={80 + (R + WIDTH / 2 + 1) * Math.sin(s.a0)} y2={80 - (R + WIDTH / 2 + 1) * Math.cos(s.a0)} />
+              <line key={`gap-${s.key}`} className="donut__gap" x1="80" x2="80" y1={80 - R + WIDTH / 2 + 1} y2={80 - R - WIDTH / 2 - 1}
+                    style={{ transform: `rotate(${s.a0}rad)` }} />
             ))}
+            {/* What the pointer and the keyboard reach: the exact arcs, invisible */}
+            {segments.length === 1
+              ? <circle cx="80" cy="80" r={R} fill="none" stroke="transparent" strokeWidth={WIDTH}
+                        onMouseEnter={() => setHot(segments[0].key)} />
+              : segments.map((s) => (
+                <path key={s.key} d={arc(80, 80, R, s.a0, s.a1)} fill="none" stroke="transparent" strokeWidth={WIDTH}
+                      className="donut__seg" onMouseEnter={() => setHot(s.key)} tabIndex={0} onFocus={() => setHot(s.key)}
+                      aria-label={`${s.name}: ${fmt(value(s))} (${Math.round(s.share * 100)}%)`} />
+              ))}
             <text className="donut__value" x="80" y="80">{focus ? `${Math.round(focus.share * 100)}%` : fmt(total)}</text>
             <text className="donut__label" x="80" y="98">{focus ? focus.name : tr(metric === 'cost' ? 'Jami sarf' : 'Jami tokenlar')}</text>
           </svg>

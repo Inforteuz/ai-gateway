@@ -2,6 +2,7 @@ import { translateText as tr } from '../i18n/index.jsx'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { fmtDay, fmtInt, fmtSom } from '../format.js'
 import { useT } from '../i18n/index.jsx'
+import { useSeen } from '../motion.js'
 
 /** `items`: [{date, cost, requests, prompt_tokens, completion_tokens}] */
 const pick = (d, metric) => (metric === 'tokens' ? (d.prompt_tokens || 0) + (d.completion_tokens || 0) : d[metric] || 0)
@@ -71,6 +72,7 @@ export default function BarChart({ items, metric = 'cost' }) {
   const t = useT()
   const [hot, setHot] = useState(null)
   const [ref, W] = useChartWidth()
+  const seen = useSeen()
   const H = W < 480 ? 200 : 240
   const vals = items.map((d) => pick(d, metric))
   const { top, ticks } = scale(Math.max(...vals, 0))
@@ -88,7 +90,7 @@ export default function BarChart({ items, metric = 'cost' }) {
 
   return (
     <div className="chart" ref={ref}>
-      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('chart.aria')} onMouseLeave={() => setHot(null)}>
+      <svg ref={seen} width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('chart.aria')} onMouseLeave={() => setHot(null)}>
         {ticks.map((v) => {
           const y = pad.t + plotH - (v / top) * plotH
           return (
@@ -107,7 +109,7 @@ export default function BarChart({ items, metric = 'cost' }) {
               <rect x={pad.l + i * bw} y={pad.t} width={bw} height={plotH} fill="transparent" />
               <rect className={`bar ${v === 0 ? 'bar--zero' : ''} ${i === cur ? 'is-hot' : ''}`}
                     x={pad.l + i * bw + (bw - barW) / 2} width={barW} rx="3"
-                    y={pad.t + plotH - h} height={h} />
+                    y={pad.t + plotH - h} height={h} style={{ '--i': i }} />
             </g>
           )
         })}

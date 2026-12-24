@@ -107,6 +107,13 @@
   --ico-md: 18px;
   --ico-lg: 20px;
 
+  /* Motion — three lengths and two curves; keyframes and rules live in motion.css */
+  --t-quick: 0.16s;
+  --t-move: 0.28s;
+  --t-draw: 0.6s;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-settle: cubic-bezier(0.3, 1.35, 0.5, 1);
+
   /* Shadows — very soft, as in the mockup */
   --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.05), 0 1px 1px rgba(16, 24, 40, 0.03);
@@ -1148,7 +1155,6 @@ table.table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
   padding: 11px 18px; border-radius: var(--radius);
   font-size: 0.9rem; font-weight: 500;
   box-shadow: var(--shadow-lg);
-  animation: fade 0.16s ease-out;
 }
 .toast--error { background: var(--danger); color: #ffffff; }
 
@@ -3371,8 +3377,9 @@ button.key-analytics-row:hover, .key-analytics-row.is-selected { background: var
   .share-card__body { grid-template-columns: minmax(0, 1fr); justify-items: center; }
 }
 .donut { width: 152px; height: 152px; display: block; }
-.donut__seg { cursor: pointer; transition: opacity 0.15s ease; }
-.donut__seg.is-dim { opacity: 0.4; }
+.donut__seg { cursor: pointer; }
+.donut__arc { pointer-events: none; }
+.donut__arc.is-dim { opacity: 0.4; }
 .donut__seg:focus { outline: none; }
 .donut__gap { stroke: var(--bg-elev); stroke-width: 2; pointer-events: none; }
 .donut__value {

@@ -1,5 +1,6 @@
 import { translateText as tr, useLang as useLocaleRefresh, getCurrency, getUsdRate } from '../i18n/index.jsx'
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
 import { apiOrigin } from '../site.js'
@@ -205,7 +206,11 @@ export default function Keys() {
   const toast = useToast()
   const t = useT()
   const { data, error, loading, reload } = useLoad(() => api.get('/portal/keys'), [])
+  // `?new=1` (the quick search) opens the form; the address is cleaned so a reload does not
+  const [params, setParams] = useSearchParams()
   const [creating, setCreating] = useState(false)
+  const asked = params.get('new') === '1'
+  useEffect(() => { if (asked) { setCreating(true); setParams({}, { replace: true }) } }, [asked, setParams])
   const [editing, setEditing] = useState(null)
   const [revoking, setRevoking] = useState(null)
 

@@ -1,0 +1,284 @@
+/* ============================================================================
+   Motion and the parts that came with it. One idea: the product is a meter.
+   What is counted rolls, a chart grows from its axis, a selection slides to where
+   it went, a dialog leaves the way it came. The code side is motion.js.
+   prefers-reduced-motion: the global rule near the top of styles.css cuts every
+   animation and transition here to nothing; motion.js skips its own.
+   ============================================================================ */
+
+/* ---------- a selection is one highlight that slides ----------
+   The highlight is the item's `::before`, behind the labels of the whole strip (the strip,
+   not the button, is the stacking context), so it passes under the words. */
+.seg, .lang-switch, .cat-tabs, .code-tabs, .side-nav { isolation: isolate; }
+.seg button, .lang-switch button, .cat-tabs button, .code-tab, .status-tabs button { position: relative; }
+.seg button.is-on, .lang-switch button.is-on, .cat-tabs button.is-on, .code-tab.is-on {
+  background: none !important; box-shadow: none !important;
+}
+.seg button.is-on::before, .lang-switch button.is-on::before, .cat-tabs button.is-on::before, .code-tab.is-on::before {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  background: var(--bg-elev); box-shadow: var(--shadow-sm);
+}
+.lang-switch button.is-on::before, .cat-tabs button.is-on::before, .pg-modes button.is-on::before {
+  background: var(--primary-wash) !important; box-shadow: none !important;
+}
+.status-tabs button.is-on { border-bottom-color: transparent; }
+.status-tabs button.is-on::before {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; background: var(--primary);
+}
+.console .side-link.is-active { background: none; box-shadow: none; }
+.console .side-link.is-active::after {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit;
+  background: linear-gradient(90deg, rgba(61, 196, 143, 0.24) 0%, rgba(61, 196, 143, 0.07) 100%);
+  box-shadow: inset 0 0 0 1px rgba(61, 196, 143, 0.22);
+}
+
+/* ---------- digits roll (components/Rolling.jsx) ---------- */
+.roll { --d: 1; white-space: nowrap; }
+.roll--down { --d: -1; }
+/* the window a digit shows through, and the digit moving behind it */
+.roll__c { display: inline-block; clip-path: inset(-0.08em -0.05em); }
+.roll__c > span {
+  display: inline-block; position: relative;
+  animation: roll 0.52s var(--ease-out) backwards; animation-delay: calc(var(--i) * 26ms);
+}
+.roll__c > span::before { content: attr(data-was); position: absolute; left: 0; top: calc(var(--d) * -1.3em); }
+@keyframes roll { from { transform: translateY(calc(var(--d) * 1.3em)); } }
+
+/* ---------- charts grow from their axis, once they are on screen ---------- */
+[data-wait] *, [data-wait] { animation-play-state: paused !important; }
+.chart .bar {
+  transform-box: fill-box; transform-origin: 50% 100%;
+  animation: bar-up 0.5s var(--ease-out) backwards; animation-delay: calc(var(--i, 0) * 9ms);
+  transition: fill 0.12s, y 0.45s var(--ease-out), height 0.45s var(--ease-out);
+}
+@keyframes bar-up { from { transform: scaleY(0); } }
+.trend-draw { animation: draw-right 0.9s cubic-bezier(0.45, 0, 0.25, 1) backwards; }
+@keyframes draw-right { from { clip-path: inset(-10px 100% -10px -10px); } to { clip-path: inset(-10px -10px -10px -10px); } }
+.donut__arc {
+  transition: stroke-dasharray 0.5s var(--ease-out), stroke-dashoffset 0.5s var(--ease-out), opacity 0.15s ease;
+  /* the segments are drawn one after another, as one sweep around the ring */
+  animation: arc-draw calc(var(--share) * 0.7s) linear calc(var(--at) * 0.7s) backwards;
+}
+@keyframes arc-draw { from { stroke-dasharray: 0 1; } }
+.donut__gap { transform-origin: 80px 80px; transition: transform 0.5s var(--ease-out); }
+.model-tile__bar i, .meter .fill, .hbar .fill, .bench-level__bar i {
+  transform-origin: 0 50%; animation: fill-right 0.7s var(--ease-out) backwards; transition: width 0.5s var(--ease-out);
+}
+@keyframes fill-right { from { transform: scaleX(0); } }
+
+/* ---------- dialogs, menus, toasts ---------- */
+.overlay { animation: fade var(--t-quick) ease-out; }
+.overlay > .modal { animation: modal-in var(--t-move) var(--ease-out) backwards; }
+@keyframes modal-in { from { opacity: 0; transform: translateY(14px) scale(0.98); } }
+/* the copy motion.js leaves behind for a moment when a dialog closes */
+.overlay-leaving {
+  position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px;
+  background: rgba(10, 10, 15, 0.6); pointer-events: none; animation: leave 0.16s ease-in forwards;
+}
+.overlay-leaving > * { animation: modal-out 0.16s ease-in forwards; }
+@keyframes leave { to { opacity: 0; } }
+@keyframes modal-out { to { opacity: 0; transform: translateY(8px) scale(0.985); } }
+
+.umenu-pop, .nbell-pop { transform-origin: 100% 0; animation: pop-in 0.2s var(--ease-out) backwards; }
+@keyframes pop-in { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+.umenu-caret { transition: transform var(--t-move) var(--ease-out); }
+.umenu-btn[aria-expanded='true'] .umenu-caret { transform: rotate(180deg); }
+.console.is-drawer .side-scrim { animation: fade 0.2s ease-out; }
+
+.toast {
+  position: relative; overflow: hidden; display: grid; grid-template-columns: 18px minmax(0, 1fr) 28px;
+  align-items: center; gap: 10px; padding: 10px 8px 12px 14px; max-width: min(420px, calc(100vw - 32px)); justify-self: end;
+  animation: toast-in 0.34s var(--ease-settle) backwards;
+}
+.toast > svg { width: 18px; height: 18px; color: var(--em-400); }
+.toast--error > svg { color: inherit; }
+.toast > button {
+  width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px;
+  background: none; color: inherit; opacity: 0.6; cursor: pointer;
+}
+.toast > button:hover { opacity: 1; }
+.toast > button:focus-visible { outline: 2px solid currentColor; opacity: 1; }
+.toast > button svg { width: 14px; height: 14px; }
+/* how long the message still stays */
+.toast::after {
+  content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: currentColor; opacity: 0.35;
+  transform-origin: 0 50%; animation: life var(--life, 3.2s) linear forwards;
+}
+.toast.is-leaving { animation: toast-out 0.2s ease-in forwards; }
+@keyframes toast-in { from { opacity: 0; transform: translateX(28px); } }
+@keyframes toast-out { to { opacity: 0; transform: translateX(28px); } }
+@keyframes life { to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .toast::after { display: none; } }
+
+/* a tick is written, not swapped in */
+.ico-draw path { stroke-dasharray: 24; animation: tick 0.32s var(--ease-out) backwards; }
+@keyframes tick { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+.icon-btn.is-done { color: var(--primary); }
+.btn:active:not(:disabled) { transform: scale(0.98); }
+
+/* theme: motion.js opens a circle over the old picture */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+/* ---------- stat cards: a fortnight at a glance, and the balance gauge ---------- */
+.console .metric > .spark {
+  position: absolute; right: 16px; top: 40px; width: 92px; height: 32px;
+  overflow: visible; color: var(--spark, var(--primary)); pointer-events: none;
+}
+.console .metric:has(> .spark) { position: relative; }
+.metric--violet { --spark: var(--violet); }
+.metric--amber { --spark: var(--amber); }
+.metric--rose { --spark: var(--rose); }
+.metric--sky { --spark: var(--sky); }
+.spark__line { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.spark__area { fill: currentColor; opacity: 0.12; }
+.spark__dot { fill: currentColor; animation: fade 0.3s ease-out 0.75s backwards; }
+@container (max-width: 300px) { .console .metric > .spark { display: none; } }
+
+.runway { --lit: var(--primary); display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 2px; height: 10px; margin-top: 6px; max-width: 320px; }
+.runway i { border-radius: 1.5px; background: color-mix(in srgb, var(--fg) 13%, transparent); }
+.runway i.is-lit { background: var(--lit); animation: notch 0.3s var(--ease-out) backwards; animation-delay: calc(var(--i) * 16ms); }
+.runway.is-warn { --lit: var(--amber); }
+.runway.is-low { --lit: var(--danger); }
+@keyframes notch { from { background: color-mix(in srgb, var(--fg) 13%, transparent); transform: scaleY(0.5); } }
+
+/* ---------- quick search (components/CommandPalette.jsx) ---------- */
+.ctop-search {
+  display: inline-flex; align-items: center; gap: 10px; height: 42px; padding: 0 8px 0 13px; min-width: 0; flex: 0 1 300px;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg-sunken); color: var(--fg-subtle);
+  font: 500 0.88rem var(--font-sans); cursor: pointer; text-align: left; transition: border-color 0.14s, color 0.14s;
+}
+.ctop-search svg { width: var(--ico-md); height: var(--ico-md); flex: none; }
+.ctop-search span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctop-search:hover { border-color: var(--border-strong); color: var(--fg); }
+.ctop-search kbd, .qs kbd, .qs-esc {
+  font: 600 0.74rem var(--font-sans); color: var(--fg-subtle); background: var(--bg-elev);
+  border: 1px solid var(--border); border-radius: 6px; padding: 3px 7px; white-space: nowrap;
+}
+@media (max-width: 1279px) {
+  .ctop-search { flex: none; width: 42px; padding: 0; justify-content: center; }
+  .ctop-search span, .ctop-search kbd { display: none; }
+}
+/* phones and tablets: the bar is full, so search opens from the menu */
+.console .side-search { display: none; }
+@media (max-width: 960px) {
+  .ctop-search { display: none; }
+  .console .side-search { display: flex; border: 1px solid var(--border); }
+}
+
+.overlay--qs { place-items: start center; padding-top: min(14vh, 130px); }
+.overlay-leaving.overlay--qs { place-items: start center; }
+.qs {
+  width: min(620px, 100%); max-height: min(560px, calc(100dvh - 60px)); display: flex; flex-direction: column; overflow: hidden;
+  background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 16px; box-shadow: var(--shadow-lg);
+  transform-origin: 50% 0; animation: qs-in 0.22s var(--ease-out) backwards;
+}
+@keyframes qs-in { from { opacity: 0; transform: translateY(-10px) scale(0.98); } }
+.qs-field { display: flex; align-items: center; gap: 12px; padding: 0 14px 0 18px; border-bottom: 1px solid var(--border); }
+.qs-field > svg { width: var(--ico-lg); height: var(--ico-lg); flex: none; color: var(--fg-subtle); }
+.qs-field input {
+  flex: 1; min-width: 0; height: 58px; border: 0; background: none; color: var(--fg);
+  font: 500 1.05rem var(--font-sans); outline: none !important;
+}
+.qs-field input::placeholder { color: var(--fg-subtle); }
+.qs-esc { cursor: pointer; }
+.qs-esc:hover { color: var(--fg); }
+.qs-list { position: relative; isolation: isolate; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 10px; scrollbar-width: thin; }
+.qs-marker {
+  position: absolute; left: 8px; right: 8px; top: 0; z-index: -1; border-radius: 10px; background: var(--primary-wash);
+  transition: transform 0.16s var(--ease-out), height 0.16s var(--ease-out);
+}
+.qs-title { padding: 12px 12px 6px; font-size: 0.78rem; font-weight: 600; color: var(--fg-subtle); }
+.qs-row { display: flex; align-items: center; gap: 12px; min-height: 42px; padding: 0 12px; border-radius: 10px; cursor: pointer; color: var(--fg); scroll-margin: 40px 0 10px; }
+.qs-row > svg { width: var(--ico-md); height: var(--ico-md); flex: none; color: var(--fg-subtle); }
+.qs-row > .fam-mark { width: 18px; height: 18px; padding: 0; border: 0; background: none; flex: none; display: grid; place-items: center; }
+.qs-row > .fam-mark svg { width: 100%; height: 100%; display: block; }
+.qs-row[aria-selected='true'] > svg { color: var(--primary); }
+.qs-row__label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.93rem; font-weight: 500; }
+.qs-row__label mark { background: none; color: var(--primary); font-weight: 700; }
+.qs-row__hint { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8rem; color: var(--fg-subtle); }
+.qs-row__price { margin-left: auto; flex: none; font-size: 0.8rem; color: var(--fg-muted); font-variant-numeric: tabular-nums; }
+.qs-none { margin: 0; padding: 34px 12px; text-align: center; color: var(--fg-muted); font-size: 0.92rem; }
+.qs-foot { display: flex; gap: 18px; padding: 10px 18px; border-top: 1px solid var(--border); font-size: 0.8rem; color: var(--fg-subtle); }
+.qs-foot kbd + kbd { margin-left: 4px; }
+@media (max-width: 640px) {
+  .overlay--qs { padding: 10px; }
+  .qs-row__price, .qs-foot { display: none; }
+  .qs-field input { font-size: 16px; }   /* smaller makes iOS zoom the page */
+}
+
+/* ---------- the receipt printer (components/DemoReceipt.jsx) ----------
+   Paper rises out of the slot line by line with a stepping motor's jerk, then it is torn off. */
+.printer { position: relative; }
+.printer-window { clip-path: inset(-90px -80px 0 -80px); }
+.printer-paper { position: relative; transform: translateY(var(--below)); transform-origin: 0 100%; }
+.printer-paper.is-print { transition: transform 0.24s steps(5, end); }
+.printer-paper.is-torn { transform: translateY(-16px) rotate(1.2deg); transition: transform 0.42s var(--ease-settle); }
+.printer-paper.is-leaving { transform: translate(26px, -58px) rotate(7deg); opacity: 0; transition: transform 0.38s ease-in, opacity 0.38s ease-in; }
+.printer .receipt { transform: none; }
+.printer-slot {
+  position: relative; z-index: 1; height: 14px; margin: 0 -12px; border-radius: 7px;
+  background: linear-gradient(#3a424c, #1d232a); box-shadow: inset 0 3px 0 -1px #0c1014, 0 10px 22px -10px rgba(10, 14, 20, 0.6);
+}
+.printer-slot button {
+  position: absolute; right: -4px; top: 50%; width: 34px; height: 34px; margin-top: -17px; border: 0; background: none; cursor: pointer;
+  display: grid; place-items: center;
+}
+.printer-slot button::before {
+  content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--em-400);
+  box-shadow: 0 0 0 2px #0c1014, 0 0 10px rgba(61, 196, 143, 0.7); transition: transform 0.14s, background 0.14s;
+}
+.printer-slot button:hover::before { transform: scale(1.25); background: #7eddb6; }
+.printer-slot button:active::before { transform: scale(0.85); }
+.printer-slot button:focus-visible { outline: 2px solid var(--primary); outline-offset: -4px; border-radius: 10px; }
+.hero-receipt .printer .season-ornament--snow { transform: none; }
+/* The slot is the point of the picture, so the whole printer has to fit the first screen:
+   a tighter receipt, and less air above the hero. */
+.hero-receipt .receipt { padding: 18px 20px 12px; line-height: 1.45; }
+.hero-receipt .receipt-head { padding-bottom: 8px; margin-bottom: 8px; }
+.hero-receipt .receipt-prompt { margin: 2px 0 6px; padding: 6px 10px; }
+.hero-receipt .rsep { margin: 7px 0; }
+.hero-receipt .rfoot { margin-top: 6px; }
+@media (min-width: 981px) {
+  .hero { padding-block: clamp(28px, 3.4vw, 48px) clamp(32px, 4vw, 56px) !important; }
+  .hero-receipt { margin-top: -58px; }
+}
+
+/* ---------- price calculator (components/PriceCalculator.jsx) ---------- */
+.calc {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 400px); gap: clamp(28px, 4vw, 56px); align-items: center;
+  margin-bottom: 40px; padding: clamp(20px, 2.6vw, 34px); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--bg-elev);
+}
+.calc-work { display: grid; gap: 18px; min-width: 0; }
+.calc-work h3 { font-size: 1.3rem; letter-spacing: -0.02em; margin: 0 0 4px; }
+.calc-work p { margin: 0; font-size: 0.95rem; }
+.calc-presets { justify-self: start; max-width: 100%; flex-wrap: wrap; }
+.calc-field { display: grid; gap: 8px; min-width: 0; }
+.calc-field > span { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 0.9rem; color: var(--fg-muted); }
+.calc-field output { font-weight: 650; font-variant-numeric: tabular-nums; color: var(--fg); }
+.calc-field input[type='range'] { -webkit-appearance: none; appearance: none; width: 100%; height: 24px; margin: 0; background: none; cursor: pointer; }
+.calc-field input[type='range']::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--primary) var(--at), var(--border-strong) var(--at));
+}
+.calc-field input[type='range']::-moz-range-track { height: 6px; border-radius: 3px; background: var(--border-strong); }
+.calc-field input[type='range']::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--primary); }
+.calc-field input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 20px; height: 20px; margin-top: -7px; border-radius: 50%; border: 2px solid var(--primary);
+  background: var(--bg-elev); box-shadow: var(--shadow-sm); transition: box-shadow 0.14s;
+}
+.calc-field input[type='range']::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--primary); background: var(--bg-elev); }
+.calc-field input[type='range']:active::-webkit-slider-thumb { box-shadow: 0 0 0 7px color-mix(in srgb, var(--primary) 18%, transparent); }
+.calc-field input[type='range']:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 6px; }
+.calc-bill { min-width: 0; padding: 10px 0; }
+.calc-bill .rline { flex-wrap: wrap; row-gap: 0; }
+.calc-bill .rline > :last-child { margin-left: auto; }   /* wrapped on a phone, a sum still ends the line */
+.calc-bill .rtotal { font-size: 1.2rem; }
+@media (max-width: 900px) { .calc { grid-template-columns: minmax(0, 1fr); } .calc-bill { max-width: 420px; width: 100%; } }
+@media (max-width: 480px) { .calc-presets button { padding: 7px 11px; } }
+
+/* the currency switch in the menu sits on the dark sidebar in both themes */
+.console .cur-switch--side {
+  --primary-wash: rgba(61, 196, 143, 0.2);
+  background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.12); box-shadow: none;
+}
+.console .cur-switch--side button { color: #a9b4c4; }
+.console .cur-switch--side button.is-on { color: #7eddb6; }

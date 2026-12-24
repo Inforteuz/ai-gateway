@@ -1,5 +1,5 @@
 import { translateText as tr, useLang as useLocaleRefresh } from '../i18n/index.jsx'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api.js'
 import { useAuth, useSite } from '../auth.js'
@@ -15,10 +15,12 @@ import MediaAlerts from '../components/MediaAlerts.jsx'
 import { useMediaActivity } from '../mediaActivity.js'
 import { CurrencySwitch, LangSwitch, Logo, useLoad } from '../components/ui.jsx'
 import SeasonToggle from '../components/SeasonToggle.jsx'
+import CommandPalette, { SHORTCUT, useQuickSearch } from '../components/CommandPalette.jsx'
+import { navGroups } from '../components/navGroups.jsx'
+import { rolling } from '../components/Rolling.jsx'
 import {
-  IconActivity, IconBell, IconBook, IconChart, IconChevronDown, IconChevronsLeft, IconChevronsRight, IconGauge,
-  IconChat, IconGift, IconHeadset, IconHome, IconInbox, IconKey, IconLayers, IconList, IconLogout, IconMenu, IconMoon, IconReceipt,
-  IconServer, IconSettings, IconSignal, IconSun, IconSunMoon, IconUser, IconShield, IconUsers, IconWallet, IconX, IconZap,
+  IconChevronDown, IconChevronsLeft, IconChevronsRight, IconHome, IconLogout, IconMenu, IconMoon, IconSearch, IconSun,
+  IconSunMoon, IconUser, IconWallet, IconX,
 } from '../components/icons.jsx'
 
 const RAIL_KEY = 'sf-rail'
@@ -125,6 +127,9 @@ export default function Shell() {
   const s = sum.data
   const media = useMediaActivity()
   const themeLabel = t('theme.title', { mode: t(`theme.${mode}`) })
+  const nav = useMemo(() => navGroups({ t, freeMode, isAdmin }), [t, freeMode, isAdmin])
+  const badges = { media: media.unseen.length, support, pending }
+  const [searching, setSearching] = useQuickSearch()
 
   return (
     <div className={`console ${c ? 'is-mini' : ''} ${drawer ? 'is-drawer' : ''}`}>
@@ -139,38 +144,18 @@ export default function Shell() {
           </button>
         </div>
         <nav className="side-nav">
-          <div className="side-group">
-            <SideLink collapsed={c} to="/app" end icon={<IconHome />}>{t('shell.overview')}</SideLink>
-            <SideLink collapsed={c} to="/app/keys" icon={<IconKey />}>{t('shell.keys')}</SideLink>
-            <SideLink collapsed={c} to="/app/playground" badge={media.unseen.length} icon={<IconZap />}>{t('shell.playground')}</SideLink>
-            <SideLink collapsed={c} to="/app/catalog" icon={<IconLayers />}>{t('shell.catalog')}</SideLink>
-            <SideLink collapsed={c} to="/app/status" icon={<IconSignal />}>{tr('Kanal holati')}</SideLink>
-          </div>
-          <div className="side-group">
-            <span className="side-group__t">{tr('Hisob va sarf')}</span>
-            <SideLink collapsed={c} to="/app/usage" icon={<IconReceipt />}>{t('shell.usage')}</SideLink>
-            {!freeMode && <SideLink collapsed={c} to="/app/billing" icon={<IconWallet />}>{t('shell.billing')}</SideLink>}
-            {!freeMode && <SideLink collapsed={c} to="/app/referral" icon={<IconGift />}>{t('shell.referral')}</SideLink>}
-            <SideLink collapsed={c} to="/app/docs" icon={<IconBook />}>{t('shell.docs')}</SideLink>
-            {!isAdmin && <SideLink collapsed={c} to="/app/support" badge={support} icon={<IconHeadset />}>{t('support.nav')}</SideLink>}
-          </div>
-          {isAdmin && (
-            <div className="side-group">
-              <span className="side-group__t">{t('shell.admin')}</span>
-              <SideLink collapsed={c} to="/app/admin" end icon={<IconChart />}>{t('shell.adminStats')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/monitoring" icon={<IconActivity />}>{t('shell.adminMonitoring')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/usage" icon={<IconList />}>{tr("So‘rovlar va tokenlar")}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/instances" icon={<IconServer />}>{t('shell.adminInstances')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/users" icon={<IconUsers />}>{t('shell.adminUsers')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/logins" icon={<IconShield />}>{tr("Kirish tarixi")}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/topups" badge={pending} icon={<IconInbox />}>{t('shell.adminTopups')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/support" badge={support} icon={<IconChat />}>{t('support.adminNav')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/referrals" icon={<IconGift />}>{t('shell.adminReferrals')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/notifications" icon={<IconBell />}>{t('shell.adminNotifications')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/models" icon={<IconGauge />}>{t('shell.adminModels')}</SideLink>
-              <SideLink collapsed={c} to="/app/admin/settings" icon={<IconSettings />}>{t('shell.adminSettings')}</SideLink>
+          <button type="button" className="side-link side-search" onClick={() => setSearching(true)}>
+            <IconSearch />
+            <span className="side-link__text">{tr('Tezkor qidiruv')}</span>
+          </button>
+          {nav.map((g) => (
+            <div className="side-group" key={g.key}>
+              {g.title && <span className="side-group__t">{g.title}</span>}
+              {g.items.map(({ to, end, Icon, label, badge }) => (
+                <SideLink key={to} collapsed={c} to={to} end={end} badge={badges[badge]} icon={<Icon />}>{label}</SideLink>
+              ))}
             </div>
-          )}
+          ))}
         </nav>
         <div className="side-foot">
           <CurrencySwitch className="cur-switch--side" />
@@ -195,10 +180,16 @@ export default function Shell() {
             <IconMenu />
           </button>
           <Link to="/app" className="ctop-brand" aria-label={tr(site.brand_name)}><Logo size={30} /></Link>
+          <button type="button" className="ctop-search" onClick={() => setSearching(true)} aria-keyshortcuts="Meta+K Control+K"
+            title={tr('Tezkor qidiruv')}>
+            <IconSearch />
+            <span>{tr('Qidirish')}</span>
+            <kbd>{SHORTCUT}</kbd>
+          </button>
           <div className="ctop-tools">
             {!freeMode && s && (
               <Link to="/app/billing" className="ctop-balance" title={tr('Hisobdagi mablag‘')}>
-                <IconWallet /> <span>{fmtSom(s.balance)}</span>
+                <IconWallet /> <span>{rolling(fmtSom(s.balance))}</span>
               </Link>
             )}
             <CurrencySwitch className="cur-switch--top" />
@@ -212,6 +203,7 @@ export default function Shell() {
         <SupportAlerts isAdmin={isAdmin} onCount={setSupport} />
         <MediaAlerts />
       </div>
+      {searching && <CommandPalette nav={nav} onClose={() => setSearching(false)} />}
     </div>
   )
 }

@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api.js'
 import FreeQuota from '../components/FreeQuota.jsx'
+import { rolling } from '../components/Rolling.jsx'
 import { useAuth } from '../auth.js'
 import { Empty, ErrorNote, Loading, PageHead, Pager, useLoad } from '../components/ui.jsx'
 import {
@@ -67,7 +68,7 @@ export default function Billing() {
               <div className="hstack" style={{ gap: 18, flexWrap: 'nowrap' }}>
                 <div className="balance-big">
                   <span className="label">{tr("Joriy balansingiz")}</span>
-                  <span className="figure">{fmtSom(s.balance, { unit: false })}<small>{moneyUnit()}</small></span>
+                  <span className="figure">{rolling(fmtSom(s.balance, { unit: false }))}<small>{moneyUnit()}</small></span>
                   {s.held > 0 && <span className="note">{tr("Shundan")} {fmtSom(s.held)} {tr("hozir bajarilayotgan so'rovlar uchun band.")}</span>}
                   {getCurrency() === 'usd' && <span className="note">{tr("Hisob so'mda yuritiladi. Dollar faqat ko'rsatish uchun, Markaziy bank kursi bo'yicha: 1 $ = {v0} so'm.", { v0: fmtNumber(getUsdRate(), 2) })}</span>}
                 </div>
