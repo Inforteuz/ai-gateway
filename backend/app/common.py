@@ -42,6 +42,8 @@ API_ERRORS_EN = {
     # with the model's context window in it, and agent CLIs read that number.
     # authentication and access
     "not_authenticated": "No API key was provided.",
+    "api_key_required": "An API key is required. Send it in the `Authorization: Bearer <key>` "
+                        "or `x-api-key` header.",
     "invalid_api_key": "The API key is not valid.",
     "revoked_api_key": "This API key has been revoked.",
     "account_suspended": "This account is suspended.",

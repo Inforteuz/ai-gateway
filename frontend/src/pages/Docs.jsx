@@ -82,7 +82,7 @@ const ERRORS = [
   ['400', 'face_rejected', "Rasm modeli haqiqiy odamlarni, jumladan taniqli shaxslarni chizmaydi. Tavsifni o'zgartiring. Pul yechilmaydi."],
   ['400', 'context_length_exceeded', "So'rov modelning kontekst chegarasidan oshdi. Suhbat tarixini qisqartiring."],
   ['400', 'unsupported_feature, unsupported_endpoint', "Model bu imkoniyatni (rasm, fayl, vosita) yoki bu endpointni qo'llamaydi."],
-  ['401', 'invalid_api_key, revoked_api_key', "Kalit berilmagan, noto'g'ri yoki bekor qilingan."],
+  ['401', 'api_key_required, invalid_api_key, revoked_api_key', "Kalit berilmagan, noto'g'ri yoki bekor qilingan."],
   ['402', 'insufficient_balance', "Hisobda mablag' yetarli emas. Hisobni to'ldiring yoki max_tokens ni kamaytiring."],
   ['403', 'account_suspended', "Hisob to'xtatilgan."],
   ['404', 'model_not_found', "Bunday model yo'q yoki o'chirilgan. Xato matnida mavjud modellar ro'yxati bor."],

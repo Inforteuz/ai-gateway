@@ -137,6 +137,28 @@ def test_auth_errors(env):
     assert r.status_code == 401 and r.json()["error"]["code"] == "revoked_api_key"
 
 
+def test_missing_key_and_wrong_key_are_told_apart(env):
+    def error(headers, path="/v1/models"):
+        r = env.client.get(path, headers=headers)
+        assert r.status_code == 401
+        body = r.json()["error"]
+        assert body["type"] == "authentication_error"
+        return body["code"], body["message"]
+
+    for headers in ({}, {"Authorization": "Bearer "}, {"Authorization": "Basic YTpi"}, {"x-api-key": ""}):
+        code, message = error(headers)
+        assert code == "api_key_required", headers
+        assert "required" in message and "Authorization: Bearer" in message and "x-api-key" in message
+    # A short or unknown key was sent, so it is wrong, not missing
+    for headers in (bearer("abc"), bearer("sk-sf-" + "x" * 40), {"x-api-key": "sk-sf-" + "x" * 40}):
+        assert error(headers) == ("invalid_api_key", "The API key is not valid."), headers
+    # The Anthropic and Responses shapes carry the same text
+    for path, body in (("/v1/messages", {"model": "m", "max_tokens": 5, "messages": [{"role": "user", "content": "hi"}]}),
+                       ("/v1/responses", {"model": "m", "input": "hi"})):
+        r = env.client.post(path, json=body)
+        assert r.status_code == 401 and "API key is required" in r.json()["error"]["message"], path
+
+
 def test_suspended_user_blocked(env):
     uid = add_user(env, balance_som=1000)
     key, _ = add_key(env, uid)

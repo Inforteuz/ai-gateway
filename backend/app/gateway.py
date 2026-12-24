@@ -54,11 +54,14 @@ def lookup_key(db: Database, request: Request) -> dict:
     if not auth.lower().startswith("bearer ") and request.headers.get("x-api-key"):
         # Anthropic clients (Claude Code, Claude Desktop) send the key in x-api-key
         auth = "Bearer " + request.headers["x-api-key"]
-    if not auth.lower().startswith("bearer ") or len(auth) < 15:
-        raise ApiError(401, "invalid_api_key",
+    # No key at all and a wrong key are different mistakes, so they get different codes: /v1 picks
+    # its English text by code, and one shared code told a caller without a key that it was not valid.
+    sent = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not sent:
+        raise ApiError(401, "api_key_required",
                        "API kalit berilmagan. 'Authorization: Bearer <kalit>' sarlavhasini yuboring.",
                        "authentication_error")
-    row = db.one(_KEY_SQL + " WHERE k.key_hash = ? AND k.kind = 'api'", (security.sha256_hex(auth[7:].strip()),))
+    row = db.one(_KEY_SQL + " WHERE k.key_hash = ? AND k.kind = 'api'", (security.sha256_hex(sent),))
     if row is None:
         raise ApiError(401, "invalid_api_key", "API kalit noto'g'ri.", "authentication_error")
     return _check_key(row)
