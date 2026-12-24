@@ -57,7 +57,7 @@ def _change(db: Database, change) -> dict:
 
 def hide(db: Database, upstream: str, t: int | None = None) -> list[str]:
     """Takes the models drawn by `upstream` off the catalog. Returns the ids that were on it."""
-    if upstream not in catalog.EXT_MEDIA_UPSTREAMS:
+    if upstream not in catalog.PLAN_MEDIA_UPSTREAMS:
         return []
     t = int(time.time()) if t is None else t
     hidden: list[str] = []
@@ -131,7 +131,7 @@ async def check(app, t: int | None = None) -> list[str]:
         return []
     answers = await _plan_answers(app, settings)
     if answers is False:
-        for upstream in sorted(catalog.EXT_MEDIA_UPSTREAMS):
+        for upstream in sorted(catalog.PLAN_MEDIA_UPSTREAMS):
             await run_in_threadpool(hide, db, upstream, t)
 
         def mark(c, state):

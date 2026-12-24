@@ -146,6 +146,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "external_backup_api_key": "",
     # Last reserve for clips (app/video_reserve.py); empty = off. Write-only, never returned.
     "video_reserve_key": "",
+    # The picture model on a free daily allowance (app/image_free.py): account id and key (write-only)
+    "image_free_account": "",
+    "image_free_key": "",
     # Key pool (provider "pool"): an OpenAI-compatible service on the gateway's own
     # Docker network that spreads requests over several upstream API keys. Separate
     # from "external", which the answer verifier (refine) uses.

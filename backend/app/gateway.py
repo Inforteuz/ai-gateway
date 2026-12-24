@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, attribution, abuse, billing, branding, catalog, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -1122,7 +1122,10 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             name = requested_model["display_name"] if model["public_id"] == requested_model["id"] else model["public_id"]
             model["catalog_name"] = name
     ctx["legacy_sunset"] = settings.get("legacy_models_sunset") or ""
-    if model["provider"] == "external" and not ((settings.get("external_base_url") or "").strip() and (settings.get("external_api_key") or "").strip()):
+    if image_free.is_model(model):
+        if not image_free.ready(settings):
+            raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
+    elif model["provider"] == "external" and not ((settings.get("external_base_url") or "").strip() and (settings.get("external_api_key") or "").strip()):
         raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
     if model["provider"] == "cluster" and not (settings.get("cluster_base_url") or "").strip():
         raise ApiError(503, "model_unavailable", "Bu model hozircha mavjud emas.", "server_error")
@@ -1733,9 +1736,16 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             # The external source draws on its own native route; the answer is reshaped into an
             # OpenAI images response and billed per picture like any other (_respond_json).
             try:
-                pictures = await ext_media.generate_image(
-                    client, settings, model["upstream_name"], str(body.get("prompt") or ""),
-                    ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
+                if image_free.is_model(model):
+                    # An open model follows a detailed English description best, like Image Pro's base model
+                    prompt = await prompt_boost.enhance(state, settings, str(body.get("prompt") or ""), prompt_boost.IMAGE_SYSTEM)
+                    pictures = await image_free.generate(
+                        client, settings, model["upstream_name"], prompt,
+                        ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
+                else:
+                    pictures = await ext_media.generate_image(
+                        client, settings, model["upstream_name"], str(body.get("prompt") or ""),
+                        ext_media.image_size(body.get("size")), ext_media.image_count(body.get("n")))
             except ApiError as e:
                 if ext_media.plan_out(e):
                     await run_in_threadpool(media_plan.hide, state.db, model["upstream_name"])

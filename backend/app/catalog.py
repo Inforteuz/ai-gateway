@@ -149,11 +149,15 @@ VERIFICATION_POLICY = {
 # Same set as app/videos.VIDEO_UPSTREAMS (kept here to avoid an import cycle; a test checks they match)
 VIDEO_UPSTREAMS = frozenset({"flow", "flow-pro"})
 # The external source's picture and clip models (same sets as app/ext_media; a test checks).
-EXT_IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
+# The picture model on a free daily allowance (app/image_free.py): an external row with a source and key of its own
+FREE_IMAGE_UPSTREAM = "flux-2-klein-4b"
+EXT_IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro", FREE_IMAGE_UPSTREAM})
 EXT_VIDEO_UPSTREAMS = frozenset({"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"})
 # Clip models that start from the client's picture: first frame or reference (app/ext_media.VIDEO_MEDIA)
 EXT_VIDEO_IMAGE = {"happyhorse-1.1-i2v": "first_frame", "happyhorse-1.1-r2v": "reference"}
 EXT_MEDIA_UPSTREAMS = EXT_IMAGE_UPSTREAMS | EXT_VIDEO_UPSTREAMS
+# Those paid for by the external source's plan: they leave the catalog together when it is used up (app/media_plan.py)
+PLAN_MEDIA_UPSTREAMS = EXT_MEDIA_UPSTREAMS - {FREE_IMAGE_UPSTREAM}
 # Image Pro (app/gateway.py, _execute): image generation only, prompt boosted and result upscaled
 IMAGE_PRO_UPSTREAM = "image-pro"
 

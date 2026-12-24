@@ -45,6 +45,7 @@ export default function Settings() {
       extBase: data.external_base_url || '', extKey: '', extSet: data.external_api_key_set,
       extBackupBase: data.external_backup_base_url || '', extBackupKey: '', extBackupSet: data.external_backup_api_key_set,
       vidKey: '', vidSet: data.video_reserve_key_set,
+      picAccount: data.image_free_account || '', picKey: '', picSet: data.image_free_key_set,
       refModel: data.refiner_model || '', refTimeout: String(data.refine_timeout ?? 25),
       clBase: data.cluster_base_url || '', clKey: '', clSet: data.cluster_api_key_set,
       clFallback: !!data.cluster_fallback_enabled,
@@ -80,6 +81,7 @@ export default function Settings() {
         ...(f.extKey ? { external_api_key: f.extKey } : {}),
         external_backup_base_url: f.extBackupBase, ...(f.extBackupKey ? { external_backup_api_key: f.extBackupKey } : {}),
         ...(f.vidKey ? { video_reserve_key: f.vidKey } : {}),
+        image_free_account: f.picAccount.trim(), ...(f.picKey ? { image_free_key: f.picKey } : {}),
         cluster_base_url: f.clBase, ...(f.clKey ? { cluster_api_key: f.clKey } : {}),
         pool_base_url: f.poolBase, ...(f.poolKey ? { pool_api_key: f.poolKey } : {}), pool_spill_model: f.poolSpill,
         omni_base_url: f.omniBase, ...(f.omniKey ? { omni_api_key: f.omniKey } : {}), ...(f.omniManageKey ? { omni_manage_key: f.omniManageKey } : {}), omni_share: String(f.omniShare || '0'), omni_cover_local: f.omniCoverLocal ? '1' : '0', omni_image_share: String(f.omniImageShare || '0'),
@@ -125,6 +127,10 @@ export default function Settings() {
   }
   const clearVideoKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_video_reserve_key: true }); toast(tr("Kalit o'chirildi")); reload() }
+    catch (err) { toast(err, 'error') }
+  }
+  const clearPictureKey = async () => {
+    try { await _api.put('/portal/admin/settings', { clear_image_free_key: true }); toast(tr("Kalit o'chirildi")); reload() }
     catch (err) { toast(err, 'error') }
   }
   const clearExternalKey = async () => {
@@ -274,6 +280,12 @@ export default function Settings() {
             <label className="field">{tr("Video zaxirasi kaliti")} <PasswordInput autoComplete="off" value={f.vidKey} onChange={set('vidKey')} placeholder={f.vidSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : tr("Kalit")} />
             </label>
             {f.vidSet && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearVideoKey}>{tr("Kalitni o'chirish")}</button></div>}
+            <h3 style={{ marginTop: 18 }}>{tr("Bepul rasm modeli")}</h3>
+            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Kuniga taxminan 60–95 ta rasm. Ikkala maydon to'ldirilib saqlansa, model katalogda paydo bo'ladi; kalit o'chirilsa, katalogdan chiqadi.")}</p>
+            <label className="field">{tr("Akkaunt ID")} <input className="input" autoComplete="off" spellCheck={false} value={f.picAccount} onChange={set('picAccount')} placeholder={tr("32 ta belgi")} /></label>
+            <label className="field" style={{ marginTop: 12 }}>{tr("Rasm modeli kaliti")} <PasswordInput autoComplete="off" value={f.picKey} onChange={set('picKey')} placeholder={f.picSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : tr("Kalit")} />
+            </label>
+            {f.picSet && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearPictureKey}>{tr("Kalitni o'chirish")}</button></div>}
           </div>
 
           <div className="panel">

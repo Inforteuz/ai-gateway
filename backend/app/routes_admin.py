@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, geoip, captcha, fx, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups
+from . import audit, geoip, captcha, fx, image_free, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, client_ip, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -687,6 +687,9 @@ class SettingsIn(BaseModel):
     clear_external_backup_api_key: bool = False
     video_reserve_key: str | None = Field(default=None, max_length=300, pattern=r"^[\x21-\x7e\s]*$")
     clear_video_reserve_key: bool = False
+    image_free_account: str | None = Field(default=None, max_length=64, pattern=r"^\s*([0-9a-fA-F]{32})?\s*$")
+    image_free_key: str | None = Field(default=None, max_length=300, pattern=r"^[\x21-\x7e\s]*$")
+    clear_image_free_key: bool = False
     refiner_model: str | None = Field(default=None, max_length=240)
     refine_timeout: int | None = Field(default=None, ge=3, le=120)
     cluster_base_url: str | None = Field(default=None, max_length=200, pattern=r"^(https?://[^\s]+)?$")
@@ -748,7 +751,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
     cfg = request.app.state.config
     text_keys = ("registration_open", "free_mode", "payment_info", "default_reasoning_effort", "alert_telegram_token", "alert_telegram_chat_id",
                  "last_daily_report", "external_base_url", "external_api_key", "external_backup_base_url",
-                 "external_backup_api_key", "video_reserve_key", "refiner_model",
+                 "external_backup_api_key", "video_reserve_key", "image_free_account", "image_free_key", "refiner_model",
                  "cluster_base_url", "cluster_api_key", "pool_base_url", "pool_api_key", "omni_base_url", "omni_api_key", "omni_manage_key",
                  "site_base_url", "google_client_id", "google_client_secret",
                  "telegram_login_token", "telegram_login_bot", "telegram_login_enabled",
@@ -766,6 +769,8 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "external_backup_base_url": s.get("external_backup_base_url", ""),
             "external_backup_api_key_set": bool(s.get("external_backup_api_key")),
             "video_reserve_key_set": bool(s.get("video_reserve_key")),
+            "image_free_account": s.get("image_free_account", ""),
+            "image_free_key_set": bool(s.get("image_free_key")),
             "cluster_base_url": s.get("cluster_base_url", ""),
             "cluster_api_key_set": bool(s.get("cluster_api_key")),
             "pool_base_url": s.get("pool_base_url", ""),
@@ -838,6 +843,14 @@ def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin
         changes["video_reserve_key"] = changes["video_reserve_key"].strip()
         if not changes["video_reserve_key"]:
             changes.pop("video_reserve_key")     # an empty field must not erase the stored key
+    if "image_free_account" in changes:
+        changes["image_free_account"] = changes["image_free_account"].strip().lower()
+    if changes.pop("clear_image_free_key", False):
+        changes["image_free_key"] = ""
+    elif "image_free_key" in changes:
+        changes["image_free_key"] = changes["image_free_key"].strip()
+        if not changes["image_free_key"]:
+            changes.pop("image_free_key")
     if changes.pop("clear_cluster_api_key", False):
         changes["cluster_api_key"] = ""
     if changes.pop("clear_pool_api_key", False):
@@ -908,6 +921,8 @@ def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin
         raise ApiError(400, "invalid_limits", "Standart max_tokens yuqori chegaradan oshmasligi kerak.")
     for k, v in changes.items():
         db.set_setting(k, "1" if v is True else "0" if v is False else str(v))
+    if changes.keys() & {"image_free_account", "image_free_key"}:
+        image_free.sync(db)
     if changes:
         # Names only: values include upstream addresses and keys
         audit.record(db, admin=dict(admin), action="settings_update", target="settings", ok=True,

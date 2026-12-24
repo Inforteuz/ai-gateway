@@ -28,11 +28,12 @@ from fastapi.concurrency import run_in_threadpool
 
 from cluster.attachments import AttachmentError, _fetch_public
 
+from . import catalog
 from .common import ApiError
 
 log = logging.getLogger("gateway.ext_media")
 
-IMAGE_UPSTREAMS = frozenset({"wan2.7-image", "wan2.7-image-pro", "qwen-image-3.0-pro"})
+IMAGE_UPSTREAMS = catalog.EXT_IMAGE_UPSTREAMS
 VIDEO_UPSTREAMS = frozenset({"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"})
 # Clip models that start from the client's picture (`input_reference` on /v1/videos), as the
 # native `input.media` item they need: i2v animates it as the first frame, r2v keeps its subject
