@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 import re
 from typing import Optional
 
@@ -62,9 +63,6 @@ _TEMP_STATE_JS = """(() => {
 
 
 class GeminiAdapter(BaseAIAdapter):
-    # MEASURED 2026-12-24: behind the Flow tab of the same browser the send button and the
-    # temporary chat button take no click: a request lost 26 s on it, then failed.
-    NEEDS_FRONT = True
     IMAGE_DONE_RELIABLE = True
     # The input field truncates everything beyond 32 000 characters (MEASURED) — the pool
     # fits long requests to this limit with compose.fit_prompt.
@@ -385,7 +383,30 @@ class GeminiAdapter(BaseAIAdapter):
             return True
         return bool(await cdp.evaluate(ws, _LOGGED_OUT_JS, timeout=5))
 
+    QUESTION_WAIT = 4.0
+
     async def send_prompt(self, ws, prompt_text: str) -> bool:
+        """Sends the text and makes sure the page kept it.
+
+        MEASURED 2026-12-24 (#1): a page open for hours took the text, showed the stop button for
+        3 s and dropped the message: no question, no answer, no error, no request to Google. The
+        request then waited 30 s for an answer. One full load cured the page (answer in 2 s). A
+        kept question shows within 0.5 s on all five accounts. The page is loaded afresh here, and
+        the request goes to another worker: its attachments and effort are gone from this page.
+        """
+        if not await self._type_and_send(ws, prompt_text):
+            return False
+        shown = f"document.querySelectorAll({json.dumps(GEMINI_QUESTION + ', ' + GEMINI_ANSWER)}).length > 0"
+        deadline = time.monotonic() + self.QUESTION_WAIT
+        while not await cdp.evaluate(ws, shown, timeout=5):
+            if time.monotonic() > deadline:
+                log.warning("gemini: the page dropped the message — loading it afresh")
+                await self.goto(ws, GEMINI_HOME)
+                raise RuntimeError("gemini: the page dropped the message")
+            await asyncio.sleep(0.2)
+        return True
+
+    async def _type_and_send(self, ws, prompt_text: str) -> bool:
         """Types the text into the Quill editor and sends it.
 
         MEASURED (agent CLI): on a large request such as a 12k-character system prompt +

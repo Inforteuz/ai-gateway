@@ -15,33 +15,63 @@ from cluster.adapters import venice_adapter as va
 from cluster.adapters.gemini_adapter import GeminiAdapter
 
 
-# --- the tab must be in front --------------------------------------------------------------------
+# --- a covered tab must still draw and take clicks ------------------------------------------------
 
-def _front(monkeypatch, states):
+@pytest.mark.parametrize("supported", [True, False])
+def test_every_connection_makes_its_tab_act_as_the_visible_one(monkeypatch, supported):
     calls = []
 
-    async def evaluate(ws, js, timeout=20.0, await_promise=False):
-        return states.pop(0) if len(states) > 1 else states[0]
+    async def connect(url, **kw):
+        return "ws:" + url
 
     async def call(ws, method, params=None, timeout=20.0):
-        calls.append(method)
+        calls.append((ws, method, params))
+        if not supported:
+            raise RuntimeError("not implemented")
 
-    monkeypatch.setattr(ba.cdp, "evaluate", evaluate)
-    monkeypatch.setattr(ba.cdp, "call", call)
-    return calls
-
-
-def test_a_covered_gemini_tab_is_brought_to_the_front(monkeypatch):
-    calls = _front(monkeypatch, ["hidden", True])
-    assert asyncio.run(GeminiAdapter().ensure_front(None)) is True
-    assert calls == ["Page.bringToFront"]
+    monkeypatch.setattr(pool_mod.websockets, "connect", connect)
+    monkeypatch.setattr(pool_mod.cdp, "call", call)
+    assert asyncio.run(pool_mod._open_tab("tab", 5)) == "ws:tab"       # optional: never fails a request
+    assert calls == [("ws:tab", "Emulation.setFocusEmulationEnabled", {"enabled": True})]
 
 
-def test_a_visible_tab_and_other_providers_are_left_alone(monkeypatch):
-    calls = _front(monkeypatch, ["visible"])
-    assert asyncio.run(GeminiAdapter().ensure_front(None)) is True
-    assert asyncio.run(va.VeniceAdapter().ensure_front(None)) is True      # two Qwen tabs would fight over it
-    assert calls == []
+@pytest.mark.parametrize("text,clean", [
+    ("Here:\nPython\n```python\nprint(1)\n```\ndone", "Here:\n```python\nprint(1)\n```\ndone"),
+    ("```python\nprint(1)\n```", "```python\nprint(1)\n```"),
+    ("Use Go\n```python\nprint(1)\n```", "Use Go\n```python\nprint(1)\n```"),
+    ("```sh\nif x\nfi\n```\nbash\n```bash\nls\n```", "```sh\nif x\nfi\n```\n```bash\nls\n```"),
+])
+def test_the_header_above_a_code_block_is_not_part_of_the_answer(text, clean):
+    assert ba.drop_code_headers(text) == clean
+
+
+# --- Gemini: a page that takes the text and drops it ----------------------------------------------
+
+@pytest.mark.parametrize("kept", [True, False])
+def test_a_message_dropped_by_the_page_does_not_wait_for_an_answer(monkeypatch, kept):
+    from cluster.adapters import gemini_adapter as ga
+    adapter, loads = ga.GeminiAdapter(), []
+
+    async def typed(ws, text):
+        return True
+
+    async def goto(ws, url, **kw):
+        loads.append(url)
+
+    async def evaluate(ws, js, **kw):
+        return kept
+
+    monkeypatch.setattr(adapter, "_type_and_send", typed)
+    monkeypatch.setattr(adapter, "goto", goto)
+    monkeypatch.setattr(ga.cdp, "evaluate", evaluate)
+    monkeypatch.setattr(ga.GeminiAdapter, "QUESTION_WAIT", 0.0)
+    if kept:
+        assert asyncio.run(adapter.send_prompt(None, "hello")) is True
+        assert loads == []
+    else:
+        with pytest.raises(RuntimeError, match="dropped"):
+            asyncio.run(adapter.send_prompt(None, "hello"))
+        assert loads == [ga.GEMINI_HOME]          # the next request finds a fresh page
 
 
 # --- a page that still shows a conversation -------------------------------------------------------

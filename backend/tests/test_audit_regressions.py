@@ -210,6 +210,30 @@ def test_single_worker_serves_parallel_requests_in_fifo_order(queue_cfg):
     assert [r[0] for r in res] == ["ok:p0", "ok:p1", "ok:p2"] and order == ["p0", "p1", "p2"]
 
 
+def test_a_later_request_does_not_overtake_a_waiting_one(queue_cfg, monkeypatch):
+    # 2026-12-24: every waiter polls on its own; on a loaded machine the later one polled first
+    order: list[str] = []
+    bal = _bal(_Worker(log=order))
+    real = asyncio.sleep
+
+    async def sleep(seconds, *a):
+        slow = asyncio.current_task().get_name() == "p1" and 0.02 < seconds <= 0.05
+        await real(0.33 if slow else seconds, *a)
+
+    monkeypatch.setattr(B.asyncio, "sleep", sleep)
+
+    async def run():
+        tasks = []
+        for i in range(3):
+            tasks.append(asyncio.create_task(bal.execute(f"p{i}", "qwen", timeout_per_worker=5), name=f"p{i}"))
+            await real(0.01)
+        await asyncio.gather(*tasks)
+
+    asyncio.run(run())
+    assert order == ["p0", "p1", "p2"]
+    assert not any(bal._waiting_line.values())
+
+
 def test_queue_full_is_explicit_503(queue_cfg, monkeypatch):
     monkeypatch.setattr(cfg, "QUEUE_MAX_WAITING", 1)
     bal = _bal(_Worker(delay=0.5))

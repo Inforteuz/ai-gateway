@@ -118,6 +118,8 @@ class ClusterBalancer:
         self.metrics = metrics.get()
         # Requests waiting in each model's queue (for the QueueFull limit)
         self._waiting: dict[str, int] = {}
+        # The same requests in arrival order: each entry lists the tabs that request could take now
+        self._waiting_line: dict[str, list] = {}
 
     def pick_candidates(self, requested_model: Optional[str] = "auto",
                         require: Sequence[str] = ()) -> List[WorkerTab]:
@@ -488,12 +490,26 @@ class ClusterBalancer:
                     # A tab busy only preparing a clean chat for "the next request" is held for
                     # this one: stop the preparation, the request checks the page itself.
                     self._stop_prewarm(candidates)
-                    while time.monotonic() < queue_deadline:
-                        await asyncio.sleep(min(0.05, max(0, queue_deadline - time.monotonic())))
-                        ready = [w for w in untried(requested_model) if not _is_busy(w)]
-                        if ready:
-                            worker = ready[0]
-                            break
+
+                    def ready() -> list:
+                        return [w for w in untried(requested_model) if not _is_busy(w)]
+
+                    # Oldest first: every waiter polls on its own, so on a loaded machine a later
+                    # request could take the tab before an earlier one (seen 2026-12-24). A tab is
+                    # left to an earlier waiter only when that one can use it.
+                    line = self._waiting_line.setdefault(requested_model, [])
+                    line.append(ready)
+                    try:
+                        while time.monotonic() < queue_deadline:
+                            await asyncio.sleep(min(0.05, max(0, queue_deadline - time.monotonic())))
+                            mine = ready()
+                            if mine:
+                                theirs = {id(w) for earlier in line[:line.index(ready)] for w in earlier()}
+                                worker = next((w for w in mine if id(w) not in theirs), None)
+                                if worker is not None:
+                                    break
+                    finally:
+                        line.remove(ready)
                 if worker is None:
                     break
             # Same step as the pick, no await in between: see WorkerTab.claim

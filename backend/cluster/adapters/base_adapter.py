@@ -145,6 +145,10 @@ READ_TEXT_JS = r"""
                 lang = lang || head;
                 lines = lines.slice(1);
             }
+            // Gemini's second layout names the language on the scroll area around the code
+            const area = !lang && pre.closest('[role="region"][aria-label]');
+            const named = area ? (area.getAttribute('aria-label') || '').trim() : '';
+            if (LANG.test(named)) lang = named.toLowerCase();
             // A run of consecutive line numbers (1, 2, 3, ...)
             let n = 1;
             while (lines.length && lines[0].trim() === String(n)) {
@@ -262,6 +266,27 @@ PAGE_NOTICE_JS = r"""
   return null;
 })()
 """
+
+
+def drop_code_headers(text: str) -> str:
+    """Removes the page's own language header when it was read as a line above the code block.
+
+    MEASURED 2026-12-24 (Gemini, Venice): the answer came as "Python", then "```python": the
+    header of the code block is a separate element that the reader does not hide.
+    """
+    if "```" not in text:
+        return text
+    out: list[str] = []
+    in_code = False
+    for line in text.split("\n"):
+        mark = line.strip()
+        if mark.startswith("```"):
+            lang = mark[3:].strip().lower()
+            if not in_code and lang and out and out[-1].strip().lower() == lang:
+                out.pop()
+            in_code = not in_code
+        out.append(line)
+    return "\n".join(out)
 
 
 class BaseAIAdapter(ABC):
@@ -393,22 +418,6 @@ class BaseAIAdapter(ABC):
         'button[aria-label^="Remove" i], button[aria-label*="remove file" i], '
         '[class*="composer-attachment" i] button, button.close-button'
     )
-
-    # Does the page need to be the visible tab of its browser to take clicks?
-    NEEDS_FRONT = False
-
-    async def ensure_front(self, ws, timeout: float = 3.0) -> bool:
-        """Puts this tab in front when another one covers it. One quick read when it already is."""
-        if not self.NEEDS_FRONT:
-            return True
-        try:
-            if await cdp.evaluate(ws, "document.visibilityState", timeout=5) == "visible":
-                return True
-            await cdp.call(ws, "Page.bringToFront", timeout=5)
-            return await self.wait_until(ws, "document.visibilityState === 'visible'", timeout, interval=0.1)
-        except Exception as e:
-            log.debug("%s: could not bring the tab to the front: %s", self.name, type(e).__name__)
-            return False
 
     async def dismiss_overlays(self, ws) -> int:
         """Closes modal/overlay layers covering the page.
@@ -1097,4 +1106,4 @@ class BaseAIAdapter(ABC):
         # Strip zero-width spaces and other marker characters
         for ch in ("​", "‌", "‍", "﻿"):
             text = text.replace(ch, "")
-        return text.strip()
+        return drop_code_headers(text.strip())

@@ -200,11 +200,22 @@ async def read_notice(adapter, ws, previous: Optional[Dict[str, Any]] = None) ->
         return previous
 
 
-async def _to_front(adapter, ws) -> None:
-    """Uncovers the tab for a provider whose page needs it (BaseAIAdapter.ensure_front)."""
-    front = getattr(adapter, "ensure_front", None)
-    if front is not None:
-        await front(ws)
+async def _open_tab(url: str, open_timeout: float):
+    """A CDP connection to a tab that behaves as the visible one while it is open.
+
+    MEASURED 2026-12-24: only one tab of a browser window is visible, and Chrome draws no frames
+    for the others. Qwen's second tab could not send at all (four methods, twice: ~22 s lost, then
+    another account), and Gemini behind a Flow tab took no clicks. With focus emulation (what
+    Playwright does for every page) the covered tab reports itself visible and draws; all five
+    Gemini accounts sent in ~1 s with Flow in front. No tab has to be brought forward, so two tabs
+    of one browser do not fight for the front. Chrome ends it together with the connection.
+    """
+    ws = await websockets.connect(url, ping_interval=None, open_timeout=open_timeout, max_size=CDP_MAX_MESSAGE)
+    try:
+        await cdp.call(ws, "Emulation.setFocusEmulationEnabled", {"enabled": True}, timeout=3)
+    except Exception as e:
+        log.debug("focus emulation not available: %s", type(e).__name__)
+    return ws
 
 
 class WorkerTab:
@@ -540,9 +551,7 @@ class WorkerTab:
         restores operation without waiting for a full rescan.
         """
         try:
-            return await websockets.connect(self.ws_url, ping_interval=None,
-                                            open_timeout=open_timeout,
-                                            max_size=CDP_MAX_MESSAGE)
+            return await _open_tab(self.ws_url, open_timeout)
         except Exception:
             fresh = await asyncio.get_event_loop().run_in_executor(None, self._lookup_ws_url)
             if not fresh or fresh == self.ws_url:
@@ -551,9 +560,7 @@ class WorkerTab:
             self.ws_url = fresh
             self._effort_cache_key = None
             self._effort_cache_value = None
-            return await websockets.connect(fresh, ping_interval=None,
-                                            open_timeout=open_timeout,
-                                            max_size=CDP_MAX_MESSAGE)
+            return await _open_tab(fresh, open_timeout)
 
     async def _reset_phase(self, for_images: bool = False) -> None:
         """New-chat phase, on its own CDP connection.
@@ -565,7 +572,6 @@ class WorkerTab:
         """
         try:
             async with await self.connect() as ws:
-                await _to_front(self.adapter, ws)
                 if for_images:
                     # Image mode menus can require a foreground tab. Serialize
                     # just setup within an account so parallel image requests
@@ -833,7 +839,6 @@ class WorkerTab:
         # Phase 2: prompt + answer, on a fresh, stable connection
         async with await self.connect() as ws:
             # The page may still be loading: wait for the input field
-            await _to_front(self.adapter, ws)
             await self.adapter.wait_for_input(ws, timeout=15)
             if not warm and not want_images:
                 await self._require_clean_chat(ws)
