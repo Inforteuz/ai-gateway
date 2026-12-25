@@ -36,7 +36,7 @@ def source(env, setup, monkeypatch):  # noqa: F811
     def refusal(key):
         code = fail.get(key)
         return JSONResponse({"detail": {"code": code, "message": "no"}},
-                            status_code=402 if code == "paid_plan_required" else 401) if code else None
+                            status_code={"paid_plan_required": 402, "concurrent_limit_exceeded": 429}.get(code, 401)) if code else None
 
     @api.get("/v2/voices")
     async def voices(request: Request):
@@ -136,6 +136,25 @@ def test_a_free_account_speaks_with_a_stock_voice_and_makes_no_music(env, setup,
     assert [t["kind"] for t in mixing[0]["audio"]] == ["voice"] and "without its music" in note
 
 
+def test_the_music_is_longer_than_the_clip(env, setup, source, mixing):  # noqa: F811
+    calls, _ = source
+    _render(env, setup, seconds=8, music="calm")
+    assert calls[0][3] == 13_000 and "no fade out" in calls[0][2]      # it fades by itself in its last 3-4 s
+
+
+def test_a_busy_account_is_asked_again(env, setup, source, mixing, monkeypatch):  # noqa: F811
+    calls, fail = source
+    waits = []
+
+    async def sleep(s):
+        waits.append(s)
+        fail.clear()
+    monkeypatch.setattr(voice, "_pause", sleep)
+    fail[K1] = "concurrent_limit_exceeded"
+    assert "without its" not in _render(env, setup, voiceover=[{"at": 0, "text": "bir"}])
+    assert waits == [voice.BUSY_WAITS[0]] and {c[0] for c in calls} == {K1}
+
+
 def test_a_failed_source_still_gives_the_picture(env, setup, source, mixing):  # noqa: F811
     _, fail = source
     fail[K1] = fail[K2] = "invalid_api_key"
@@ -210,8 +229,8 @@ def test_the_renderer_checks_and_mixes_the_tracks():
     job = r.parse({"html": "<p>x</p>", "audio": [{"kind": "voice", "at": 1.5, "mp3": b64}, {"kind": "music", "at": 0, "mp3": b64}]})
     assert [t["data"] for t in job["audio"]] == [b"mp3", b"mp3"] and r.parse({"html": "x"})["audio"] == []
     graph = r.audio_filter(job["audio"], 6)
-    assert "adelay=1500:all=1[a1]" in graph and "volume=0.18" in graph and "amix=inputs=2" in graph
-    assert "volume=0.6" in r.audio_filter(job["audio"][1:], 6)
+    assert "adelay=1500:all=1[a1]" in graph and "loudnorm=I=-29" in graph and "amix=inputs=2" in graph
+    assert "loudnorm=I=-17" in r.audio_filter(job["audio"][1:], 6)
     for bad in ("x", [5], [{"kind": "voice", "at": 1, "mp3": "%%"}], [{"kind": "x", "at": 1, "mp3": b64}],
                 [{"kind": "voice", "at": 99, "mp3": b64}], [{"kind": "voice", "at": 0, "mp3": b64}] * 17):
         with pytest.raises(r.RenderError):

@@ -142,7 +142,9 @@ def audio_filter(tracks: list[dict], seconds: float) -> str:
         chain = f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
         if t["kind"] == "music":
             out_at = max(0.0, seconds - 1.5)
-            chain += (f",atrim=0:{seconds:.3f},volume={0.18 if spoken else 0.6},afade=t=in:d=0.4,"
+            # One loudness whatever the track: some came out 10 dB quieter than others
+            chain += (f",atrim=0:{seconds:.3f},loudnorm=I={-29 if spoken else -17}:TP=-2:LRA=7,aresample=44100,"
+                      f"afade=t=in:d=0.4,"
                       f"afade=t=out:st={out_at:.3f}:d={min(1.5, seconds):.3f}")
         chain += f",adelay={round(t['at'] * 1000)}:all=1[a{i}]"
         parts.append(chain)

@@ -26,8 +26,11 @@ FORMAT, BYTES_PER_SECOND = "mp3_44100_128", 16_000      # constant bit rate: the
 MAX_LINES = 12
 MAX_CHARS = 600                     # of narration in one video; 30 s hold about 360
 AT_ONCE = 3                         # requests in flight for one video (the accounts' own limit is low)
+BUSY_WAITS = (1.5, 3.0, 5.0)        # the account's few parallel requests are taken: ask again after these
+MUSIC_TAIL = 5.0                    # a track fades out by itself in its last 3-4 s; the clip must end before that
 KEY_REST = 1800.0                   # a key without credit, or refused
 VOICES_FOR = 3600.0
+STEADY = "Instrumental, no vocals. Steady background loop at an even level, no slow intro, no ending, no fade out."
 CACHE_FOR, CACHE_MAX = 1800.0, 64   # a page fixed and rendered again does not pay for the same sound twice
 _KEY = re.compile(r"sk_[0-9a-f]{40,64}")
 
@@ -35,6 +38,9 @@ _rest: dict[str, float] = {}
 _stock_only: set[str] = set()       # keys whose plan refuses library voices
 _voices: dict[str, tuple[float, list[dict]]] = {}
 _cache: dict[tuple, tuple[float, bytes]] = {}
+
+
+_pause = asyncio.sleep             # replaced in tests
 
 
 class VoiceError(RuntimeError):
@@ -85,10 +91,14 @@ async def _ask(client: httpx.AsyncClient, key: str, path: str, body: dict, diges
     hit = _cache.get(digest)
     if hit and time.monotonic() - hit[0] < CACHE_FOR:
         return hit[1]
-    try:
-        resp = await client.post(path, json=body, headers={"xi-api-key": key}, params={"output_format": FORMAT})
-    except httpx.HTTPError as e:
-        raise VoiceError(type(e).__name__) from None
+    for wait in (*BUSY_WAITS, None):
+        try:
+            resp = await client.post(path, json=body, headers={"xi-api-key": key}, params={"output_format": FORMAT})
+        except httpx.HTTPError as e:
+            raise VoiceError(type(e).__name__) from None
+        if resp.status_code != 429 or wait is None or _code(resp) == "quota_exceeded":
+            break
+        await _pause(wait)
     if resp.status_code == 200 and resp.content:
         return _remember(digest, resp.content)
     code = _code(resp)
@@ -159,16 +169,17 @@ async def narrate(settings: dict, lines: list[str], *, gender: str = "female", l
 
 
 async def music(settings: dict, prompt: str, seconds: float) -> bytes:
-    """An instrumental track a little longer than the clip: a track ends quietly, and the renderer fades it out."""
+    """An instrumental track longer than the clip, which the renderer cuts and fades out. Asked for exactly as
+    long as the clip, the music was gone 3 s before the end (first Codex video, 2026-12-26)."""
     last = "no key"
-    length = int((max(seconds, 5.0) + 2.0) * 1000)
+    length = int((max(seconds, 5.0) + MUSIC_TAIL) * 1000)
     async with _http() as client:
         for key in _usable(settings):
             if _id(key) in _stock_only:
                 last = "paid_plan_required"
                 continue
             try:
-                return await _ask(client, key, "/v1/music", {"prompt": f"{prompt}. Instrumental, no vocals.",
+                return await _ask(client, key, "/v1/music", {"prompt": f"{prompt}. {STEADY}",
                                                              "music_length_ms": length}, ("music", prompt, length))
             except VoiceError as e:
                 last = str(e)
