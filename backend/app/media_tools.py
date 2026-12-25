@@ -9,7 +9,8 @@ model two functions and runs them itself (app/gateway.py, _tool_turns), as it do
 - generate_video: an AI clip from the video model (Flow/Veo, `chat_video_model`), queued like
   POST /v1/videos and billed the same, one clip per call.
 - render_motion_video: an animated HTML page the model writes, recorded to MP4 by the isolated
-  renderer (docker/motion, `motion_base_url`). Free.
+  renderer (docker/motion, `motion_base_url`). Free. Narration and music go under it while the
+  speech accounts are set (`voice_keys`, app/voice.py); without them, or when they fail, it is silent.
 - generate_image: only for Codex (it sends OpenAI's hosted `image_generation` tool) when the user
   asks for a picture: `chat_image_model` draws it, billed as /v1/images/generations, and the
   picture goes back as the `image_generation_call` item OpenAI's API returns (app/gateway.py).
@@ -20,6 +21,7 @@ Either result goes back to the model as a link that opens without an API key
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -30,7 +32,7 @@ import uuid
 import httpx
 from fastapi.concurrency import run_in_threadpool
 
-from . import videos
+from . import videos, voice
 from .common import ApiError
 from .db import now
 
@@ -58,6 +60,8 @@ MOTION_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (1080, 1080)}
 RENDERER_REST = 120.0
 _renderer_rests_until = 0.0
 MAX_HTML = 400_000
+MAX_FRAMES = 900           # the renderer's own limit
+VOICE_TAIL = 0.5           # seconds of picture after the last word
 MAX_CLIP_BYTES = 80_000_000
 DEFAULT_HOURLY_RENDERS = 30   # motion videos per account per hour (setting motion_hourly_limit)
 SCAN_TURNS = 2            # the ask, and one short reply after it ("ha, qil")
@@ -133,7 +137,27 @@ def offer(db, chat: dict, body: dict | None = None) -> dict | None:
     video = video_ask and _model_ready(db, s.get("chat_video_model") or DEFAULT_VIDEO_MODEL)
     motion = video_ask and bool((s.get("motion_base_url") or "").strip()) and not _renderer_rests()
     image = image_ask and _model_ready(db, s.get("chat_image_model") or DEFAULT_IMAGE_MODEL, video=False)
-    return {"video": video, "motion": motion, "image": image} if video or motion or image else None
+    if not (video or motion or image):
+        return None
+    return {"video": video, "motion": motion, "image": image, "sound": motion and voice.ready(s)}
+
+
+# Shown only while a speech account can answer, so a model never promises sound it cannot give
+_SOUND_NOTE = (
+    " The page itself is recorded without sound: add sound with `music` and `voiceover`. Give the video sound unless "
+    "the user wants it silent: music by default, and a voiceover when the video explains, presents or tells something. "
+    "Write the voiceover in the user's language, start each line when its scene appears, and count about 12 characters "
+    "a second so that it fits; a video shorter than its voiceover is made longer (30 seconds at most).")
+_SOUND_PARAMS = {
+    "music": {"type": "string", "description": "Background music in English: mood, genre, instruments, tempo. "
+                                               "Do not name artists or songs. Leave out for none."},
+    "voiceover": {"type": "array", "maxItems": voice.MAX_LINES, "description": "The narrator's lines, in order.",
+                  "items": {"type": "object", "properties": {
+                      "at": {"type": "number", "description": "Second of the video at which the line starts."},
+                      "text": {"type": "string", "description": "The words to speak, numbers written out."}},
+                      "required": ["at", "text"]}},
+    "voice": {"type": "string", "enum": ["female", "male"], "description": "The narrator (default female)."},
+    "voice_language": {"type": "string", "description": "Two-letter language code of the voiceover: uz, ru, en..."}}
 
 
 def functions(media: dict, uses: dict) -> list[dict]:
@@ -166,8 +190,10 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 "Animations API, requestAnimationFrame/canvas or GSAP. Libraries may load only from "
                 "cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com, fonts from Google Fonts; nothing else is "
                 "reachable. Fill exactly the viewport (no scrolling), start the animation on load, no clicks. "
-                "Returns a download link that works for 24 hours, or the page's errors so you can fix and retry. Free."),
+                "Returns a download link that works for 24 hours, or the page's errors so you can fix and retry. Free."
+                + (_SOUND_NOTE if media.get("sound") else "")),
             "parameters": {"type": "object", "properties": {
+                **(_SOUND_PARAMS if media.get("sound") else {}),
                 "html": {"type": "string", "description": "The complete HTML document."},
                 "seconds": {"type": "number", "description": "Length, 1 to 30 (default 6)."},
                 "aspect_ratio": {"type": "string", "enum": list(MOTION_SIZES), "description": "16:9 (default), 9:16 or 1:1"},
@@ -275,6 +301,58 @@ async def _generate_video(state, key: dict, ip: str | None, args: dict) -> tuple
             f"a little later."), job_id
 
 
+def _lines(args: dict) -> list[tuple[float, str]]:
+    """The voiceover as (second, words); a bare string or a malformed line is read as well as it can be."""
+    given = args.get("voiceover")
+    given = [given] if isinstance(given, (str, dict)) else given if isinstance(given, list) else []
+    out = []
+    for line in given:
+        at, text = (line.get("at"), line.get("text")) if isinstance(line, dict) else (0, line)
+        if not isinstance(text, str) or not text.strip():
+            continue
+        try:
+            at = min(max(float(at or 0), 0.0), 30.0)
+        except (TypeError, ValueError):
+            at = 0.0
+        out.append((at if at == at else 0.0, text.strip()))
+    return out
+
+
+async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> tuple[list[dict], float, list[str]]:
+    """(tracks for the renderer, the clip's length, what is missing). Raises ValueError with a message for the
+    model when its voiceover cannot fit. A source that fails leaves the clip without that sound, not undone."""
+    lines, tune = _lines(args), str(args.get("music") or "").strip()[:400]
+    if not lines and not tune:
+        return [], seconds, []
+    if not voice.ready(settings):
+        return [], seconds, ["sound"]
+    if len(lines) > voice.MAX_LINES or sum(len(t) for _, t in lines) > voice.MAX_CHARS:
+        raise ValueError(f"the voiceover is too long: at most {voice.MAX_LINES} lines and {voice.MAX_CHARS} "
+                         "characters in all (about 360 characters fill 30 seconds)")
+    tracks, missing = [], []
+    if lines:
+        language = str(args.get("voice_language") or "").strip().lower()[:2]
+        try:
+            spoken = await voice.narrate(settings, [t for _, t in lines], language=language if language.isalpha() else "",
+                                         gender="male" if args.get("voice") == "male" else "female")
+        except voice.VoiceError:
+            missing.append("voiceover")
+        else:
+            placed, end = voice.lay_out([(at, s) for (at, _), s in zip(lines, spoken)])
+            if end > longest:
+                raise ValueError(f"the voiceover ends at {end:.1f} s, past the {longest:g} s the video can last. "
+                                 "Shorten it or start the lines earlier")
+            seconds = max(seconds, min(longest, round(end + VOICE_TAIL, 1)))
+            tracks += [{"kind": "voice", "at": at, "mp3": base64.b64encode(s).decode()} for at, s in placed]
+    if tune:
+        try:
+            tracks.append({"kind": "music", "at": 0,
+                           "mp3": base64.b64encode(await voice.music(settings, tune, seconds)).decode()})
+        except voice.VoiceError:
+            missing.append("music")
+    return tracks, seconds, missing
+
+
 async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
     global _renderer_rests_until
     html = args.get("html")
@@ -301,9 +379,13 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
                 "Tell the user to try again later."), None
     t0 = time.monotonic()
     try:
+        tracks, seconds, missing = await _sound(settings, args, seconds, max(seconds, min(30.0, MAX_FRAMES / fps)))
+    except ValueError as e:
+        return f"Error: {e}, and call again.", None
+    try:
         async with _http() as client:
-            resp = await client.post(f"{base}/render", json={"html": html, "seconds": seconds, "fps": fps,
-                                                             "width": width, "height": height})
+            resp = await client.post(f"{base}/render", json={"html": html, "seconds": seconds, "fps": fps, "width": width,
+                                                             "height": height, **({"audio": tracks} if tracks else {})})
     except httpx.HTTPError as e:
         log.warning("motion render failed: %s", type(e).__name__)
         _renderer_rests_until = time.monotonic() + RENDERER_REST
@@ -328,14 +410,17 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         owner=state.instance_id, ip=ip, latency_ms=int((time.monotonic() - t0) * 1000))
     if not done:
         return "Error: the video could not be saved.", None
-    note = ""
+    if tracks and resp.headers.get("x-audio") != "ok":
+        missing = ["sound"]
+    note = (f"\nThe video was made without its {' and '.join(missing)}: that is not available right now. Tell the "
+            "user, and do not render it again for this.") if missing else ""
     try:
         errors = json.loads(resp.headers.get("x-console-errors") or "[]")
     except ValueError:
         errors = []
     errors = [e for e in errors if "ERR_BLOCKED_BY_CLIENT" not in str(e)]
     if errors:
-        note = ("\nThe page logged errors while recording, and the video was still made. Tell the user only if "
+        note += ("\nThe page logged errors while recording, and the video was still made. Tell the user only if "
                 "they matter: " + "; ".join(str(e) for e in errors[:3]))
     return _ready(videos.media_link(job_id, done["completed_at"] or now()), "motion video") + note, job_id
 

@@ -7,7 +7,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, EmailStr, Field
 
-from . import audit, geoip, captcha, fx, image_free, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups, video_reserve
+from . import audit, geoip, captcha, fx, image_free, login_guard, mailer, model_gate, password_reset, paybot, security, topup_telegram, topups, video_reserve, voice
 from .billing import BillingError, TASHKENT, credit, month_start_ts
 from .common import ApiError, client_ip, create_user, csrf_guard, get_db, require_admin
 from .db import Database, now
@@ -687,6 +687,8 @@ class SettingsIn(BaseModel):
     clear_external_backup_api_key: bool = False
     video_reserve_key: str | None = Field(default=None, max_length=300, pattern=r"^[\x21-\x7e\s]*$")
     clear_video_reserve_key: bool = False
+    voice_keys: str | None = Field(default=None, max_length=600)
+    clear_voice_keys: bool = False
     image_free_account: str | None = Field(default=None, max_length=64, pattern=r"^\s*([0-9a-fA-F]{32})?\s*$")
     image_free_key: str | None = Field(default=None, max_length=300, pattern=r"^[\x21-\x7e\s]*$")
     clear_image_free_key: bool = False
@@ -751,7 +753,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
     cfg = request.app.state.config
     text_keys = ("registration_open", "free_mode", "payment_info", "default_reasoning_effort", "alert_telegram_token", "alert_telegram_chat_id",
                  "last_daily_report", "external_base_url", "external_api_key", "external_backup_base_url",
-                 "external_backup_api_key", "video_reserve_key", "image_free_account", "image_free_key", "refiner_model",
+                 "external_backup_api_key", "video_reserve_key", "voice_keys", "image_free_account", "image_free_key", "refiner_model",
                  "cluster_base_url", "cluster_api_key", "pool_base_url", "pool_api_key", "omni_base_url", "omni_api_key", "omni_manage_key",
                  "site_base_url", "google_client_id", "google_client_secret",
                  "telegram_login_token", "telegram_login_bot", "telegram_login_enabled",
@@ -769,6 +771,7 @@ def get_settings(request: Request, db: Database = Depends(get_db)):
             "external_backup_base_url": s.get("external_backup_base_url", ""),
             "external_backup_api_key_set": bool(s.get("external_backup_api_key")),
             "video_reserve_key_set": video_reserve.valid_key(s.get("video_reserve_key")),
+            "voice_keys_count": len(voice.find_keys(s.get("voice_keys"))),   # how many, never the keys
             "image_free_account": s.get("image_free_account", ""),
             "image_free_key_set": bool(s.get("image_free_key")),
             "cluster_base_url": s.get("cluster_base_url", ""),
@@ -846,6 +849,15 @@ def put_settings(body: SettingsIn, request: Request, admin=Depends(require_admin
         elif not video_reserve.valid_key(changes["video_reserve_key"]):
             raise ApiError(400, "invalid_video_key", "Video zaxirasi kaliti hf_ bilan boshlanishi kerak.",
                            en="The video backup key must start with hf_.")
+    if changes.pop("clear_voice_keys", False):
+        changes["voice_keys"] = ""
+    elif "voice_keys" in changes:
+        found = voice.find_keys(changes["voice_keys"])
+        if found:
+            changes["voice_keys"] = "\n".join(found)
+        elif changes.pop("voice_keys").strip():      # an empty field must not erase the stored keys
+            raise ApiError(400, "invalid_voice_key", "Ovoz kaliti sk_ bilan boshlanishi kerak.",
+                           en="A voice key must start with sk_.")
     if "image_free_account" in changes:
         changes["image_free_account"] = changes["image_free_account"].strip().lower()
     if changes.pop("clear_image_free_key", False):

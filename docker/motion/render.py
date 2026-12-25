@@ -13,13 +13,16 @@ The page is untrusted (a model wrote it). It runs in a fresh browser context, wi
 network except GET requests to a few public CDNs for libraries and fonts. This container holds
 no secrets and sits on its own network with the gateway only (docker-compose.motion.yml).
 
-POST /render {"html": str, "seconds": 1-30, "fps": 12-60, "width": int, "height": int}
-  200 video/mp4 (X-Frames, X-Console-Errors), or 4xx/5xx {"error": {"code", "message", "console"}}
+POST /render {"html": str, "seconds": 1-30, "fps": 12-60, "width": int, "height": int,
+              "audio": [{"kind": "voice" | "music", "at": seconds, "mp3": base64}]}   (audio optional)
+  200 video/mp4 (X-Frames, X-Console-Errors, X-Audio: ok | failed | none), or 4xx/5xx {"error": {"code", "message", "console"}}
 GET /health -> {"ok": true}
 """
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import os
@@ -36,6 +39,8 @@ log = logging.getLogger("motion")
 MAX_HTML = 400_000
 MAX_SECONDS = 30
 MAX_FRAMES = 900
+MAX_TRACKS = 16
+MAX_AUDIO = 4_000_000            # bytes of sound in one clip; 30 s of music and 30 s of speech are about 1 MB
 MAX_SIDE = 1920
 MIN_SIDE = 160
 # Heavy pages (blur, glass, big shadows) record at about 3 frames a second: 600 frames took 190 s
@@ -103,8 +108,74 @@ def parse(body) -> dict:
     frames = round(seconds * fps)
     if frames > MAX_FRAMES:
         raise RenderError(400, "too_many_frames", f"seconds x fps must be at most {MAX_FRAMES} frames.")
-    return {"html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
+    return {"audio": parse_audio(body.get("audio")), "html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
             "width": _even(body.get("width", 1280), "width"), "height": _even(body.get("height", 720), "height")}
+
+
+def parse_audio(given) -> list[dict]:
+    if given is None:
+        return []
+    if not isinstance(given, list) or len(given) > MAX_TRACKS:
+        raise RenderError(400, "invalid_audio", f"`audio` must be a list of at most {MAX_TRACKS} tracks.")
+    out, size = [], 0
+    for t in given:
+        at = t.get("at", 0) if isinstance(t, dict) else None
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= at <= MAX_SECONDS \
+                or t.get("kind") not in ("voice", "music") or not isinstance(t.get("mp3"), str):
+            raise RenderError(400, "invalid_audio", "Each track needs `kind` (voice or music), `at` and `mp3`.")
+        try:
+            data = base64.b64decode(t["mp3"], validate=True)
+        except (binascii.Error, ValueError):
+            raise RenderError(400, "invalid_audio", "`mp3` must be base64.")
+        size += len(data)
+        if not data or size > MAX_AUDIO:
+            raise RenderError(400, "invalid_audio", f"The sound must be from 1 to {MAX_AUDIO} bytes in all.")
+        out.append({"kind": t["kind"], "at": float(at), "data": data})
+    return out
+
+
+def audio_filter(tracks: list[dict], seconds: float) -> str:
+    """The ffmpeg graph: speech at its times, music under it (quieter while there is speech in the clip)."""
+    spoken = any(t["kind"] == "voice" for t in tracks)
+    parts = []
+    for i, t in enumerate(tracks, 1):
+        chain = f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+        if t["kind"] == "music":
+            out_at = max(0.0, seconds - 1.5)
+            chain += (f",atrim=0:{seconds:.3f},volume={0.18 if spoken else 0.6},afade=t=in:d=0.4,"
+                      f"afade=t=out:st={out_at:.3f}:d={min(1.5, seconds):.3f}")
+        chain += f",adelay={round(t['at'] * 1000)}:all=1[a{i}]"
+        parts.append(chain)
+    names = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
+    return ";".join(parts) + f";{names}amix=inputs={len(tracks)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad[out]"
+
+
+async def add_sound(folder: str, clip: str, tracks: list[dict], seconds: float) -> str | None:
+    """The clip with its sound, or None: a finished picture is not thrown away for it."""
+    args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", clip]
+    for i, t in enumerate(tracks):
+        path = os.path.join(folder, f"track{i}.mp3")
+        with open(path, "wb") as f:
+            f.write(t["data"])
+        args += ["-f", "mp3", "-i", path]
+    out = os.path.join(folder, "sound.mp4")
+    args += ["-filter_complex", audio_filter(tracks, seconds), "-map", "0:v", "-map", "[out]", "-c:v", "copy",
+             "-c:a", "aac", "-b:a", "160k", "-t", f"{seconds:.3f}", "-movflags", "+faststart", out]
+    proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), 60)
+    except BaseException as e:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        if isinstance(e, asyncio.TimeoutError):
+            log.warning("sound failed: timeout")
+            return None
+        raise
+    if proc.returncode != 0:
+        log.warning("sound failed: %s", err.decode(errors="replace")[:300])
+        return None
+    return out
 
 
 def allowed_request(url: str, method: str) -> bool:
@@ -133,8 +204,8 @@ def browser_args() -> list[str]:
             f"--host-resolver-rules={only_cdns}"]
 
 
-async def render(browser, job: dict) -> tuple[bytes, list[str]]:
-    """The clip's bytes and the page's console errors."""
+async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
+    """The clip's bytes, the page's console errors, and how its sound went."""
     console: list[str] = []
     context = await browser.new_context(viewport={"width": job["width"], "height": job["height"]},
                                         device_scale_factor=1, java_script_enabled=True,
@@ -190,13 +261,17 @@ async def render(browser, job: dict) -> tuple[bytes, list[str]]:
                 raise
             if code != 0:
                 raise RenderError(500, "encode_failed", f"ffmpeg failed: {err.decode(errors='replace')[:200]}", console)
+            sound = "none"
+            if job["audio"]:
+                mixed = await add_sound(tmp, out, job["audio"], job["frames"] / job["fps"])
+                out, sound = mixed or out, "ok" if mixed else "failed"
             with open(out, "rb") as f:
-                return f.read(), console
+                return f.read(), console, sound
     finally:
         await context.close()
 
 
-async def _in_slot(app, job: dict) -> tuple[bytes, list[str]]:
+async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str]:
     async with app["slots"]:
         return await render(app["browser"], job)
 
@@ -215,12 +290,13 @@ async def handle_render(request: web.Request) -> web.Response:
         app["waiting"] += 1
         try:
             # The wait for a slot counts toward the time limit, so a queue cannot grow without end
-            clip, console = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
+            clip, console, sound = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
         finally:
             app["waiting"] -= 1
         log.info("rendered %d frames %dx%d in %.1fs", job["frames"], job["width"], job["height"], time.monotonic() - t0)
         return web.Response(body=clip, content_type="video/mp4",
-                            headers={"X-Frames": str(job["frames"]), "X-Console-Errors": json.dumps(console)[:2000]})
+                            headers={"X-Frames": str(job["frames"]), "X-Console-Errors": json.dumps(console)[:2000],
+                                     "X-Audio": sound})
     except RenderError as e:
         return web.json_response({"error": {"code": e.code, "message": e.message, "console": e.console}}, status=e.status)
     except asyncio.TimeoutError:
@@ -246,7 +322,7 @@ async def _lifespan(app: web.Application):
 
 
 def make_app() -> web.Application:
-    app = web.Application(client_max_size=MAX_HTML * 4 + 4096)
+    app = web.Application(client_max_size=MAX_HTML * 4 + MAX_AUDIO * 4 // 3 + 8192)
     app.cleanup_ctx.append(_lifespan)
     app.router.add_post("/render", handle_render)
     app.router.add_get("/health", handle_health)

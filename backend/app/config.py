@@ -206,6 +206,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "chat_media_tools": "1",
     "chat_video_model": "sable-video",
     "chat_video_pro_model": "sable-video-pro",
+    # Speech accounts for the sound of motion videos (app/voice.py): one or more keys, asked in order.
+    # Write-only, never returned; empty = motion videos are silent.
+    "voice_keys": "",
     "motion_base_url": "",          # e.g. http://motion:8090; "" = render_motion_video is not offered
     # --- Google and Telegram login ---
     # Public site URL: the redirect_uri sent to Google is built from it, so it

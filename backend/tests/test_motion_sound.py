@@ -1,0 +1,218 @@
+"""Sound for motion videos (owner's report 2026-12-26: the first finished motion video was silent).
+
+The model writes the voiceover and describes the music in its render_motion_video call; app/voice.py makes
+both with the owner's speech accounts and the renderer mixes them in. No account, or a failing one, never
+costs the user the picture.
+"""
+import base64
+import importlib.util
+import json
+import pathlib
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from app import media_tools, voice
+
+from .test_instances_admin import as_admin
+from .test_media_tools import _messages, _offered, _reply, setup  # noqa: F401
+
+K1, K2 = "sk_" + "a1" * 24, "sk_" + "b2" * 24
+VOICES = [{"voice_id": "stockF", "category": "premade", "labels": {"gender": "female", "language": "en"}},
+          {"voice_id": "stockM", "category": "premade", "labels": {"gender": "male", "language": "en"}},
+          {"voice_id": "uzM", "category": "professional", "labels": {"gender": "male", "language": "uz"}},
+          {"voice_id": "uzF", "category": "professional", "labels": {"gender": "female", "language": "uz"}}]
+LINE = b"v" * 32_000        # two seconds
+TUNE = b"m" * 16_000
+
+
+@pytest.fixture
+def source(env, setup, monkeypatch):  # noqa: F811
+    calls, fail = [], {}
+    api = FastAPI()
+
+    def refusal(key):
+        code = fail.get(key)
+        return JSONResponse({"detail": {"code": code, "message": "no"}},
+                            status_code=402 if code == "paid_plan_required" else 401) if code else None
+
+    @api.get("/v2/voices")
+    async def voices(request: Request):
+        return refusal(request.headers["xi-api-key"]) if fail.get(request.headers["xi-api-key"]) == "invalid_api_key" \
+            else {"voices": VOICES}
+
+    @api.post("/v1/text-to-speech/{voice_id}")
+    async def speak(voice_id: str, request: Request):
+        key, body = request.headers["xi-api-key"], await request.json()
+        calls.append((key, voice_id, body["text"], body.get("language_code")))
+        if fail.get(key) == "paid_plan_required" and voice_id.startswith("stock"):
+            return Response(LINE, media_type="audio/mpeg")
+        return refusal(key) or Response(LINE, media_type="audio/mpeg")
+
+    @api.post("/v1/music")
+    async def tune(request: Request):
+        key, body = request.headers["xi-api-key"], await request.json()
+        calls.append((key, "music", body["prompt"], body["music_length_ms"]))
+        return refusal(key) or Response(TUNE, media_type="audio/mpeg")
+
+    monkeypatch.setattr(voice, "_http", lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
+                                                                  base_url="http://voice"))
+    for name in ("_rest", "_voices", "_cache"):
+        monkeypatch.setattr(voice, name, {})
+    monkeypatch.setattr(voice, "_stock_only", set())
+    env.db.set_setting("voice_keys", f"{K1}\n{K2}")
+    return calls, fail
+
+
+@pytest.fixture
+def mixing(monkeypatch, setup):  # noqa: F811
+    """A renderer that says it mixed the sound in."""
+    seen = []
+    app = FastAPI()
+
+    @app.post("/render")
+    async def render(request: Request):
+        seen.append(await request.json())
+        return Response(b"\0\0\0\x18ftypmp42", media_type="video/mp4", headers={"X-Audio": "ok" if seen[-1].get("audio") else "none"})
+    monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://motion"))
+    return seen
+
+
+def _render(env, setup, ask="motion video yasab ber", **args):  # noqa: F811
+    seen, script, key, _user = setup
+    script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>", **args})]), _reply("Tayyor.")]
+    assert _messages(env, key, ask).status_code == 200
+    return seen["bodies"][-1]["messages"][-1]["content"]
+
+
+def test_the_voiceover_and_music_reach_the_renderer(env, setup, source, mixing):  # noqa: F811
+    calls, _ = source
+    note = _render(env, setup, seconds=6, music="calm piano", voice_language="uz",
+                   voiceover=[{"at": 0.5, "text": "Salom"}, {"at": 1, "text": "Dunyo"}])
+    assert "is finished" in note and "without its" not in note
+    voices = [t for t in mixing[0]["audio"] if t["kind"] == "voice"]
+    assert [t["at"] for t in voices] == [0.5, 2.65]                # the second line waits for the first to end
+    assert base64.b64decode(voices[0]["mp3"]) == LINE
+    assert [base64.b64decode(t["mp3"]) for t in mixing[0]["audio"] if t["kind"] == "music"] == [TUNE]
+    assert mixing[0]["seconds"] == 6
+    assert {(c[0], c[1], c[3]) for c in calls if c[1] != "music"} == {(K1, "uzF", "uz")}    # a native speaker, one voice
+
+
+def test_a_longer_voiceover_makes_the_video_longer(env, setup, source, mixing):  # noqa: F811
+    _render(env, setup, seconds=3, voiceover=[{"at": 0, "text": "bir"}, {"at": 2, "text": "ikki"}])
+    assert mixing[0]["seconds"] == pytest.approx(4.7, abs=0.11)
+
+
+def test_a_voiceover_past_the_limit_is_sent_back_before_rendering(env, setup, source, mixing):  # noqa: F811
+    note = _render(env, setup, seconds=10, voiceover=[{"at": 29, "text": "kech"}])
+    assert note.startswith("Error: the voiceover ends at 31.0 s") and not mixing
+    calls, _ = source
+    before = len(calls)
+    setup[0]["bodies"].clear()
+    note = _render(env, setup, ask="boshqa video yasa", voiceover=[{"at": 0, "text": "a" * 700}])
+    assert "too long" in note and len(calls) == before              # nothing was bought for it
+
+
+def test_the_second_key_speaks_every_line_when_the_first_is_out_of_credit(env, setup, source, mixing):  # noqa: F811
+    calls, fail = source
+    fail[K1] = "quota_exceeded"
+    note = _render(env, setup, voiceover=[{"at": 0, "text": "bir"}, {"at": 3, "text": "ikki"}])
+    assert "without its" not in note and len(mixing[0]["audio"]) == 2
+    assert {c[2] for c in calls if c[0] == K2} == {"bir", "ikki"}
+    calls.clear()
+    _render(env, setup, ask="yana video yasa", voiceover=[{"at": 0, "text": "uch"}])
+    assert {c[0] for c in calls} == {K2}                             # the empty key rests
+
+
+def test_a_free_account_speaks_with_a_stock_voice_and_makes_no_music(env, setup, source, mixing):  # noqa: F811
+    calls, fail = source
+    env.db.set_setting("voice_keys", K2)
+    fail[K2] = "paid_plan_required"
+    note = _render(env, setup, music="calm", voice="male", voice_language="uz", voiceover=[{"at": 0, "text": "bir"}])
+    assert [c[1] for c in calls] == ["uzM", "stockM"]
+    assert [t["kind"] for t in mixing[0]["audio"]] == ["voice"] and "without its music" in note
+
+
+def test_a_failed_source_still_gives_the_picture(env, setup, source, mixing):  # noqa: F811
+    _, fail = source
+    fail[K1] = fail[K2] = "invalid_api_key"
+    note = _render(env, setup, music="calm", voiceover=[{"at": 0, "text": "bir"}])
+    assert "is finished" in note and "without its voiceover and music" in note
+    assert "audio" not in mixing[0]
+    assert K1 not in note and "elevenlabs" not in note.lower()
+
+
+def test_a_renderer_that_did_not_mix_is_reported(env, setup, source):  # noqa: F811
+    # The plain fake renderer sends no X-Audio, like one that was not updated
+    assert "without its sound" in _render(env, setup, voiceover=[{"at": 0, "text": "bir"}])
+
+
+def test_a_page_fixed_and_rendered_again_does_not_pay_twice(env, setup, source):  # noqa: F811
+    calls, _ = source
+    seen, script, key, _user = setup
+    line = {"music": "calm", "voiceover": [{"at": 0, "text": "bir"}]}
+    script += [_reply(calls=[("render_motion_video", {"html": "BROKEN", **line})]),
+               _reply(calls=[("render_motion_video", {"html": "<p>fixed</p>", **line})]), _reply("ok")]
+    assert _messages(env, key, "motion video yasa").status_code == 200
+    assert len(seen["renders"]) == 2 and len(calls) == 2
+
+
+def test_sound_is_offered_only_with_a_key(env, setup, source):  # noqa: F811
+    seen, script, key, _user = setup
+
+    def tool():
+        script.append(_reply("Qanday video?"))
+        assert _messages(env, key, "motion video yasa").status_code == 200
+        assert "render_motion_video" in _offered(seen["bodies"][-1])
+        return next(t["function"] for t in seen["bodies"][-1]["tools"] if t["function"]["name"] == "render_motion_video")
+    assert {"voiceover", "music"} <= set(tool()["parameters"]["properties"])
+    assert "elevenlabs" not in json.dumps(tool()).lower()
+    env.db.set_setting("voice_keys", "")
+    silent = tool()
+    assert not {"voiceover", "music"} & set(silent["parameters"]["properties"]) and "voiceover" not in silent["description"]
+
+
+def test_odd_voiceovers_are_read(env):
+    assert media_tools._lines({"voiceover": "Salom"}) == [(0.0, "Salom")]
+    assert media_tools._lines({"voiceover": [{"at": "x", "text": "a"}, {"at": float("nan"), "text": "b"}, {"text": " "}, 5]}) \
+        == [(0.0, "a"), (0.0, "b")]
+
+
+def test_keys_are_pasted_with_labels_and_never_returned(env):
+    as_admin(env)
+    put = lambda **b: env.client.put("/portal/admin/settings", headers={"X-SF-CSRF": "1"}, json=b)   # noqa: E731
+    # A one-line password field drops the line break between two pasted lines
+    r = put(voice_keys=f"API key 1: {K1}API key 2: {K2}")
+    assert r.status_code == 200 and r.json()["voice_keys_count"] == 2 and K1 not in r.text
+    assert voice.find_keys(env.db.get_settings()["voice_keys"]) == [K1, K2]
+    put(voice_keys="")
+    assert env.client.get("/portal/admin/settings").json()["voice_keys_count"] == 2
+    assert put(voice_keys="hf_something").status_code == 400
+    assert put(clear_voice_keys=True).json()["voice_keys_count"] == 0
+
+
+def _renderer():
+    pytest.importorskip("aiohttp")
+    pytest.importorskip("playwright")
+    path = pathlib.Path(__file__).resolve().parents[2] / "docker" / "motion" / "render.py"
+    spec = importlib.util.spec_from_file_location("motion_render", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_renderer_checks_and_mixes_the_tracks():
+    r = _renderer()
+    b64 = base64.b64encode(b"mp3").decode()
+    job = r.parse({"html": "<p>x</p>", "audio": [{"kind": "voice", "at": 1.5, "mp3": b64}, {"kind": "music", "at": 0, "mp3": b64}]})
+    assert [t["data"] for t in job["audio"]] == [b"mp3", b"mp3"] and r.parse({"html": "x"})["audio"] == []
+    graph = r.audio_filter(job["audio"], 6)
+    assert "adelay=1500:all=1[a1]" in graph and "volume=0.18" in graph and "amix=inputs=2" in graph
+    assert "volume=0.6" in r.audio_filter(job["audio"][1:], 6)
+    for bad in ("x", [5], [{"kind": "voice", "at": 1, "mp3": "%%"}], [{"kind": "x", "at": 1, "mp3": b64}],
+                [{"kind": "voice", "at": 99, "mp3": b64}], [{"kind": "voice", "at": 0, "mp3": b64}] * 17):
+        with pytest.raises(r.RenderError):
+            r.parse({"html": "x", "audio": bad})

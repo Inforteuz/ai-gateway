@@ -44,7 +44,7 @@ export default function Settings() {
       tgToken: '', tgSet: data.alert_telegram_token_set, reasoning: data.default_reasoning_effort || '',
       extBase: data.external_base_url || '', extKey: '', extSet: data.external_api_key_set,
       extBackupBase: data.external_backup_base_url || '', extBackupKey: '', extBackupSet: data.external_backup_api_key_set,
-      vidKey: '', vidSet: data.video_reserve_key_set,
+      vidKey: '', vidSet: data.video_reserve_key_set, voiceKeys: '', voiceCount: data.voice_keys_count || 0,
       picAccount: data.image_free_account || '', picKey: '', picSet: data.image_free_key_set,
       refModel: data.refiner_model || '', refTimeout: String(data.refine_timeout ?? 25),
       clBase: data.cluster_base_url || '', clKey: '', clSet: data.cluster_api_key_set,
@@ -80,7 +80,7 @@ export default function Settings() {
         external_base_url: f.extBase, refiner_model: f.refModel, refine_timeout: Number(f.refTimeout) || 25,
         ...(f.extKey ? { external_api_key: f.extKey } : {}),
         external_backup_base_url: f.extBackupBase, ...(f.extBackupKey ? { external_backup_api_key: f.extBackupKey } : {}),
-        ...(f.vidKey ? { video_reserve_key: f.vidKey } : {}),
+        ...(f.vidKey ? { video_reserve_key: f.vidKey } : {}), ...(f.voiceKeys ? { voice_keys: f.voiceKeys } : {}),
         image_free_account: f.picAccount.trim(), ...(f.picKey ? { image_free_key: f.picKey } : {}),
         cluster_base_url: f.clBase, ...(f.clKey ? { cluster_api_key: f.clKey } : {}),
         pool_base_url: f.poolBase, ...(f.poolKey ? { pool_api_key: f.poolKey } : {}), pool_spill_model: f.poolSpill,
@@ -127,6 +127,10 @@ export default function Settings() {
   }
   const clearVideoKey = async () => {
     try { await _api.put('/portal/admin/settings', { clear_video_reserve_key: true }); toast(tr("Kalit o'chirildi")); reload() }
+    catch (err) { toast(err, 'error') }
+  }
+  const clearVoiceKeys = async () => {
+    try { await _api.put('/portal/admin/settings', { clear_voice_keys: true }); toast(tr("Kalit o'chirildi")); reload() }
     catch (err) { toast(err, 'error') }
   }
   const clearPictureKey = async () => {
@@ -280,6 +284,12 @@ export default function Settings() {
             <label className="field">{tr("Video zaxirasi kaliti")} <PasswordInput autoComplete="off" value={f.vidKey} onChange={set('vidKey')} placeholder={f.vidSet ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : tr("Kalit")} />
             </label>
             {f.vidSet && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearVideoKey}>{tr("Kalitni o'chirish")}</button></div>}
+            <h3 style={{ marginTop: 18 }}>{tr("Motion videolar ovozi")}</h3>
+            <p className="muted small" style={{ marginBottom: 10 }}>{tr("Motion videolarga diktor ovozi va musiqa shu kalitlar bilan qo'shiladi. Bir nechta kalitni birdan joylash mumkin: birinchisining limiti tugasa, keyingisi ishlaydi. Kalit bo'lmasa, videolar ovozsiz chiqadi.")}</p>
+            <label className="field">{tr("Ovoz kalitlari")} <PasswordInput autoComplete="off" value={f.voiceKeys} onChange={set('voiceKeys')} placeholder={f.voiceCount ? tr("Saqlangan (o'zgartirish uchun yangisini kiriting)") : 'sk_...'} />
+              {f.voiceCount > 0 && <span className="hint">{tr("Saqlangan kalitlar soni:")} {f.voiceCount}</span>}
+            </label>
+            {f.voiceCount > 0 && <div style={{ marginTop: 12 }}><button type="button" className="btn btn--small btn--danger" onClick={clearVoiceKeys}>{tr("Kalitlarni o'chirish")}</button></div>}
             <h3 style={{ marginTop: 18 }}>{tr("Bepul rasm modeli")}</h3>
             <p className="muted small" style={{ marginBottom: 10 }}>{tr("Kuniga taxminan 60–95 ta rasm. Ikkala maydon to'ldirilib saqlansa, model katalogda paydo bo'ladi; kalit o'chirilsa, katalogdan chiqadi.")}</p>
             <label className="field">{tr("Akkaunt ID")} <input className="input" autoComplete="off" spellCheck={false} value={f.picAccount} onChange={set('picAccount')} placeholder={tr("32 ta belgi")} /></label>

@@ -1,0 +1,190 @@
+"""Sound for motion videos: a narrator's lines and background music (owner's call 2026-12-26).
+
+The motion renderer records a silent page. The chat model writes the narration and describes the music in the
+same render_motion_video call (app/media_tools.py); this module turns both into MP3 with the owner's own speech
+accounts and the renderer lays them under the clip. Keys are the setting `voice_keys` (entered in the admin
+settings, never returned), asked in order: one that is out of credit or refused rests and the next one answers.
+
+Measured 2026-12-26: a 55-character Uzbek line takes 3 s to make, lasts 4.5 s and costs 22 credits; 12 s of
+music takes 5 s and costs about 117. A free account has no music and only the stock voices.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import re
+import time
+
+import httpx
+
+log = logging.getLogger("gateway.voice")
+
+HOST = "https://api.elevenlabs.io"
+MODEL = "eleven_v4"                 # the one that speaks Uzbek, Russian and English
+FORMAT, BYTES_PER_SECOND = "mp3_44100_128", 16_000      # constant bit rate: the size gives the length
+MAX_LINES = 12
+MAX_CHARS = 600                     # of narration in one video; 30 s hold about 360
+AT_ONCE = 3                         # requests in flight for one video (the accounts' own limit is low)
+KEY_REST = 1800.0                   # a key without credit, or refused
+VOICES_FOR = 3600.0
+CACHE_FOR, CACHE_MAX = 1800.0, 64   # a page fixed and rendered again does not pay for the same sound twice
+_KEY = re.compile(r"sk_[0-9a-f]{40,64}")
+
+_rest: dict[str, float] = {}
+_stock_only: set[str] = set()       # keys whose plan refuses library voices
+_voices: dict[str, tuple[float, list[dict]]] = {}
+_cache: dict[tuple, tuple[float, bytes]] = {}
+
+
+class VoiceError(RuntimeError):
+    """No sound. The text never holds the key or the source's name."""
+
+
+def find_keys(text) -> list[str]:
+    """The keys in whatever was pasted (two lines, with or without labels), in order."""
+    return list(dict.fromkeys(_KEY.findall(str(text or ""))))
+
+
+def _id(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def _usable(settings: dict) -> list[str]:
+    return [k for k in find_keys(settings.get("voice_keys")) if time.monotonic() >= _rest.get(_id(k), 0.0)]
+
+
+def ready(settings: dict) -> bool:
+    return bool(_usable(settings))
+
+
+def _http() -> httpx.AsyncClient:
+    """The client (a function, so tests can put a fake source behind it)."""
+    return httpx.AsyncClient(base_url=HOST, timeout=httpx.Timeout(60.0, connect=8.0))
+
+
+def _remember(digest: tuple, sound: bytes) -> bytes:
+    t = time.monotonic()
+    for k in [k for k, (at, _) in _cache.items() if t - at > CACHE_FOR]:
+        _cache.pop(k, None)
+    while len(_cache) >= CACHE_MAX:
+        _cache.pop(next(iter(_cache)))
+    _cache[digest] = (t, sound)
+    return sound
+
+
+def _code(resp: httpx.Response) -> str:
+    try:
+        detail = resp.json().get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    return str(detail.get("code") or detail.get("status") or "") if isinstance(detail, dict) else ""
+
+
+async def _ask(client: httpx.AsyncClient, key: str, path: str, body: dict, digest: tuple) -> bytes:
+    hit = _cache.get(digest)
+    if hit and time.monotonic() - hit[0] < CACHE_FOR:
+        return hit[1]
+    try:
+        resp = await client.post(path, json=body, headers={"xi-api-key": key}, params={"output_format": FORMAT})
+    except httpx.HTTPError as e:
+        raise VoiceError(type(e).__name__) from None
+    if resp.status_code == 200 and resp.content:
+        return _remember(digest, resp.content)
+    code = _code(resp)
+    if code == "paid_plan_required":
+        _stock_only.add(_id(key))
+    elif resp.status_code == 401 or code in ("invalid_api_key", "quota_exceeded"):
+        _rest[_id(key)] = time.monotonic() + KEY_REST
+    raise VoiceError(code or f"status {resp.status_code}")
+
+
+async def _voice_list(client: httpx.AsyncClient, key: str) -> list[dict]:
+    hit = _voices.get(_id(key))
+    if hit and time.monotonic() - hit[0] < VOICES_FOR:
+        return hit[1]
+    try:
+        resp = await client.get("/v2/voices", params={"page_size": 100}, headers={"xi-api-key": key})
+        found = resp.json().get("voices") if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError) as e:
+        raise VoiceError(type(e).__name__) from None
+    if not found:
+        if resp.status_code == 401 or _code(resp) == "invalid_api_key":
+            _rest[_id(key)] = time.monotonic() + KEY_REST
+        raise VoiceError(_code(resp) or "no voices")
+    _voices[_id(key)] = (time.monotonic(), found)
+    return found
+
+
+def choose(voices: list[dict], gender: str, language: str, stock_only: bool) -> str | None:
+    """A native speaker of the language when the account has one, else a stock voice; the asked gender first."""
+    def rank(v: dict) -> tuple:
+        labels = v.get("labels") or {}
+        stock = v.get("category") == "premade"
+        native = not stock and labels.get("language") == language
+        return (0 if native else 1 if stock else 2, 0 if labels.get("gender") == gender else 1)
+    fit = [v for v in voices if v.get("voice_id") and (v.get("category") == "premade" or not stock_only)]
+    return min(fit, key=rank)["voice_id"] if fit else None
+
+
+async def narrate(settings: dict, lines: list[str], *, gender: str = "female", language: str = "") -> list[bytes]:
+    """One MP3 per line, all in one voice: when a key fails, the next one speaks every line."""
+    last = "no key"
+    async with _http() as client:
+        for key in _usable(settings):
+            for _ in range(2):      # again with a stock voice when the plan refuses the first one
+                stock_only = _id(key) in _stock_only
+                try:
+                    voice = choose(await _voice_list(client, key), gender, language, stock_only)
+                    if voice is None:
+                        raise VoiceError("no voices")
+                    gate = asyncio.Semaphore(AT_ONCE)
+
+                    async def say(text: str) -> bytes:
+                        body = {"text": text, "model_id": MODEL, **({"language_code": language} if language else {})}
+                        async with gate:
+                            return await _ask(client, key, f"/v1/text-to-speech/{voice}", body,
+                                              ("line", voice, language, text))
+                    done = await asyncio.gather(*(say(t) for t in lines), return_exceptions=True)
+                    for d in done:
+                        if isinstance(d, BaseException):
+                            raise d
+                    return done
+                except VoiceError as e:
+                    last = str(e)
+                    log.warning("narration failed on key %s: %s", _id(key), last)
+                    if stock_only or _id(key) not in _stock_only:
+                        break
+    raise VoiceError(last)
+
+
+async def music(settings: dict, prompt: str, seconds: float) -> bytes:
+    """An instrumental track a little longer than the clip: a track ends quietly, and the renderer fades it out."""
+    last = "no key"
+    length = int((max(seconds, 5.0) + 2.0) * 1000)
+    async with _http() as client:
+        for key in _usable(settings):
+            if _id(key) in _stock_only:
+                last = "paid_plan_required"
+                continue
+            try:
+                return await _ask(client, key, "/v1/music", {"prompt": f"{prompt}. Instrumental, no vocals.",
+                                                             "music_length_ms": length}, ("music", prompt, length))
+            except VoiceError as e:
+                last = str(e)
+                log.warning("music failed on key %s: %s", _id(key), last)
+    raise VoiceError(last)
+
+
+def length(sound: bytes) -> float:
+    return len(sound) / BYTES_PER_SECOND
+
+
+def lay_out(lines: list[tuple[float, bytes]]) -> tuple[list[tuple[float, bytes]], float]:
+    """Start times that never overlap (a line waits for the one before it), and when the last one ends."""
+    out, end = [], 0.0
+    for at, sound in sorted(lines, key=lambda x: x[0]):
+        start = max(at, end + 0.15 if out else 0.0)
+        out.append((round(start, 2), sound))
+        end = start + length(sound)
+    return out, end
