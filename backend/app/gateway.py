@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, netcheck, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, netcheck, one_box, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, MAX_HOPS, client_ip
 from .db import Database, now
 
@@ -1877,6 +1877,9 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
 
         if model["provider"] == "pool" and endpoint == "chat/completions" and "gemini" in str(payload.get("model") or "").lower():
             payload["messages"] = gemini_signed(payload.get("messages"))
+        boxed = endpoint == "chat/completions" and one_box.applies(model)
+        if boxed:
+            payload["messages"] = one_box.one_message(payload.get("messages"))
 
         wants_usage = bool((body.get("stream_options") or {}).get("include_usage")) if stream else False
         if stream and (model["provider"] in ("local", "pool", "omni") or cache_mode is not None):
@@ -1888,7 +1891,11 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             resp = await _retry_if_starved(state, ticket, client, f"{base}/{endpoint}", headers, payload, model, resp)
             if model.get("sf_image_pro") and endpoint in routing.IMAGE_ENDPOINTS:
                 resp = await _image_pro_size(resp)
+            if boxed:
+                resp = one_box.restored(resp)
             return await _respond_json(resp, ticket, _public_id(model))
+        if boxed:
+            resp = one_box.Stream(resp)
         ticket.resp = resp
         if endpoint == "chat/completions" and model["provider"] in PEEK_PROVIDERS:
             resp = await _peek_stream(resp, state.config.first_output_wait)
