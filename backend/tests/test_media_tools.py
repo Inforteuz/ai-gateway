@@ -75,6 +75,7 @@ def setup(env, monkeypatch):
         transport=httpx.ASGITransport(app=renderer), base_url="http://motion"))
     monkeypatch.setattr(media_tools, "CLIP_POLL", 0.05)
     monkeypatch.setattr(media_tools, "_MADE", {})
+    monkeypatch.setattr(media_tools, "_renderer_rests_until", 0.0)
     env.app.state.ext_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=ext), base_url="http://ext")
     env.app.state.cluster_http = httpx.AsyncClient(transport=httpx.ASGITransport(app=cluster), base_url="http://cluster")
     for k, v in {"omni_base_url": "http://front-tunnel:20128/v1", "omni_api_key": "omni-key", "omni_spill_model": "",
@@ -528,3 +529,32 @@ def test_a_new_ask_may_make_a_new_video(env, setup):
         script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Tayyor.")]
         assert _messages(env, key, ask).status_code == 200
     assert len(seen["renders"]) == 3
+
+
+def test_an_unreachable_renderer_is_tried_once_and_then_not_offered(env, setup, monkeypatch):
+    # 2026-12-25: the API had lost the renderer's network. The model was told to "try again in a minute",
+    # so Codex wrote the page three times in one ask and showed the "Rendering" line each time
+    seen, script, key, _user = setup
+    tried = []
+
+    def refuse(request):
+        tried.append(request.url.path)
+        raise httpx.ConnectError("[Errno -2] Name or service not known")
+
+    working = media_tools._http
+    monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(refuse)))
+    script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Hozir yasab bo'lmadi.")]
+    r = _messages(env, key, "Birorta motion video yasab ber")
+    assert r.status_code == 200 and "Hozir yasab bo'lmadi." in r.json()["content"][-1]["text"], r.text
+    told = seen["bodies"][1]["messages"][-1]["content"]
+    assert told.startswith("Error: the motion renderer is not available") and "Do not call this tool again" in told
+    assert "render_motion_video" not in _offered(seen["bodies"][1])          # not even on the next turn
+    script += [_reply("Hozircha yo'q.")]                                     # nor on the agent's next request
+    assert _messages(env, key, "Birorta motion video yasab ber").status_code == 200
+    assert "render_motion_video" not in _offered(seen["bodies"][2])
+    assert len(tried) == 1
+
+    monkeypatch.setattr(media_tools, "_http", working)                       # back, and the rest is over
+    monkeypatch.setattr(media_tools, "_renderer_rests_until", 0.0)
+    script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Tayyor.")]
+    assert LINK.search(_messages(env, key, "Birorta motion video yasab ber").json()["content"][-1]["text"])

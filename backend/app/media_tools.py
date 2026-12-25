@@ -52,6 +52,11 @@ DEFAULT_VIDEO_MODEL, DEFAULT_PRO_MODEL, DEFAULT_IMAGE_MODEL = "sable-video", "sa
 IMAGE_SIZES = ("1024x1024", "1536x1024", "1024x1536")
 VIDEO_SIZES = {"16:9": "1280x720", "9:16": "720x1280"}
 MOTION_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (1080, 1080)}
+# A renderer that could not be reached is not offered again for this long. Until 2026-12-25 the model was
+# told to "try again in a minute": with the renderer cut off, Codex wrote the page anew and showed the
+# "Rendering" line three times in one ask, at about 50 s and 20,000 tokens each.
+RENDERER_REST = 120.0
+_renderer_rests_until = 0.0
 MAX_HTML = 400_000
 MAX_CLIP_BYTES = 80_000_000
 DEFAULT_HOURLY_RENDERS = 30   # motion videos per account per hour (setting motion_hourly_limit)
@@ -112,6 +117,10 @@ def wants_image(body: dict, chat: dict) -> bool:
     return hosted and asked_for(chat, IMAGE_INTENT)
 
 
+def _renderer_rests() -> bool:
+    return time.monotonic() < _renderer_rests_until
+
+
 def offer(db, chat: dict, body: dict | None = None) -> dict | None:
     """Which tools this request gets: {"video", "motion", "image": bool}, or None for none.
     Runs in a thread (database reads)."""
@@ -122,7 +131,7 @@ def offer(db, chat: dict, body: dict | None = None) -> dict | None:
     if s.get("chat_media_tools", "1") != "1":
         return None
     video = video_ask and _model_ready(db, s.get("chat_video_model") or DEFAULT_VIDEO_MODEL)
-    motion = video_ask and bool((s.get("motion_base_url") or "").strip())
+    motion = video_ask and bool((s.get("motion_base_url") or "").strip()) and not _renderer_rests()
     image = image_ask and _model_ready(db, s.get("chat_image_model") or DEFAULT_IMAGE_MODEL, video=False)
     return {"video": video, "motion": motion, "image": image} if video or motion or image else None
 
@@ -146,7 +155,7 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 "quality": {"type": "string", "enum": ["standard", "pro"],
                             "description": "pro: richer prompt and smoother motion, costs more"}},
                 "required": ["prompt"]}}})
-    if media.get("motion") and uses.get(MOTION_TOOL, 0) < MAX_USES[MOTION_TOOL]:
+    if media.get("motion") and uses.get(MOTION_TOOL, 0) < MAX_USES[MOTION_TOOL] and not _renderer_rests():
         out.append({"type": "function", "function": {
             "name": MOTION_TOOL,
             "description": (
@@ -267,6 +276,7 @@ async def _generate_video(state, key: dict, ip: str | None, args: dict) -> tuple
 
 
 async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
+    global _renderer_rests_until
     html = args.get("html")
     if not isinstance(html, str) or not html.strip():
         return "Error: `html` is empty. Write the full HTML page and call again.", None
@@ -296,7 +306,11 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
                                                              "width": width, "height": height})
     except httpx.HTTPError as e:
         log.warning("motion render failed: %s", type(e).__name__)
-        return "Error: the motion renderer did not answer. Try again in a minute.", None
+        _renderer_rests_until = time.monotonic() + RENDERER_REST
+        return ("Error: the motion renderer is not available right now, and the page is not at fault. Do not call "
+                "this tool again for this request. Tell the user the video could not be rendered and to ask again "
+                "in a few minutes, or make it with your own tools if you have them. Do not make a paid "
+                "generate_video clip instead unless the user agrees."), None
     if resp.status_code == 200 and len(resp.content) > MAX_CLIP_BYTES:
         return "Error: the video came out too large. Use fewer seconds or a lower fps and call again.", None
     if resp.status_code != 200 or not resp.content:
