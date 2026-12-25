@@ -25,7 +25,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from . import catalog, directions, gateway, image_jobs, playground_media, security, videos
-from .common import FALLBACK_SUFFIX, ApiError, client_ip, csrf_guard, require_user
+from .common import FALLBACK_SUFFIX, HOP_MARKS, MAX_HOPS, ApiError, client_ip, csrf_guard, hop_ids, require_user
 from .db import Database, now
 
 log = logging.getLogger("gateway.playground")
@@ -38,7 +38,7 @@ MAX_MESSAGE_CHARS = 32_000
 MAX_IMAGE_BASE64 = 4 * ((1024 * 1024 + 2) // 3) + 32
 MAX_TOTAL_CHARS = 60_000
 MAX_OUTPUT_TOKENS = 4096
-REQUEST_ID = re.compile(r"^req_[0-9a-f]{24}(" + re.escape(FALLBACK_SUFFIX) + "){0,2}$")
+REQUEST_ID = re.compile(r"^req_[0-9a-f]{24}(" + re.escape(FALLBACK_SUFFIX) + f"){{0,{MAX_HOPS}}}$")
 
 
 class TextPart(BaseModel):
@@ -138,9 +138,9 @@ def receipt(request_id: str, request: Request, user=Depends(require_user)):
         raise ApiError(400, "invalid_request", "Noto'g'ri so'rov.")
     db: Database = request.app.state.db
     base = request_id[:28]   # "req_" + 24 hex; the rest is the fallback hops' suffix
-    rows = db.all("""SELECT model, status_code, prompt_tokens, completion_tokens, cost, latency_ms, ttfb_ms, attribution
-                     FROM usage_logs WHERE user_id=? AND request_id IN (?, ?, ?) ORDER BY id""",
-                  (user["id"], base, base + FALLBACK_SUFFIX, base + FALLBACK_SUFFIX * 2))
+    rows = db.all(f"""SELECT model, status_code, prompt_tokens, completion_tokens, cost, latency_ms, ttfb_ms, attribution
+                     FROM usage_logs WHERE user_id=? AND request_id IN ({HOP_MARKS}) ORDER BY id""",
+                  (user["id"], *hop_ids(base)))
     if not rows:
         return {"ready": False}
     last = rows[-1]

@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, netcheck, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
-from .common import ApiError, FALLBACK_SUFFIX, client_ip
+from .common import ApiError, FALLBACK_SUFFIX, MAX_HOPS, client_ip
 from .db import Database, now
 
 router = APIRouter(prefix="/v1", tags=["gateway"])
@@ -81,6 +81,7 @@ def _check_key(row) -> dict:
 # Coding agents and benchmarks fire dozens of requests at once: rejecting them
 # stops the work entirely, while waiting a second or two goes unnoticed.
 RPM_BURST_WAIT = 6
+THIRD_HOP_WITHIN = 120.0   # seconds since the request came in: later than this the client gets the error
 
 
 async def check_rate(request: Request, key: dict) -> None:
@@ -675,33 +676,45 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
             raise
         # Image Pro drawn by the backup: still a 2K picture (_execute, app/image_upscale.py)
         pro = {"sf_image_pro": True} if endpoint in routing.IMAGE_ENDPOINTS and capacity.image_pro(model) else {}
-        try:
-            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None, **pro},
-                                      max_out2, stream2)
-        except ApiError as exc2:
-            # A second and last hop (owner's call 2026-11-29): when the stand-in fails the same way
-            # (busy, 429 from its provider, 5xx), its own fallback_to answers. That is how a
-            # `*-zaxira` row hands over to the hidden last-resort row; nothing chains further.
-            if endpoint in routing.IMAGE_ENDPOINTS:
-                model2 = {**model2, "fallback_to": await run_in_threadpool(
-                    capacity.image_last_resort, state.db, model, endpoint)}
-            last = await run_in_threadpool(_last_resort, state.db, model2, exc2, endpoint, ticket.model_id,
-                                           needs_vision=needs_vision)
-            if not last:
-                raise
-            log.info("fallback: %s -> %s after %s (%s, last resort)", stand_in, last, exc2.code, request_id)
-            retry_id = request_id + FALLBACK_SUFFIX * 2
+        tried = {model["id"], stand_in}
+        hop, earlier = 1, None
+        while True:
             try:
-                ticket2, body2, model2, max_out2, stream2 = await _prepare(
-                    request, endpoint, key, retry_id, t0, ctx, force_model=last, price_source=price_source,
-                    route_reason="upstream_failure")
-            except ApiError as exc3:
-                exc3.headers = {**exc3.headers, "X-Request-Id": retry_id}
-                await _log_rejection(state, key, retry_id, endpoint, ctx, exc3, client_ip(request))
-                raise
-            stand_in = last
-            response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None, **pro},
-                                      max_out2, stream2)
+                response = await _execute(request, endpoint, ticket2, body2, {**model2, "fallback_to": None, **pro},
+                                          max_out2, stream2)
+                break
+            except ApiError as failed:
+                # A second hop (owner's call 2026-11-29) and a third (2026-12-26): when the stand-in fails
+                # the same way (busy, 429 from its provider, 5xx), its own fallback_to answers. That is how a
+                # `*-zaxira` row hands over to the hidden last-resort row; nothing chains past MAX_HOPS.
+                if earlier is not None and failed.status < 500:
+                    # The third source refused the request itself (too long for it, say). The request is fine
+                    # for the model asked for, so the client gets the failure that led here (retryable).
+                    raise earlier
+                if endpoint in routing.IMAGE_ENDPOINTS:
+                    model2 = {**model2, "fallback_to": await run_in_threadpool(
+                        capacity.image_last_resort, state.db, model, endpoint) if hop == 1 else None}
+                last = None
+                if hop == 1 or (hop < MAX_HOPS and time.monotonic() - t0 < THIRD_HOP_WITHIN):
+                    last = await run_in_threadpool(_last_resort, state.db, model2, failed, endpoint, ticket.model_id,
+                                                   needs_vision=needs_vision, size=context_tokens(body) if hop > 1 else 0)
+                if not last or last in tried:
+                    raise
+                hop += 1
+                log.info("fallback: %s -> %s after %s (%s, hop %d)", stand_in, last, failed.code, request_id, hop)
+                retry_id = request_id + FALLBACK_SUFFIX * hop
+                try:
+                    ticket2, body2, model2, max_out2, stream2 = await _prepare(
+                        request, endpoint, key, retry_id, t0, ctx, force_model=last, price_source=price_source,
+                        route_reason="upstream_failure")
+                except ApiError as exc3:
+                    exc3.headers = {**exc3.headers, "X-Request-Id": retry_id}
+                    await _log_rejection(state, key, retry_id, endpoint, ctx, exc3, client_ip(request))
+                    raise
+                tried.add(last)
+                stand_in = last
+                if hop > 2:
+                    earlier = failed
         # A catalog stand-in is named; a hidden one (OR, key pool, *-zaxira) only announced
         named = bool(model2.get("listed")) and not catalog.internal_reserve(model2)
         response.headers["X-Fallback-Model"] = stand_in if named else "reserve"
@@ -825,13 +838,16 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
 
 
 def _last_resort(db: Database, stand_in: dict, exc: ApiError, endpoint: str, asked_for: str,
-                 *, needs_vision: bool = False) -> str | None:
-    """The stand-in's own fallback, for the second hop; None when there is none or the error is final."""
+                 *, needs_vision: bool = False, size: int = 0) -> str | None:
+    """The stand-in's own fallback, for the next hop; None when there is none, the error is final or a
+    request of `size` tokens does not fit it."""
     target = stand_in.get("fallback_to")
     if not target or target in (stand_in.get("id"), asked_for):
         return None
     row = db.one("SELECT * FROM models WHERE id=? AND enabled=1", (target,))
     if not row or (needs_vision and not catalog.supports_vision(row)):
+        return None
+    if size and row["context_window"] and size > int(row["context_window"]):
         return None
     if not capacity.last_resort_allowed(db, dict(row), asked_for):
         return None

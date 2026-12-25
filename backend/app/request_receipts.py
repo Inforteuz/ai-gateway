@@ -5,7 +5,7 @@ import hashlib
 import re
 
 from . import billing
-from .common import FALLBACK_SUFFIX, ApiError
+from .common import HOP_MARKS, ApiError, hop_ids
 from .db import now
 
 RETENTION = 24 * 60 * 60
@@ -54,9 +54,9 @@ def receipt(db, key_id, request_id):
         return None
     if op["finished_at"] is None and (op["last_seen"] or 0) >= t - billing.LEASE_STALE_SECONDS:
         return {"id": request_id, "state": "in_progress", "created_at": op["created_at"]}
-    rows = db.all("""SELECT status_code,cost,prompt_tokens,completion_tokens
-                     FROM usage_logs WHERE key_id=? AND request_id IN (?,?,?) ORDER BY id""",
-                  (key_id, request_id, request_id + FALLBACK_SUFFIX, request_id + FALLBACK_SUFFIX * 2))
+    rows = db.all(f"""SELECT status_code,cost,prompt_tokens,completion_tokens
+                      FROM usage_logs WHERE key_id=? AND request_id IN ({HOP_MARKS}) ORDER BY id""",
+                  (key_id, *hop_ids(request_id)))
     status = rows[-1]["status_code"] if rows else op["status_code"]
     outcome = "interrupted" if status in (None, 499) else ("succeeded" if status < 400 else "failed")
     return {"id": request_id, "state": outcome, "status_code": status, "created_at": op["created_at"],

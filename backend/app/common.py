@@ -15,6 +15,15 @@ SESSION_COOKIE = "sf_session"
 # id plus this suffix, which is what lets the panel show a failed first attempt
 # together with the answer that was actually delivered.
 FALLBACK_SUFFIX = "f"
+MAX_HOPS = 3     # stand-ins tried after the model itself (two until 2026-12-26)
+
+
+def hop_ids(request_id: str) -> tuple[str, ...]:
+    """The ids one request's attempts are logged under: its own, then one per hop."""
+    return tuple(request_id + FALLBACK_SUFFIX * hop for hop in range(MAX_HOPS + 1))
+
+
+HOP_MARKS = ",".join("?" * (MAX_HOPS + 1))
 
 
 # English wording for the /v1 API, by error code.

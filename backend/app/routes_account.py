@@ -14,7 +14,7 @@ from . import attribution, security
 from .usage_analytics import cache_sums
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
 from . import capacity, catalog, model_gate, model_probe, monitor, oauth, paybot, topup_telegram, topups
-from .common import ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
+from .common import MAX_HOPS, ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
 from .failures import CATEGORY_LABELS, error_label
 from .db import Database, now
 
@@ -427,14 +427,18 @@ def fallback_models(db: Database, user_id: int, rows) -> dict[str, str]:
     ids = [r["request_id"] for r in rows if r["status_code"] >= 400 and r["request_id"]]
     if not ids:
         return {}
-    # One or two hops (gateway: stand-in, then the stand-in's own last resort).
-    origin = {i + FALLBACK_SUFFIX * hops: i for i in ids for hops in (1, 2)}
+    # Up to MAX_HOPS (gateway: stand-in, then the stand-in's own fallbacks).
+    # Several attempts of one request may have failed: each is tied to the same answer.
+    origin: dict[str, list[str]] = {}
+    for i in ids:
+        for hops in range(1, MAX_HOPS + 1):
+            origin.setdefault(i + FALLBACK_SUFFIX * hops, []).append(i)
     marks = ",".join("?" for _ in origin)
     found = db.all(
         f"""SELECT request_id, model FROM usage_logs
             WHERE user_id=? AND status_code=200 AND request_id IN ({marks})""",
         [user_id, *origin])
-    return {origin[r["request_id"]]: r["model"] for r in found}
+    return {i: r["model"] for r in found for i in origin[r["request_id"]]}
 
 
 # Internal layer of the source that answered (admin only; owner's names, 2026-11-28).

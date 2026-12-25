@@ -15,7 +15,7 @@ from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 
 from . import billing, gateway, playground_media
-from .common import FALLBACK_SUFFIX, ApiError
+from .common import HOP_MARKS, ApiError, hop_ids
 from .db import now
 
 log = logging.getLogger("gateway.image_jobs")
@@ -114,9 +114,9 @@ def finish(db, job_id, status_code, error=None):
         if error is not None and c.execute("SELECT 1 FROM playground_media WHERE id=? AND user_id=?",
                                            (_result_id(job_id), job["user_id"])).fetchone():
             status_code, error = 200, None
-        charges = c.execute("""SELECT id,cost FROM usage_logs
-                               WHERE user_id=? AND request_id IN (?,?,?) AND cost>0""",
-                            (job["user_id"], job_id, job_id + FALLBACK_SUFFIX, job_id + FALLBACK_SUFFIX * 2)).fetchall()
+        charges = c.execute(f"""SELECT id,cost FROM usage_logs
+                                WHERE user_id=? AND request_id IN ({HOP_MARKS}) AND cost>0""",
+                            (job["user_id"], *hop_ids(job_id))).fetchall()
         cost = sum(charge["cost"] for charge in charges)
         # Legacy workers issued unlinked credits. Their interrupted jobs cannot be
         # reconciled automatically without risking a second refund.
