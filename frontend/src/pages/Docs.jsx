@@ -89,7 +89,7 @@ const ERRORS = [
   ['413', 'request_too_large', "So'rov hajmi chegaradan oshdi (2 MB, rasm yoki fayl bilan 24 MB)."],
   ['429', 'rate_limit_exceeded, too_many_concurrent, key_limit_reached', "Chegara oshdi. Retry-After sarlavhasida kutish vaqti (soniya) bor."],
   ['502', 'upstream_error, upstream_failed, generation_failed', "Model javob bermadi yoki javobi buzildi. Pul yechilmaydi, qayta urinib ko'ring."],
-  ['503', 'model_busy, model_offline, model_unavailable, server_busy', "Model band yoki vaqtincha ishlamayapti. Retry-After dagi vaqtdan keyin qayta urinib ko'ring."],
+  ['503', 'model_busy, model_offline, model_unavailable, server_busy, network_down', "Model band yoki vaqtincha ishlamayapti. Retry-After dagi vaqtdan keyin qayta urinib ko'ring."],
   ['504', 'upstream_timeout', "Model belgilangan vaqtda javob bermadi. Pul yechilmaydi."],
 ]
 

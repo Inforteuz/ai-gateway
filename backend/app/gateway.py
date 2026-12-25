@@ -20,7 +20,7 @@ from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
+from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, netcheck, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, client_ip
 from .db import Database, now
 
@@ -811,6 +811,8 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
     """
     # server_busy is a PROVIDER queue deadline, not a gateway-wide limit.
     # too_many_concurrent is per KEY (both process and database); never bypass it.
+    if exc.code == "network_down":
+        return None
     if exc.code == "server_busy":
         if not target or target["provider"] == (actual_provider or model["provider"]):
             return None
@@ -1417,10 +1419,17 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
         outgoing = {**payload, "stream": True, "stream_options": {"include_usage": True}} if guarded else payload
         req = client.build_request("POST", url, json=outgoing, headers=headers, timeout=timeout)
         ticket.attribution["attempts"] = ticket.attribution.get("attempts", 0) + 1
+        sending = client.send(req, stream=stream or guarded)
         if pro_limit:
-            resp = await asyncio.wait_for(client.send(req, stream=stream or guarded), timeout=pro_limit)
-        else:
-            resp = await client.send(req, stream=stream or guarded)
+            sending = asyncio.wait_for(sending, timeout=pro_limit)
+        if model.get("provider") != "local" and url.endswith(routing.IMAGE_ENDPOINTS):
+            sending = netcheck.guarded(state, sending)
+        resp = await sending
+    except netcheck.NetworkDown:
+        # Every other picture source is behind the same way out, so nothing else is tried (_stand_in_for)
+        await ticket.finish(status_code=503, error="network_down")
+        raise ApiError(503, "network_down", "Serverning internet aloqasi uzilgan. Bir necha daqiqadan keyin qayta urinib ko'ring.",
+                       "server_error", {"Retry-After": "60"})
     except (httpx.ConnectError, httpx.ConnectTimeout):
         await ticket.finish(status_code=503, error="upstream_unavailable")
         raise ApiError(503, "model_offline", "Model serveri hozir ulanmagan. Birozdan keyin qayta urinib ko'ring.", "server_error",

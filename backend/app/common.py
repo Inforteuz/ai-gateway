@@ -52,6 +52,7 @@ API_ERRORS_EN = {
     # model
     "model_not_found": "The requested model does not exist.",
     "model_offline": "The requested model is offline.",
+    "network_down": "The server has lost its internet connection. Try again in a few minutes.",
     "model_unavailable": "The requested model is unavailable right now.",
     "model_temporarily_unavailable": "This model is temporarily unavailable: its latest requests failed. "
                                      "It comes back on its own once it works again.",

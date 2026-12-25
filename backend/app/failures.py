@@ -4,7 +4,7 @@ from __future__ import annotations
 # Problems on our side (model/server): not the client's fault.
 PLATFORM_ERRORS = {
     "reasoning_budget_exceeded", "generation_budget_exceeded", "generation_failed",
-    "model_offline", "upstream_unavailable", "upstream_timeout", "upstream_error", "server_busy",
+    "model_offline", "network_down", "upstream_unavailable", "upstream_timeout", "upstream_error", "server_busy",
     "stream_interrupted", "stream_stalled", "stream_too_long", "stream_upstream_error", "internal_error", "abandoned", "empty_stream", "bad_upstream_json",
 }
 
@@ -22,6 +22,7 @@ ERROR_LABELS = {
     "generation_failed": "Generation stopped by loop protection",
     "model_offline": "Model serveri ulanmagan",
     "upstream_unavailable": "Model serveri ulanmagan",
+    "network_down": "Serverning internet aloqasi uzilgan",
     "upstream_timeout": "Model javob berishga ulgurmadi",
     "upstream_error": "Model serveri xato qaytardi",
     "server_busy": "Model band (navbat to'ldi)",

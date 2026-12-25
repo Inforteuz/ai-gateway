@@ -1777,6 +1777,8 @@ export default {
   "api.err.upstream_rejected": "The model rejected the request. Try rephrasing the prompt.",
   "api.err.face_rejected": "The model does not draw real people, including public figures. Change the prompt.",
   "api.err.model_offline": "The model is offline right now. Try again shortly.",
+  "api.err.network_down": "The server has lost its internet connection. Try again in a few minutes.",
+  "Serverning internet aloqasi uzilgan": "The server lost its internet connection",
   "api.err.model_unavailable": "This model is not available right now.",
   "api.err.generation_failed": "The model returned no result. Try again.",
   "api.err.request_too_large": "The request is too large.",

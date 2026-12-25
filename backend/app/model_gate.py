@@ -45,7 +45,8 @@ CACHE_TTL = 20.0
 # Outcomes that are not the model's fault: this module's own refusals, and video jobs cut by our
 # own restart or a full queue (app/videos.py recover()). A used-up plan has its own switch
 # (app/media_plan.py): the model must answer as soon as the plan is renewed, not hours later.
-IGNORED_ERRORS = ("external:plan_out", "model_temporarily_unavailable", "video_interrupted", "queue_timeout")
+# An outage of our own internet connection (app/netcheck.py) says nothing about the model either.
+IGNORED_ERRORS = ("external:plan_out", "network_down", "model_temporarily_unavailable", "video_interrupted", "queue_timeout")
 # Rows that run on another upstream's browser tabs (cluster): `flow-pro` uses the Flow tabs,
 # Image Pro draws on the Gemini tabs. DeepSeek channels all run on the "deepseek" tabs.
 SHARED_TABS = {"flow-pro": "flow", "image-pro": "gemini"}

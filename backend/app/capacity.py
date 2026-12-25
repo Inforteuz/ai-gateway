@@ -136,7 +136,7 @@ def route_ok(state, row) -> None:
 
 
 def route_failed(state, row, exc):
-    if row["provider"] not in ROUTED_PROVIDERS or exc.code in ("key_concurrency", "insufficient_funds"):
+    if row["provider"] not in ROUTED_PROVIDERS or exc.code in ("key_concurrency", "insufficient_funds", "network_down"):
         return
     if getattr(exc, "request_side", False):
         # One client's malformed request must not rest the route for everyone (2026-12-09).

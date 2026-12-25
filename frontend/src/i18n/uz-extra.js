@@ -1777,6 +1777,8 @@ export default {
   "api.err.upstream_rejected": "Model so‘rovni rad etdi. Tavsifni o‘zgartirib ko‘ring.",
   "api.err.face_rejected": "Model haqiqiy odamlar, jumladan taniqli shaxslar rasmini chizmaydi. Tavsifni o‘zgartiring.",
   "api.err.model_offline": "Model hozir ishlamayapti. Birozdan keyin qayta urinib ko‘ring.",
+  "api.err.network_down": "Serverning internet aloqasi uzilgan. Bir necha daqiqadan keyin qayta urinib ko‘ring.",
+  "Serverning internet aloqasi uzilgan": "Serverning internet aloqasi uzilgan",
   "api.err.model_unavailable": "Bu model hozircha mavjud emas.",
   "api.err.generation_failed": "Model natija bermadi. Qayta urinib ko‘ring.",
   "api.err.request_too_large": "So‘rov hajmi juda katta.",
