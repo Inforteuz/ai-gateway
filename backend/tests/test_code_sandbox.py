@@ -45,6 +45,7 @@ def box(env, setup, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(media_tools, "SANDBOX_SOCKET", str(socket))
     monkeypatch.setattr(media_tools, "_sandbox", lambda: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=sandbox), base_url="http://sandbox"))
+    monkeypatch.setattr(media_tools, "_RUNS", {})
     seen, script, key, user = setup
     owner, _ = add_key(env, add_user(env, "owner@test.uz", role="admin", balance_som=1000))
     return ran, seen, script, owner, key
@@ -77,6 +78,33 @@ def test_who_may_run_code(env, box, who, owner_gets, others_get):
         script.append(_reply("Qanday video?"))
         _messages(env, key, ASK)
         assert ("run_video_code" in _offered(seen["bodies"][-1])) is gets
+
+
+def test_a_busy_sandbox_is_not_waited_for_without_end(env, box, monkeypatch):
+    ran, seen, script, owner, _ = box
+
+    class Taken:
+        async def acquire(self):
+            await media_tools.asyncio.sleep(30)
+
+        def release(self):
+            raise AssertionError("released a lock it never had")
+    monkeypatch.setattr(media_tools, "_ONE_PROGRAM", Taken())
+    monkeypatch.setattr(media_tools, "CODE_QUEUE_WAIT", 0.05)
+    script += [_reply(calls=[("run_video_code", {"code": "print(1)"})]), _reply("Bo'lmadi.")]
+    _messages(env, owner, ASK)
+    assert "busy" in seen["bodies"][1]["messages"][-1]["content"] and ran == []
+
+
+def test_failed_programs_count_too(env, box, monkeypatch):
+    ran, seen, script, owner, other = box
+    env.db.set_setting("chat_code_sandbox", "all")
+    monkeypatch.setattr(media_tools, "MAX_RUNS_AN_HOUR", 1)
+    for n, key in enumerate((owner, owner, other)):
+        script += [_reply(calls=[("run_video_code", {"code": f"BROKEN {n}"})]), _reply("Bo'lmadi.")]
+        _messages(env, key, f"{ASK} {n}")
+    told = [b["messages"][-1]["content"] for b in seen["bodies"][1::2]]
+    assert ["most allowed" in t for t in told] == [False, True, False] and len(ran) == 2
 
 
 def test_an_endless_answer_is_cut(env, box, monkeypatch):

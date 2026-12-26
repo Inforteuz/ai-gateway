@@ -76,6 +76,8 @@ CLIP_POLL = 3.0
 SANDBOX_SOCKET = os.getenv("SF_SANDBOX_SOCKET", "/run/sandbox/run.sock")
 CODE_SECONDS = 280         # a program's own time limit
 CODE_START_WAIT = 25.0     # the sandbox starts anew after each program
+CODE_QUEUE_WAIT = 90.0     # for other people's programs to end; past it the model is told to do it another way
+MAX_RUNS_AN_HOUR = 20      # programs one account may start, the failed ones too: motion_hourly_limit counts only videos
 MAX_CODE = 200_000
 RENDER_TIMEOUT = 450.0     # the renderer's own 420 s (its queue wait included), and the reply on top
 DEFAULT_VIDEO_MODEL, DEFAULT_PRO_MODEL, DEFAULT_IMAGE_MODEL = "sable-video", "sable-video-pro", "sable-image-pro"
@@ -524,8 +526,24 @@ def _sandbox() -> httpx.AsyncClient:
                              timeout=httpx.Timeout(CODE_SECONDS + 30, connect=3.0))
 
 
+_RUNS: dict[int, list[float]] = {}
+
+
+def _may_run(user_id: int) -> bool:
+    """Counts one more program of this account, unless it used up its hour."""
+    since = time.monotonic() - 3600
+    for other in [u for u, runs in _RUNS.items() if runs[-1] < since]:
+        del _RUNS[other]
+    runs = [t for t in _RUNS.get(user_id, ()) if t >= since]
+    if len(runs) >= MAX_RUNS_AN_HOUR:
+        return False
+    _RUNS[user_id] = [*runs, time.monotonic()]
+    return True
+
+
 async def _run_program(code: str) -> httpx.Response:
-    async with _ONE_PROGRAM:
+    await asyncio.wait_for(_ONE_PROGRAM.acquire(), CODE_QUEUE_WAIT)
+    try:
         deadline = time.monotonic() + CODE_START_WAIT
         while True:
             try:
@@ -547,6 +565,8 @@ async def _run_program(code: str) -> httpx.Response:
                 if late or time.monotonic() > deadline:
                     raise
             await asyncio.sleep(0.5)
+    finally:
+        _ONE_PROGRAM.release()
 
 
 async def _run_code(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
@@ -559,9 +579,15 @@ async def _run_code(state, key: dict, ip: str | None, args: dict) -> tuple[str, 
     limit = _int(settings.get("motion_hourly_limit"), DEFAULT_HOURLY_RENDERS)
     if await run_in_threadpool(_made_this_hour, state.db, key["user_id"]) >= limit:
         return _HOURLY_LIMIT.format(limit), None
+    if not _may_run(key["user_id"]):
+        return (f"Error: this account ran {MAX_RUNS_AN_HOUR} programs in the last hour, the most allowed. "
+                "Tell the user to try again later."), None
     t0 = time.monotonic()
     try:
         resp = await _run_program(code)
+    except asyncio.TimeoutError:
+        return ("Error: the sandbox is busy with other programs. Make the video another way if you can, "
+                "or tell the user to try again in a few minutes."), None
     except httpx.HTTPError as e:
         log.warning("code sandbox failed: %s", type(e).__name__)
         return ("Error: the sandbox stopped before the program finished, most likely because it ran out of memory. "
