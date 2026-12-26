@@ -206,7 +206,9 @@ _SOUND_NOTE = (
     " The page itself is recorded without sound: add sound with `music` and `voiceover`. Give the video sound unless "
     "the user wants it silent: music by default, and a voiceover when the video explains, presents or tells something. "
     "Write the voiceover in the user's language, start each line when its scene appears, and count about 12 characters "
-    "a second so that it fits; a video shorter than its voiceover is made longer (30 seconds at most).")
+    "a second so that it fits; a video shorter than its voiceover is made longer (30 seconds at most). Add `effects` "
+    "for what the viewer sees happen: footsteps, landings, a door, a whoosh with a title, wind or birds behind it all. "
+    "Two to five fitting sounds; with them keep the music soft or leave it out.")
 _SOUND_PARAMS = {
     "music": {"type": "string", "description": "Background music in English: mood, genre, instruments, tempo. "
                                                "Do not name artists or songs. Leave out for none."},
@@ -215,6 +217,16 @@ _SOUND_PARAMS = {
                       "at": {"type": "number", "description": "Second of the video at which the line starts."},
                       "text": {"type": "string", "description": "The words to speak, numbers written out."}},
                       "required": ["at", "text"]}},
+    "effects": {"type": "array", "maxItems": voice.MAX_EFFECTS, "description": "Sound effects.",
+                "items": {"type": "object", "properties": {
+                    "text": {"type": "string", "description": "The sound in English: what makes it, the material, the place. "
+                                                              "For footsteps describe ONE step."},
+                    "at": {"type": "number", "description": "Second at which it happens (a sound heard once)."},
+                    "seconds": {"type": "number", "description": "Its length, 0.5 to 8 (default 1.5)."},
+                    "on": {"type": "string", "description": "Footsteps: the `name` of a character that s.travel() moves in the "
+                                                            "3D kit. The sound is played at each of its landings by itself."},
+                    "ambience": {"type": "boolean", "description": "true: the sound of the place, quiet, through the whole video."}},
+                    "required": ["text"]}},
     "voice": {"type": "string", "enum": ["female", "male"], "description": "The narrator (default female)."},
     "voice_language": {"type": "string", "description": "Two-letter language code of the voiceover: uz, ru, en..."}}
 
@@ -415,11 +427,43 @@ def _lines(args: dict) -> list[tuple[float, str]]:
     return out
 
 
+def _effects(args: dict, seconds: float) -> list[dict]:
+    """The sound effects asked for, as {"kind", "at", "on", "text", "seconds"}; malformed ones are left out."""
+    out = []
+    for e in args.get("effects") if isinstance(args.get("effects"), list) else []:
+        text = " ".join(str(e.get("text") or "").split())[:300] if isinstance(e, dict) else ""
+        if not text:
+            continue
+        on = str(e.get("on") or "").strip()[:60]
+        kind = "steps" if on else "ambience" if e.get("ambience") is True else "effect"
+        at, long = (float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+                    for v in (e.get("at"), e.get("seconds")))
+        at = max(at or 0.0, 0.0) if kind == "effect" else 0.0
+        if at < seconds:
+            out.append({"kind": kind, "at": round(at, 2), "on": on, "text": text, "seconds": long})
+    return out[:voice.MAX_EFFECTS]
+
+
+async def _make_effects(settings: dict, wanted: list[dict]) -> list[dict]:
+    """The tracks of the effects that could be made."""
+    gate = asyncio.Semaphore(voice.AT_ONCE)
+
+    async def make(e: dict) -> dict | None:
+        async with gate:
+            try:
+                sound = await voice.effect(settings, e["kind"], e["text"], e["seconds"])
+            except voice.VoiceError:
+                return None
+        return {"kind": e["kind"], "at": e["at"], "on": e["on"], "mp3": base64.b64encode(sound).decode()}
+    return [t for t in await asyncio.gather(*(make(e) for e in wanted)) if t]
+
+
 async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> tuple[list[dict], float, list[str]]:
     """(tracks for the renderer, the clip's length, what is missing). Raises ValueError with a message for the
     model when its voiceover cannot fit. A source that fails leaves the clip without that sound, not undone."""
     lines, tune = _lines(args), str(args.get("music") or "").strip()[:400]
-    if not lines and not tune:
+    effects = _effects(args, seconds)
+    if not lines and not tune and not effects:
         return [], seconds, []
     if not voice.ready(settings):
         return [], seconds, ["sound"]
@@ -447,6 +491,11 @@ async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> 
                            "mp3": base64.b64encode(await voice.music(settings, tune, seconds)).decode()})
         except voice.VoiceError:
             missing.append("music")
+    if effects:
+        made = await _make_effects(settings, effects)
+        tracks += made
+        if len(made) < len(effects):
+            missing.append("sound effects (some of them)" if made else "sound effects")
     return tracks, seconds, missing
 
 
@@ -495,7 +544,8 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
     try:
         async with _http() as client:
             resp = await client.post(f"{base}/render", json={"html": html, "seconds": seconds, "fps": fps, "width": width,
-                                                             "height": height, **({"audio": tracks} if tracks else {})})
+                                                             "height": height, **({"accept_picture": True} if args.get("last_try") else {}),
+                                                             **({"audio": tracks} if tracks else {})})
     except httpx.HTTPError as e:
         log.warning("motion render failed: %s", type(e).__name__)
         _renderer_rests_until = time.monotonic() + RENDERER_REST
@@ -524,6 +574,14 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         missing = ["sound"]
     note = (f"\nThe video was made without its {' and '.join(missing)}: that is not available right now. Tell the "
             "user, and do not render it again for this.") if missing else ""
+    try:
+        wrong = str(json.loads(resp.headers.get("x-picture") or '""') or "")
+    except ValueError:
+        wrong = ""
+    if wrong:
+        log.warning("motion video sent with a bad picture: %s", wrong[:80])
+        note += (f"\nThe picture does not look right: {wrong}. No more tries are left in this answer. Tell the user this "
+                 "honestly and offer to make the video again; do not call it finished or good.")
     try:
         errors = json.loads(resp.headers.get("x-console-errors") or "[]")
     except ValueError:
@@ -673,6 +731,7 @@ async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str
     if name == GUIDE_TOOL:
         return motion_guide.GUIDE, None
     args = parse_args(call)
+    args["last_try"] = uses[name] >= MAX_USES[name]     # a bad picture goes back to the model, except the last time
     work = {VIDEO_TOOL: _generate_video, CODE_TOOL: _run_code}.get(name, _render_motion)
     text, job_id = await work(state, key, ip, args)
     link = re.search(r"https?://\S+|/v1/media/\S+", text) if job_id else None

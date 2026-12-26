@@ -8,12 +8,14 @@
 import * as THREE from "https://studio.local/three.module.min.js";
 import { RoundedBoxGeometry } from "https://studio.local/RoundedBoxGeometry.js";
 import { mergeGeometries } from "https://studio.local/BufferGeometryUtils.js";
+import { journey } from "https://studio.local/gait.js";
 
 export { THREE, RoundedBoxGeometry, mergeGeometries };
 
 const C = (c) => new THREE.Color(c);
 const V = (a) => (a && a.isVector3 ? a.clone() : new THREE.Vector3(...(a || [0, 0, 0])));
 let seed = 7;
+const TAU = Math.PI * 2;
 export const rnd = (a = 1, b) => { seed = (seed * 16807) % 2147483647; const r = seed / 2147483647; return b === undefined ? r * a : a + r * (b - a); };
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 export const ease = (x) => { x = clamp(x); return x * x * (3 - 2 * x); };
@@ -119,6 +121,7 @@ export async function studio(options = {}) {
   const quad = new Quad(renderer);
   const sunDir = V(look.at).normalize();
   const time = { value: 0 };
+  const sunX = new THREE.Vector3(0, 1, 0).cross(sunDir).normalize(), sunY = sunDir.clone().cross(sunX);
   const indoor = look.indoor;
 
   // --- sky: drawn once into a panorama, then used as background and as the light of the whole scene
@@ -225,7 +228,7 @@ export async function studio(options = {}) {
 
   /** Grows fur on a mesh: shells over its surface. `length` is in the mesh's own units. */
   function fur(mesh, o = {}) {
-    const { color = "#e8893a", tip = null, length = 0.16, density = 90, layers = 26, droop = 0.35 } = o;
+    const { color = "#e8893a", tip = null, length = 0.16, density = 130, layers = 28, droop = 0.75 } = o;
     const base = C(color), end = tip ? C(tip) : base.clone().lerp(C("#fff"), 0.28);
     mesh.material = physical({ color: base.clone().multiplyScalar(0.42), roughness: 1 });
     const m = new THREE.MeshLambertMaterial();
@@ -239,9 +242,9 @@ export async function studio(options = {}) {
         uniform float uDen; uniform vec3 uA,uB; varying float vL; varying vec3 vP;
         float h3(vec3 p){ p=fract(p*vec3(.1031,.1030,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.x+p.y)*p.z); }`)
         .replace("#include <map_fragment>", `
-        vec3 q=vP*uDen*.5, c=floor(q); float r=h3(c), d=length(fract(q)-.5+.28*(vec3(h3(c+7.),h3(c+13.),h3(c+19.))-.5));
+        vec3 q=vP*uDen*.5; q+=2.2*sin(q.yzx*.21+1.7*sin(q.zxy*.13)); vec3 c=floor(q); float r=h3(c), d=length(fract(q)-.5+.28*(vec3(h3(c+7.),h3(c+13.),h3(c+19.))-.5));
         if(d>mix(.62,.10,vL)||vL>.45+.55*r) discard;
-        diffuseColor.rgb=mix(uA*.38,mix(uA,uB,r*.7+vL*.3),smoothstep(0.,.75,vL))*(.86+.28*r);`);
+        diffuseColor.rgb=mix(uA*.38,mix(uA,uB,r*.7+vL*.3),smoothstep(0.,.75,vL))*(.93+.14*r)*(.9+.2*h3(floor(vP*9.)));`);
     };
     const g = new THREE.InstancedBufferGeometry();
     g.index = mesh.geometry.index; for (const k of ["position", "normal", "uv"]) if (mesh.geometry.attributes[k]) g.setAttribute(k, mesh.geometry.attributes[k]);
@@ -280,11 +283,37 @@ export async function studio(options = {}) {
     return material;
   }
 
-  const ground = { y: () => 0 };
+  const ground = { y: () => 0, kind: "" };
+  // Prints: a picture of the ground from above (0.5 = untouched, darker = pressed down) that the land bends its light by
+  const PRINT_PX = 2048, printCanvas = document.createElement("canvas"); printCanvas.width = printCanvas.height = 4;
+  const print = { g: printCanvas.getContext("2d"), at: new THREE.Vector4(0, 0, 1, 0), map: new THREE.CanvasTexture(printCanvas) };
+  print.map.flipY = false; print.map.generateMipmaps = false; print.map.minFilter = THREE.LinearFilter;
+  const SOFT = { snow: 1, sand: 0.85, forest: 0.45, grass: 0.35 };       // how deep a foot goes in
+  const contacts = Array.from({ length: 24 }, () => new THREE.Vector4(0, 9, 0, 0));      // x, height, z, radius of what stands on the ground
+  function openPrints(x0, z0, x1, z1) {                    // the ground the characters cross, at most 5 mm to 1 cm a pixel
+    if (print.at.w) { const h = print.at.z / 2; x0 = Math.min(x0, print.at.x - h); x1 = Math.max(x1, print.at.x + h); z0 = Math.min(z0, print.at.y - h); z1 = Math.max(z1, print.at.y + h); }
+    printCanvas.width = printCanvas.height = PRINT_PX; print.map.dispose(); print.map.needsUpdate = true;
+    print.g.fillStyle = "rgb(128,128,128)"; print.g.fillRect(0, 0, PRINT_PX, PRINT_PX);
+    print.at.set((x0 + x1) / 2, (z0 + z1) / 2, clamp(Math.max(x1 - x0, z1 - z0) + 3, 6, 26), SOFT[ground.kind] || 0);
+  }
+  const again = () => { for (const w of travellers) w.pressed = 0; };      // a new sheet of ground: the old prints go on it too
+  function press(x, z, turn, w, l, paw) {
+    const g = print.g, k = PRINT_PX / print.at.z, blob = (bx, bz, bw, bl) => {
+      g.save(); g.translate((x - print.at.x) * k + PRINT_PX / 2, (z - print.at.y) * k + PRINT_PX / 2); g.rotate(-turn);
+      g.translate(bx * k, bz * k); g.scale(bw * k * 0.78, bl * k * 0.78);
+      const f = g.createRadialGradient(0, 0, 0, 0, 0, 1);
+      f.addColorStop(0, "rgba(18,18,18,1)"); f.addColorStop(0.55, "rgba(26,26,26,1)"); f.addColorStop(0.70, "rgba(128,128,128,.9)"); f.addColorStop(0.80, "rgba(200,200,200,.75)"); f.addColorStop(1, "rgba(150,150,150,0)");
+      g.fillStyle = f; g.beginPath(); g.arc(0, 0, 1, 0, 7); g.fill(); g.restore();
+    };
+    if (paw) { blob(0, -l * 0.12, w * 0.95, l * 0.8); for (const a of [-0.36, -0.12, 0.12, 0.36]) blob(a * w, l * (0.44 - Math.abs(a) * 0.35), w * 0.3, l * 0.3); }
+    else { blob(0, l * 0.18, w, l * 0.72); blob(0, -l * 0.27, w * 0.86, l * 0.5); }
+    print.map.needsUpdate = true;
+  }
   /** The land: "grass" | "forest" | "sand" | "snow" | "asphalt" | "floor". Gentle hills far away, flat near 0. */
   function land(kind = "grass", o = {}) {
     const colors = { grass: ["#4c6b27", "#7d8f3d"], forest: ["#4a4327", "#6d7a35"], sand: ["#c9a56b", "#e3c48f"], snow: ["#dfe8f2", "#ffffff"], asphalt: ["#2b2d30", "#3d4044"], floor: [look.horizon, look.horizon] }[kind] || ["#4c6b27", "#7d8f3d"];
-    const flat = kind === "floor" || kind === "asphalt", hill = o.hills ?? (flat ? 0 : 1);
+    ground.kind = kind; if (print.at.w) print.at.w = SOFT[kind] || 0;
+    const flat = kind === "floor" || kind === "asphalt", rough = { snow: 0.55, sand: 0.7, forest: 0.9, grass: 0.8 }[kind] || 0, hill = o.hills ?? (flat ? 0 : 1);
     ground.y = (x, z) => hill * (Math.sin(x * 0.11 + 1) * Math.cos(z * 0.09) * 1.5 + Math.sin(x * 0.31) * Math.sin(z * 0.27) * 0.25) * ease((Math.hypot(x, z) - 5) / 22);
     const g = new THREE.PlaneGeometry(220, 220, flat ? 1 : 200, flat ? 1 : 200); g.rotateX(-Math.PI / 2);
     const p = g.attributes.position;
@@ -294,12 +323,23 @@ export async function studio(options = {}) {
     const path = o.path ? [C(o.path.color || "#b08d5e"), o.path.width || 1.6, o.path.bend ?? 0.6] : null;
     m.onBeforeCompile = (s) => {
       if (!wet) lit(s);
-      Object.assign(s.uniforms, { uN: { value: grain }, uA: { value: C(o.color || colors[0]) }, uB: { value: C(o.color2 || o.color || colors[1]) }, uP: { value: path ? path[0] : C("#000") }, uW: { value: path ? path[1] : 0 }, uBend: { value: path ? path[2] : 0 } });
+      Object.assign(s.uniforms, { uN: { value: grain }, uA: { value: C(o.color || colors[0]) }, uB: { value: C(o.color2 || o.color || colors[1]) }, uP: { value: path ? path[0] : C("#000") }, uW: { value: path ? path[1] : 0 }, uBend: { value: path ? path[2] : 0 }, uPrint: { value: print.map }, uPrintAt: { value: print.at }, uC: { value: contacts }, uShine: { value: kind === "snow" ? look.power * 0.5 : 0 } });
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vW;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvW=position;");
-      s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vW; uniform vec3 uA,uB,uP; uniform float uW,uBend; uniform sampler2D uN;`)
+      s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vW; uniform vec3 uA,uB,uP; uniform float uW,uBend,uShine; uniform sampler2D uN,uPrint; uniform vec4 uPrintAt; uniform vec4 uC[24];
+        float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+        float printed(vec2 p){ vec2 u=(p-uPrintAt.xy)/uPrintAt.z+.5; return uPrintAt.w>0.&&u.x>0.&&u.y>0.&&u.x<1.&&u.y<1.?texture2D(uPrint,u).r-.502:0.; }
+        float bumps(vec2 p){ return texture2D(uN,p*.11).r*.62+texture2D(uN,p.yx*.43).r*.26+texture2D(uN,p*1.9).r*.12; }`)
         .replace("#include <map_fragment>", `float n=texture2D(uN,vW.xz*.045).r*.6+texture2D(uN,vW.zx*.21).r*.4, f=texture2D(uN,vW.xz*1.3).r; vec3 c=mix(uA,uB,smoothstep(.3,.7,n))*(${kind === "snow" ? ".90+.2*f" : ".62+.76*f"});
           if(uW>0.){ float e=abs(vW.z-sin(vW.x*.22)*uBend)+(n-.5)*.7; c=mix(uP*(.60+.75*f)*(.8+.4*n),c,smoothstep(uW*.42,uW*.62,e)); }
-          diffuseColor.rgb=${kind === "floor" ? "uA" : "c"};`);
+          diffuseColor.rgb=${kind === "floor" ? "uA" : "c"};
+          float pr=printed(vW.xz); diffuseColor.rgb*=mix(vec3(1.),${kind === "snow" ? "vec3(.46,.56,.76)" : "vec3(.52)"},clamp(-pr*2.6,0.,1.)*uPrintAt.w);
+          float under=0.; for(int i=0;i<24;i++){ if(uC[i].w<=0.) continue; vec2 q=(vW.xz-uC[i].xz)/uC[i].w; under+=exp(-dot(q,q)*1.4)*exp(-max(uC[i].y,0.)/uC[i].w*1.6); }
+          diffuseColor.rgb*=1.-.6*min(under,1.);`);
+      if (rough) s.fragmentShader = s.fragmentShader.replace("#include <normal_fragment_maps>", `{ float e=.012+.0015*length(vViewPosition), h0=bumps(vW.xz), far=1./(1.+.05*length(vViewPosition));
+          vec2 slope=vec2(bumps(vW.xz+vec2(e,0.))-h0,bumps(vW.xz+vec2(0.,e))-h0)/e*${(0.055 * rough).toFixed(3)}*far;
+          float p0=printed(vW.xz), w=uPrintAt.z/2048.*1.5; slope+=vec2(printed(vW.xz+vec2(w,0.))-p0,printed(vW.xz+vec2(0.,w))-p0)/w*.085*uPrintAt.w;
+          slope=clamp(slope,-1.6,1.6); normal=normalize(normal-(viewMatrix*vec4(slope.x,0.,slope.y,0.)).xyz); }`)
+        .replace("#include <emissivemap_fragment>", `if(uShine>0.){ vec2 g=floor(vW.xz*130.); float s=hash(g), a=hash(g+floor(cameraPosition.xz*9.)); totalEmissiveRadiance+=vec3(.9,.95,1.)*step(.9965,s)*step(.55,a)*uShine*smoothstep(7.,2.,length(vViewPosition)); }`);
     };
     ground.path = path;
     const mesh = new THREE.Mesh(g, m); mesh.receiveShadow = true; scene.add(mesh);
@@ -376,7 +416,7 @@ export async function studio(options = {}) {
     }
     L.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); L.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
     const leafMat = foliage(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), ".045");
-    const a = C(color), b = C(color2), c = new THREE.Color(), up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), qn = new THREE.Quaternion(), tw = new THREE.Quaternion();
+    const a = C(color), b = C(color2), c = new THREE.Color(), white = C("#eef4fb"), up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), qn = new THREE.Quaternion(), tw = new THREE.Quaternion();
     const crown = cells(L, leafMat, true, (put) => spots.forEach(([x, z, h], t) => {
       const y = ground.y(x, z), lean = rnd(-0.05, 0.05), w = h * 0.045, far2 = Math.hypot(x, z) > 18, n = Math.round(leaves * (far2 ? 0.4 : 1)), tone = rnd(-0.25, 0.25);
       place(trunk, t, x, y - 0.05, z, [w, h * (kind === "pine" ? 0.95 : 0.72), w], rnd(6.283), 0, lean);
@@ -390,11 +430,22 @@ export async function studio(options = {}) {
         } else { const p = puffs[k % 9]; D.position.set(x + p[0] + dir.x * p[3] * lift, y + p[1] + dir.y * p[3] * 0.8 * lift, z + p[2] + dir.z * p[3] * lift); }
         qn.setFromUnitVectors(up, dir); tw.setFromAxisAngle(up, rnd(6.283)); D.quaternion.copy(qn).multiply(tw);
         D.scale.setScalar(h * (kind === "pine" ? 0.030 : 0.026) * rnd(0.7, 1.3) * (far2 ? 1.65 : 1)); D.updateMatrix();
-        put(t, D.matrix, c.copy(a).lerp(b, clamp(rnd() * 0.75 + dir.y * 0.2 + tone + 0.1)).multiplyScalar(0.55 + 0.45 * lift));
+        c.copy(a).lerp(b, clamp(rnd() * 0.75 + dir.y * 0.2 + tone + 0.1)).multiplyScalar(0.55 + 0.45 * lift);
+        if (ground.kind === "snow" && rnd() < (kind === "pine" ? 0.42 : 0.3 + 0.4 * dir.y)) c.lerp(white, rnd(0.55, 0.95));
+        put(t, D.matrix, c);
       }
     }));
     trunk.frustumCulled = false; scene.add(trunk);
     return { trunk, crown, spots };
+  }
+
+  /** Snow lying on whatever faces up. */
+  function snowy(material, amount = 1) {
+    material.onBeforeCompile = (s) => {
+      s.fragmentShader = s.fragmentShader.replace("#include <color_fragment>", `#include <color_fragment>
+        { float up=inverseTransformDirection(normalize(vNormal),viewMatrix).y; diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.86,.91,.97),smoothstep(.35,.62,up)*${amount.toFixed(2)}); }`);
+    };
+    return material;
   }
 
   /** Stones lying around. */
@@ -402,28 +453,37 @@ export async function studio(options = {}) {
     const { count = 26, radius = 11, size = 0.22, color = "#8b867c" } = o, g = new THREE.IcosahedronGeometry(1, 4), p = g.attributes.position, v = new THREE.Vector3();
     for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); const k = 1 + 0.2 * Math.sin(v.x * 3.1 + 1) * Math.cos(v.y * 2.7) + 0.13 * Math.sin(v.z * 5.3 + v.x * 4); p.setXYZ(i, v.x * k * 1.25, v.y * k * 0.7, v.z * k); }
     g.computeVertexNormals();
-    const mesh = solid(new THREE.InstancedMesh(g, mat.stone(color), count));
+    const mesh = solid(new THREE.InstancedMesh(g, ground.kind === "snow" ? snowy(mat.stone(color)) : mat.stone(color), count));
     for (let i = 0; i < count; i++) { let x, z, k = 0; do { const q = rnd(6.283), r = rnd(1.5, radius); x = Math.cos(q) * r; z = Math.sin(q) * r; } while (!offPath(x, z, 0.1) && k++ < 30); place(mesh, i, x, ground.y(x, z), z, size * rnd(0.3, 1.4), rnd(6.283), rnd(-0.2, 0.2)); }
-    scene.add(mesh);
+    scene.add(mesh); stones.push(mesh); clearWay();
     return mesh;
   }
 
   /** Dust, pollen, fireflies or snow in the air around the camera's target. */
   function motes(o = {}) {
-    const { count = 160, size = 0.018, color = look.sun, power = 2.2, area = [12, 4, 8], speed = 0.15, fall = 0 } = o;
+    const { count = 160, size = o.fall ? 0.011 : 0.018, color = look.sun, power = 2.2, area = [12, 4, 8], speed = 0.15, fall = 0 } = o;
     const m = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: C(color).multiplyScalar(power) }), count), p = [];
     for (let i = 0; i < count; i++) p.push([rnd(-0.5, 0.5) * area[0], rnd(area[1]), rnd(-0.5, 0.5) * area[2], rnd(6.283), rnd(0.4, 1)]);
     m.frustumCulled = false; scene.add(m);
-    ticks.push((t) => { p.forEach(([x, y, z, a, s], i) => { const h = fall ? ((y - t * fall * s) % area[1] + area[1]) % area[1] : y + Math.sin(t * speed * 3 + a) * 0.3; place(m, i, focusAt.x + x + Math.sin(t * speed * 2 + a) * 0.5, h + 0.1, focusAt.z + z + Math.cos(t * speed + a) * 0.4, size * s); }); m.instanceMatrix.needsUpdate = true; });
+    ticks.push((t) => { p.forEach(([x0, y, z0, a, s], i) => { const x = x0 + area[0] * Math.round((focusAt.x - x0) / area[0]), z = z0 + area[2] * Math.round((focusAt.z - z0) / area[2]); const h = fall ? ((y - t * fall * s) % area[1] + area[1]) % area[1] : y + Math.sin(t * speed * 3 + a) * 0.3; place(m, i, x + Math.sin(t * speed * 2 + a) * 0.5, h + 0.1, z + Math.cos(t * speed + a) * 0.4, size * s); }); m.instanceMatrix.needsUpdate = true; });
     return m;
   }
 
   // --- camera
   const ticks = [], focusAt = new THREE.Vector3(0, 1, 0), lookAt = new THREE.Vector3(0, 1, 0);
-  let keys = null;
+  let keys = null, chase = null;
   /** Camera keys: [{ t: 0, from: [x,y,z], look: [x,y,z], fov }, ...], smooth between them. */
   const shot = (list) => { keys = list.map((k) => ({ ...k, from: V(k.from), look: V(k.look) })).sort((a, b) => a.t - b.t); };
   const move = (t) => {
+    if (chase) {
+      const { who, from, to, look: aim, fov } = chase, p = who.at(t), f = ramp(t, who.from, who.to);
+      camera.position.lerpVectors(from, to, f).add(p); lookAt.copy(aim).add(p);
+      camera.position.y = Math.max(camera.position.y, ground.y(camera.position.x, camera.position.z) + 0.12);
+      camera.position.x += Math.sin(t * 0.9) * 0.012; camera.position.y += Math.sin(t * 1.3 + 1) * 0.009;
+      if (fov && camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
+      camera.lookAt(lookAt); focusAt.copy(lookAt);
+      return;
+    }
     if (!keys) return;
     let i = keys.findIndex((k) => k.t > t); if (i < 0) i = keys.length; const a = keys[Math.max(0, i - 1)], b = keys[Math.min(keys.length - 1, i)];
     const f = ramp(t, a.t, b.t === a.t ? a.t + 1 : b.t);
@@ -432,6 +492,121 @@ export async function studio(options = {}) {
     if (a.fov && b.fov) { camera.fov = a.fov + (b.fov - a.fov) * f; camera.updateProjectionMatrix(); }
     camera.lookAt(lookAt); focusAt.copy(lookAt);
   };
+
+  /** The camera goes along with a traveller: `from` (and `to`, reached at the end) is where it is relative to him. */
+  const follow = (who, o = {}) => { const from = V(o.from || [2.2, 0.9, 4.2]); chase = { who, from, to: o.to ? V(o.to) : from, look: V(o.look || [0, 0.75, 0]), fov: o.fov }; };
+
+  // --- characters that really walk
+  const travellers = [], stones = [], ways = [], limbUp = new THREE.Vector3(0, 1, 0);
+  window.__studioSteps = [];
+  const debris = { list: [], mesh: null };
+  /**
+   * Takes `hero` (a Group that stands on y = 0, faces +z and has no legs of its own) along a path, on legs that step:
+   * { path: [[x,z],...], t: [from, to], gait: "walk"|"run"|"trot"|"hop", name,
+   *   legs: { height, gap, r, mat, joint, foot: [w,h,l], footMat, length, paw }, arms: [left, right], head, tail, ears: [..] }
+   * `legs.length` (front to hind) makes it four-legged.
+   */
+  function travel(hero, o = {}) {
+    const L = { height: 0.45, gap: 0.24, ...(o.legs || {}) }, four = L.length > 0, leg = L.height, r = L.r || leg * 0.13;
+    const size = L.foot || (four || L.paw ? [r * 2.5, r * 1.7, r * 3] : [r * 2.4, r * 1.7, r * 4]), paw = L.paw ?? four, skin = L.mat || mat.rubber("#2a2d33");
+    const points = (o.path || [[-2, 0], [2, 0]]).map(([x, z]) => new THREE.Vector3(x, 0, z));
+    const curve = points.length > 2 ? new THREE.CatmullRomCurve3(points, false, "centripetal") : new THREE.LineCurve3(points[0], points[points.length - 1]);
+    curve.arcLengthDivisions = 400;
+    const length = curve.getLength(), [from, to] = o.t || [0, 8];
+    const go = journey({ length, from, to, leg, gait: o.gait || (four ? "trot" : "walk"), feet: four ? 4 : 2, height: o.height });
+    const at = (d) => { const u = clamp(d / length), p = curve.getPointAt(u), dir = curve.getTangentAt(u); p.addScaledVector(dir, d < 0 ? d : Math.max(0, d - length)); return { p, turn: Math.atan2(dir.x, dir.z) }; };
+    const side = (x, z, turn, off) => [x + Math.cos(turn) * off, z - Math.sin(turn) * off];
+    const hips = four ? [[1, 1], [-1, 1], [1, -1], [-1, -1]].map(([a, b]) => new THREE.Vector3(a * L.gap / 2, leg, b * L.length / 2)) : [1, -1].map((a) => new THREE.Vector3(a * L.gap / 2, leg, 0));
+    const ankle = size[1] * 0.75, bone = (leg - ankle) * 0.56, limbs = hips.map(() => {
+      const upper = capsule(r, bone, skin, null, hero), lower = capsule(r * 0.82, bone, skin, null, hero), knee = sphere(r * 1.08, L.joint || skin, null, hero);
+      const foot = new THREE.Group(); hero.add(foot);
+      if (paw) sphere(1, L.footMat || skin, [0, -ankle + size[1] / 2, size[2] * 0.15], foot).scale.set(size[0] / 2, size[1] / 2, size[2] / 2);
+      else box(size[0], size[1], size[2], Math.min(...size) * 0.42, L.footMat || skin, [0, -ankle + size[1] / 2, size[2] * 0.18], foot);
+      return { upper, lower, knee, foot };
+    });
+    // the ground he crosses, and every landing on it
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    const steps = go.landings.map((s) => {
+      const { p, turn } = at(s.d + (four ? hips[s.foot].z : 0)), [x, z] = side(p.x, p.z, turn, hips[s.foot].x * (four ? 1 : 0.8));
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
+      return { ...s, x, z, turn };
+    });
+    if (steps.length) { openPrints(x0, z0, x1, z1); again(); }
+    for (const s of steps) ways.push([s.x, s.z]);
+    clearWay();
+    const name = o.name || `walker${travellers.length + 1}`, depth = () => Math.min(0.055, leg * 0.13) * (SOFT[ground.kind] || 0);
+    for (const s of steps) if (s.t >= 0) window.__studioSteps.push({ t: Math.round(s.t * 1000) / 1000, name, power: go.jump ? 1 : 0.8 });
+    const slot = travellers.reduce((n, w) => n + w.hips + 1, 0), inverse = new THREE.Matrix4(), tilt = new THREE.Euler(), pivot = new THREE.Vector3(), bent = new THREE.Vector3();
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), knee = new THREE.Vector3(), dir = new THREE.Vector3(), pole = new THREE.Vector3();
+    const between = (m, p, q) => { m.position.lerpVectors(p, q, 0.5); m.quaternion.setFromUnitVectors(limbUp, dir.subVectors(q, p).normalize()); m.scale.y = p.distanceTo(q) / (bone * 1.0 + 1e-6); };
+    const update = (t) => {
+      const d = go.dist(t), here = at(d), body = go.body(t), turn = here.turn;
+      const [bx, bz] = side(here.p.x, here.p.z, turn, body.sway), sink = depth(), swing = Math.cos(TAU * body.cycle) * body.moving;
+      tilt.set(body.pitch, turn + (four ? 0 : swing * 0.07), -body.sway / leg * 0.5, "YXZ");
+      pivot.set(0, leg, 0); bent.copy(pivot).applyEuler(tilt);
+      hero.position.set(bx, ground.y(here.p.x, here.p.z) + body.up - sink * 0.6 + Math.sin(t * 1.9) * leg * 0.006, bz).add(pivot).sub(bent);
+      hero.rotation.copy(tilt); hero.scale.set(1 - body.squash * 0.5, 1 + body.squash, 1 - body.squash * 0.5);
+      hero.updateMatrixWorld(true); inverse.copy(hero.matrixWorld).invert();
+      hips.forEach((hip, i) => {
+        const f = go.foot(i, t), q = at(f.d + (four ? hip.z : 0)), [fx, fz] = side(q.p.x, q.p.z, q.turn, hip.x * (four ? 1 : 0.8)), y = ground.y(fx, fz) + f.up - (f.down ? sink : sink * (1 - clamp(f.up / (sink * 2 + 1e-6))));
+        const l = limbs[i];
+        a.copy(hip); b.set(fx, y + ankle, fz).applyMatrix4(inverse); dir.subVectors(b, a);
+        const far = clamp(dir.length(), bone * 0.5, bone * 1.998); dir.normalize(); b.copy(a).addScaledVector(dir, far);
+        pole.set(0, 0, four && i > 1 ? -1 : 1); pole.addScaledVector(dir, -pole.dot(dir)).normalize();
+        knee.copy(a).addScaledVector(dir, far / 2).addScaledVector(pole, Math.sqrt(Math.max(0, bone * bone - far * far / 4)));
+        between(l.upper, a, knee); between(l.lower, knee, b); l.knee.position.copy(knee); l.foot.position.copy(b);
+        l.foot.rotation.set(f.pitch - body.pitch, q.turn - turn, 0);
+        contacts[slot + i]?.set(fx, f.up, fz, size[2] * 0.75);
+      });
+      contacts[slot + hips.length]?.set(bx, leg * 0.6 + body.up, bz, Math.max(L.gap, L.length || 0) * 0.9 + 0.12);
+      if (o.arms) o.arms.forEach((m, i) => { if (m) m.rotation.x = (i ? -1 : 1) * swing * (go.stance < 0.5 ? 0.85 : 0.5) + (go.jump ? -body.up / leg * 0.8 : 0); });
+      if (o.head) { o.head.rotation.x = -body.pitch * 0.7 + Math.cos(2 * TAU * body.cycle) * 0.025 * body.moving; o.head.rotation.z = body.sway / leg * 0.4; }
+      const late = go.body(t - 0.09);                      // what hangs on the body comes after it
+      if (o.tail) { o.tail.rotation.x = (late.up - body.up) / leg * 0.55 + late.pitch * 0.5; o.tail.rotation.y = Math.sin(TAU * body.cycle * (go.jump ? 0.5 : 1)) * 0.22 * (0.3 + body.moving); }
+      if (o.ears) o.ears.forEach((m) => { if (m) m.rotation.x = clamp((late.up - body.up) / leg * 0.9, -0.35, 0.35); });
+      for (; who.pressed < steps.length && steps[who.pressed].t <= t; who.pressed++) {
+        const s = steps[who.pressed]; if (!SOFT[ground.kind]) continue;
+        press(s.x, s.z, s.turn, size[0] * 1.12, size[2] * 1.1, paw);
+        if (s.t >= 0) kick(s, leg, go.jump ? 1.25 : 0.8);
+      }
+    };
+    const who = { name, from: go.from, to: go.to, at: (t) => { const { p } = at(go.dist(t)); p.y = ground.y(p.x, p.z); return p; }, facing: (t) => at(go.dist(t)).turn, landings: steps, hips: hips.length, hero, leg, update, pressed: 0 };
+    travellers.push(who); update(0);
+    return who;
+  }
+  /** No stone lies where somebody walks. */
+  function clearWay() {
+    const m = new THREE.Matrix4(), p = new THREE.Vector3(), q = new THREE.Quaternion(), k = new THREE.Vector3();
+    for (const mesh of stones) {
+      for (let i = 0; i < mesh.count; i++) { mesh.getMatrixAt(i, m); m.decompose(p, q, k); if (k.x > 0 && ways.some(([x, z]) => Math.hypot(x - p.x, z - p.z) < k.x * 1.3 + 0.25)) { m.makeScale(0, 0, 0); mesh.setMatrixAt(i, m); } }
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+  /** What a landing foot throws up. */
+  function kick(s, leg, force) {
+    const n = ground.kind === "snow" ? 34 : 9, v = Math.sqrt(leg) * force, y = ground.y(s.x, s.z);
+    for (let i = 0; i < n; i++) { const q = rnd(6.283), out = rnd(0.15, 0.75) * v; debris.list.push({ t: s.t, x: s.x + Math.cos(q) * 0.03, y, z: s.z + Math.sin(q) * 0.03, vx: Math.cos(q) * out + Math.sin(s.turn) * 0.35 * v, vy: rnd(0.5, 1.7) * v, vz: Math.sin(q) * out + Math.cos(s.turn) * 0.35 * v, r: 0.0022 + 0.0055 * Math.pow(rnd(), 3) }); }
+  }
+  function throwDebris(t) {
+    debris.list = debris.list.filter((p) => t - p.t < 0.9);
+    if (!debris.mesh) {
+      if (!debris.list.length) return;
+      debris.mesh = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshLambertMaterial({ color: { snow: "#ffffff", sand: "#d9bd88", forest: "#5b4a30", grass: "#5b4a30" }[ground.kind] || "#888", emissive: ground.kind === "snow" ? "#8fa3bd" : "#000", emissiveIntensity: 0.35 }), 400);
+      debris.mesh.frustumCulled = false; debris.mesh.castShadow = true; scene.add(debris.mesh);
+    }
+    for (let i = 0; i < 400; i++) {
+      const p = debris.list[i], u = p ? t - p.t : 0, y = p ? p.y + p.vy * u - 4.9 * u * u : -9;
+      place(debris.mesh, i, p ? p.x + p.vx * u : 0, y, p ? p.z + p.vz * u : 0, p && y > p.y - 0.02 && u >= 0 ? p.r * (1 - u * 0.6) : 0);
+    }
+    debris.mesh.instanceMatrix.needsUpdate = true;
+  }
+  /** What is wrong with the picture now: a traveller who is not in it, or too small to see (asked by the renderer). */
+  window.__studioCheck = () => travellers.flatMap((w) => {
+    camera.updateMatrixWorld();
+    const p = w.hero.getWorldPosition(new THREE.Vector3()), low = p.clone().project(camera), high = p.clone().add(new THREE.Vector3(0, w.leg * 2.2, 0)).project(camera);
+    const x = (low.x + high.x) / 2, y = (low.y + high.y) / 2, tall = Math.abs(high.y - low.y) / 2;
+    return [{ name: w.name, seen: low.z < 1 && Math.abs(x) < 0.97 && Math.abs(y) < 0.97, tall: Math.round(tall * 1000) / 1000 }];
+  });
 
   // --- picture: scene, ambient occlusion, depth of field, bloom, grading
   const main = target(W, H, { samples: options.samples ?? 4, depthBuffer: true });
@@ -463,18 +638,20 @@ export async function studio(options = {}) {
     vec3 T(vec2 u){ return min(texture2D(tC,u).rgb,vec3(30.)); }
     void main(){ float d=z(vUv); vec2 e=px*.32; vec3 m=T(vUv), near4=(T(vUv+vec2(e.x,0.))+T(vUv-vec2(e.x,0.))+T(vUv+vec2(0.,e.y))+T(vUv-vec2(0.,e.y)))*.25;
       vec3 c=mix(clamp(m+(m-near4)*.55,min(m,near4)*.8,max(m,near4)*1.2),soft(vUv),smoothstep(.5,1.6,coc(d)));
-      float a=0.; for(int i=0;i<4;i++) a+=texture2D(tA,vUv+(vec2(float(i-(i/2)*2),float(i/2))-.5)*2.*px).r;      // the 4x4 pattern of the pass averages out c*=mix(vec3(1.),mix(vec3(.10,.09,.12),vec3(1.),a*.25),.85);
+      float a=0.; for(int i=0;i<4;i++) a+=texture2D(tA,vUv+(vec2(float(i-(i/2)*2),float(i/2))-.5)*2.*px).r;      /* the 4x4 pattern of the pass averages out */
+      c*=mix(vec3(1.),mix(vec3(.16,.15,.19),vec3(1.),a*.25),.72);
       c+=texture2D(tB,vUv).rgb*.10+texture2D(tG,vUv).rgb*.13;
       c=aces(c*exposure*1.75); float l=dot(c,vec3(.2126,.7152,.0722)); c=mix(vec3(l),c,saturation); c=mix(c,c*c*(3.-2.*c),contrast);
       vec2 q=vUv-.5; c*=1.-dot(q,q)*.55; c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(.41666))-.055,step(.0031308,c));
       c+=(fract(sin(dot(gl_FragCoord.xy+uTime*61.,vec2(12.9898,78.233)))*43758.5453)-.5)*.007; gl_FragColor=vec4(c,1.); }`,
     { tC: { value: main.texture }, tS: { value: soft2.texture }, tA: { value: ao.texture }, tB: { value: glow[0].texture }, tG: { value: glow[2].texture }, tD: depth, near, far, focus, aperture,
-      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, exposure: { value: within(options.exposure, 0.3, 2.5, look.exposure) }, uTime: time, saturation: { value: within(options.saturation, 0, 1.6, 1.08) }, contrast: { value: within(options.contrast, 0.6, 1.5, 0.35) } });
+      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, exposure: { value: within(options.exposure, 0.3, 2.5, look.exposure) }, uTime: time, saturation: { value: within(options.saturation, 0, 1.6, 1.08) }, contrast: { value: within(options.contrast, 0, 1, 0.35) } });
   const blurInto = (from, tmp, to, w, h, k) => { blur.uniforms.tC.value = from.texture; blur.uniforms.d.value.set(k / w, 0); quad.draw(blur, tmp); blur.uniforms.tC.value = tmp.texture; blur.uniforms.d.value.set(0, k / h); quad.draw(blur, to); };
 
   grade.uniforms.tS.value = soft.texture;
   function draw() {
-    sun.target.position.copy(focusAt); sun.position.copy(focusAt).addScaledVector(sunDir, 50);
+    const texel = reach * 2 / 2048, sx = focusAt.dot(sunX), sy = focusAt.dot(sunY);      // whole steps of the shadow map, or its edges crawl
+    sun.target.position.copy(focusAt).addScaledVector(sunX, Math.round(sx / texel) * texel - sx).addScaledVector(sunY, Math.round(sy / texel) * texel - sy); sun.position.copy(sun.target.position).addScaledVector(sunDir, 50);
     // from the camera's side when the sun is behind the scene, so that faces are never black
     rim.target.position.copy(focusAt); rim.position.copy(camera.position).add(new THREE.Vector3(-3, 4, 0));
     camera.updateMatrixWorld();
@@ -492,12 +669,12 @@ export async function studio(options = {}) {
       requestAnimationFrame(tick);
       if (window.__motionSkip) return;                    // only the picture that is recorded is worth drawing
       const t = Math.max(0, performance.now() - from) / 1000;
-      time.value = t; move(t); if (frame) frame(t); for (const f of ticks) f(t);
+      time.value = t; for (const w of travellers) w.update(t); move(t); if (frame) frame(t); for (const f of ticks) f(t); throwDebris(t);
       draw();
     };
     tick();
   }
 
-  return { THREE, scene, camera, renderer, sun, mat, look, add, sphere, capsule, box, eye, fur, land, grass, trees, rocks, motes, shot, start, draw,
+  return { THREE, scene, camera, renderer, sun, mat, look, add, sphere, capsule, box, eye, fur, land, grass, trees, rocks, motes, travel, follow, shot, start, draw,
     groundY: (x, z) => ground.y(x, z), focus: (v) => focusAt.copy(v.isObject3D ? v.getWorldPosition(new THREE.Vector3()) : V(v)), onFrame: (f) => ticks.push(f) };
 }

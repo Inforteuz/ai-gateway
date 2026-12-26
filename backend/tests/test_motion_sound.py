@@ -26,6 +26,7 @@ VOICES = [{"voice_id": "stockF", "category": "premade", "labels": {"gender": "fe
           {"voice_id": "uzF", "category": "professional", "labels": {"gender": "female", "language": "uz"}}]
 LINE = b"v" * 32_000        # two seconds
 TUNE = b"m" * 16_000
+NOISE = b"n" * 12_000
 
 
 @pytest.fixture
@@ -56,6 +57,15 @@ def source(env, setup, monkeypatch):  # noqa: F811
         key, body = request.headers["xi-api-key"], await request.json()
         calls.append((key, "music", body["prompt"], body["music_length_ms"]))
         return refusal(key) or Response(TUNE, media_type="audio/mpeg")
+
+    @api.post("/v1/sound-generation")
+    async def noise(request: Request):
+        key, body = request.headers["xi-api-key"], await request.json()
+        calls.append((key, "effect", body["text"], body["duration_seconds"]))
+        if "BROKEN" in body["text"]:
+            return JSONResponse({"detail": {"code": "invalid_text", "message": "no"}}, status_code=422)
+        assert body["model_id"] == voice.EFFECT_MODEL
+        return refusal(key) or Response(NOISE, media_type="audio/mpeg")
 
     monkeypatch.setattr(voice, "_http", lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
                                                                   base_url="http://voice"))
@@ -99,6 +109,24 @@ def test_the_voiceover_and_music_reach_the_renderer(env, setup, source, mixing):
     assert [base64.b64decode(t["mp3"]) for t in mixing[0]["audio"] if t["kind"] == "music"] == [TUNE]
     assert mixing[0]["seconds"] == 6
     assert {(c[0], c[1], c[3]) for c in calls if c[1] != "music"} == {(K1, "uzF", "uz")}    # a native speaker, one voice
+
+
+def test_effects_reach_the_renderer(env, setup, source, mixing):  # noqa: F811
+    calls, _ = source
+    note = _render(env, setup, seconds=6, effects=[
+        {"text": "a boot in fresh snow", "on": "bolt", "seconds": 5}, {"text": "winter wind", "ambience": True},
+        {"text": "a chime", "at": 2, "seconds": 30}, {"text": "too late", "at": 9}, {"text": " "}, 7])
+    assert "is finished" in note and "without its" not in note
+    assert [(t["kind"], t["at"], t["on"]) for t in mixing[0]["audio"]] == [("steps", 0, "bolt"), ("ambience", 0, ""), ("effect", 2, "")]
+    assert {base64.b64decode(t["mp3"]) for t in mixing[0]["audio"]} == {NOISE}
+    assert sorted(c[3] for c in calls) == [0.7, 8.0, 8.0]              # one step is short; nothing is longer than 8 s
+    assert any("One single isolated footstep" in c[2] for c in calls)
+
+
+def test_a_missing_effect_is_told_and_costs_nothing_else(env, setup, source, mixing):  # noqa: F811
+    note = _render(env, setup, seconds=6, effects=[{"text": "BROKEN"}, {"text": "wind", "ambience": True}])
+    assert "without its sound effects (some of them)" in note
+    assert [t["kind"] for t in mixing[0]["audio"]] == ["ambience"]
 
 
 def test_a_longer_voiceover_makes_the_video_longer(env, setup, source, mixing):  # noqa: F811
@@ -187,11 +215,11 @@ def test_sound_is_offered_only_with_a_key(env, setup, source):  # noqa: F811
         assert _messages(env, key, "motion video yasa").status_code == 200
         assert "render_motion_video" in _offered(seen["bodies"][-1])
         return next(t["function"] for t in seen["bodies"][-1]["tools"] if t["function"]["name"] == "render_motion_video")
-    assert {"voiceover", "music"} <= set(tool()["parameters"]["properties"])
+    assert {"voiceover", "music", "effects"} <= set(tool()["parameters"]["properties"])
     assert "elevenlabs" not in json.dumps(tool()).lower()
     env.db.set_setting("voice_keys", "")
     silent = tool()
-    assert not {"voiceover", "music"} & set(silent["parameters"]["properties"]) and "voiceover" not in silent["description"]
+    assert not {"voiceover", "music", "effects"} & set(silent["parameters"]["properties"]) and "voiceover" not in silent["description"]
 
 
 def test_odd_voiceovers_are_read(env):
@@ -232,6 +260,38 @@ def test_the_renderer_checks_and_mixes_the_tracks():
     assert "adelay=1500:all=1[a1]" in graph and "loudnorm=I=-29" in graph and "amix=inputs=2" in graph
     assert "loudnorm=I=-17" in r.audio_filter(job["audio"][1:], 6)
     for bad in ("x", [5], [{"kind": "voice", "at": 1, "mp3": "%%"}], [{"kind": "x", "at": 1, "mp3": b64}],
-                [{"kind": "voice", "at": 99, "mp3": b64}], [{"kind": "voice", "at": 0, "mp3": b64}] * 17):
+                [{"kind": "voice", "at": 99, "mp3": b64}], [{"kind": "voice", "at": 0, "mp3": b64}] * 25):
         with pytest.raises(r.RenderError):
             r.parse({"html": "x", "audio": bad})
+
+
+def test_a_footstep_is_heard_at_every_landing():
+    r = _renderer()
+    steps = [{"t": 0.5, "name": "bolt", "power": 1}, {"t": 1.0, "name": "bolt"}, {"t": 1.02, "name": "bolt"}, {"t": -1, "name": "bolt"},
+             {"t": 0.7, "name": "momiq", "power": 9}, {"x": 1}, 5]
+    assert r.landings(steps, "bolt") == [(0.5, 1.0), (1.0, 1.0)]        # two feet at once are one sound
+    assert r.landings(steps, "momiq") == [(0.7, 1.0)] and len(r.landings(steps, "nobody")) == 3 and r.landings(None, "x") == []
+    track = {"kind": "steps", "at": 0, "on": "bolt", "level": {"max": -20.0}}
+    graph = r.audio_filter([track], 6, steps)
+    assert "asplit=2" in graph and "adelay=500:all=1" in graph and "adelay=1000:all=1" in graph and "volume=9.0dB" in graph
+    assert "anullsrc" in r.audio_filter([track], 6, [])                  # nobody walks: silence, not an error
+    quiet = r.audio_filter([{"kind": "ambience", "at": 0, "on": "", "level": {"mean": -20.0}}], 6)
+    assert "volume=-11.0dB" in quiet and "afade=t=out:st=5.200" in quiet
+
+
+def test_a_broken_picture_is_recognised():
+    r = _renderer()
+    w, h = r.LOOK_W, r.LOOK_H
+    flat = bytes([120, 130, 140]) * (w * h)
+    fog = b"".join(bytes([150 + (x * 12) // w] * 3) for _ in range(h) for x in range(w))
+    scene = lambda k: b"".join(bytes([(x * 5 + k * 9) % 256, (y * 7) % 256, 60]) for y in range(h) for x in range(w))   # noqa: E731
+    moving = [scene(k) for k in range(8)]
+    assert "flat colour" in r.judge([flat] * 8, False)
+    assert "cannot be seen" in r.judge([fog] * 8, True) and "cannot be seen" not in r.judge([fog] * 8, False)
+    assert "nothing moves" in r.judge([scene(0)] * 8, False)
+    assert r.judge(moving, True) == "" and r.judge([], True) == ""
+    assert r.judge([flat, *moving[1:]], True) == ""                       # it may begin with an empty picture
+    seen = [(t, [{"name": "bolt", "seen": t < 1, "tall": 0.4}, {"name": "momiq", "seen": True, "tall": 0.2}]) for t in (0.5, 3, 5)]
+    assert '"bolt" is outside the picture at 3.0, 5.0 s' in r.lost(seen)
+    assert "too small" in r.lost([(t, [{"name": "bolt", "seen": True, "tall": 0.01}]) for t in (1, 2, 3)])
+    assert r.lost([(1, []), (2, [])]) == "" and r.lost([(1, [{"name": "b", "seen": True, "tall": 0.4}])]) == ""

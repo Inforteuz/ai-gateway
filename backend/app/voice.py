@@ -1,4 +1,4 @@
-"""Sound for motion videos: a narrator's lines and background music (owner's call 2026-12-26).
+"""Sound for motion videos: a narrator's lines, background music and sound effects (owner's call 2026-12-26).
 
 The motion renderer records a silent page. The chat model writes the narration and describes the music in the
 same render_motion_video call (app/media_tools.py); this module turns both into MP3 with the owner's own speech
@@ -24,6 +24,8 @@ HOST = "https://api.elevenlabs.io"
 MODEL = "eleven_v4"                 # the one that speaks Uzbek, Russian and English
 FORMAT, BYTES_PER_SECOND = "mp3_44100_128", 16_000      # constant bit rate: the size gives the length
 MAX_LINES = 12
+EFFECT_MODEL = "eleven_text_to_sound_v3"    # v2, still the default there, is switched off on 2027-03-01
+MAX_EFFECTS = 6                     # different sounds in one video; 40 credits a second
 MAX_CHARS = 600                     # of narration in one video; 30 s hold about 360
 AT_ONCE = 3                         # requests in flight for one video (the accounts' own limit is low)
 BUSY_WAITS = (1.5, 3.0, 5.0)        # the account's few parallel requests are taken: ask again after these
@@ -184,6 +186,29 @@ async def music(settings: dict, prompt: str, seconds: float) -> bytes:
             except VoiceError as e:
                 last = str(e)
                 log.warning("music failed on key %s: %s", _id(key), last)
+    raise VoiceError(last)
+
+
+# What each kind of effect is asked for: (words added, seconds when none are given, longest, a loop)
+_EFFECTS = {"effect": ("", 1.5, 8.0, False),
+            "steps": ("One single isolated footstep, one short sound, close microphone, dry, no voice, no music", 0.7, 0.7, False),
+            "ambience": ("Quiet steady background ambience, no voice, no music", 8.0, 8.0, True)}
+
+
+async def effect(settings: dict, kind: str, text: str, seconds: float | None = None) -> bytes:
+    """One sound effect: "effect" happens once, "steps" is a single footstep, "ambience" is the place's own sound."""
+    words, usual, longest, loop = _EFFECTS[kind]
+    long = round(min(max(seconds or usual, 0.5), longest), 1)
+    body = {"text": f"{text}. {words}" if words else text, "model_id": EFFECT_MODEL, "duration_seconds": long,
+            "prompt_influence": 0.5, **({"loop": True} if loop else {})}
+    last = "no key"
+    async with _http() as client:
+        for key in _usable(settings):
+            try:
+                return await _ask(client, key, "/v1/sound-generation", body, ("effect", kind, text, long))
+            except VoiceError as e:
+                last = str(e)
+                log.warning("sound effect failed on key %s: %s", _id(key), last)
     raise VoiceError(last)
 
 

@@ -14,8 +14,12 @@ network except GET requests to a few public CDNs for libraries and fonts. This c
 no secrets and sits on its own network with the gateway only (docker-compose.motion.yml).
 
 POST /render {"html": str, "seconds": 1-30, "fps": 12-60, "width": int, "height": int,
-              "audio": [{"kind": "voice" | "music", "at": seconds, "mp3": base64}]}   (audio optional)
-  200 video/mp4 (X-Frames, X-Size, X-Console-Errors, X-Audio: ok | failed | none), or 4xx/5xx {"error": {"code", "message", "console"}}
+              "audio": [{"kind": "voice" | "music" | "effect" | "steps" | "ambience", "at": seconds, "on": str, "mp3": base64}],
+              "accept_picture": bool}   (audio optional; "steps" is one footstep, played at every landing of the
+                                         3D kit's character named in "on")
+  200 video/mp4 (X-Frames, X-Size, X-Console-Errors, X-Audio: ok | failed | none, X-Picture: what looks wrong),
+  or 4xx/5xx {"error": {"code", "message", "console"}}; 422 bad_picture when the picture is empty, hidden or does not
+  move and `accept_picture` is not set
 GET /health -> {"ok": true}
 """
 from __future__ import annotations
@@ -26,6 +30,7 @@ import binascii
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -40,7 +45,9 @@ log = logging.getLogger("motion")
 MAX_HTML = 400_000
 MAX_SECONDS = 30
 MAX_FRAMES = 900
-MAX_TRACKS = 16
+MAX_TRACKS = 24
+MAX_STEPS = 60                   # footsteps heard in one clip
+KINDS = ("voice", "music", "effect", "steps", "ambience")
 MAX_AUDIO = 4_000_000            # bytes of sound in one clip; 30 s of music and 30 s of speech are about 1 MB
 MAX_SIDE = 1920
 MIN_SIDE = 160
@@ -132,7 +139,7 @@ def parse(body) -> dict:
     frames = round(seconds * fps)
     if frames > MAX_FRAMES:
         raise RenderError(400, "too_many_frames", f"seconds x fps must be at most {MAX_FRAMES} frames.")
-    return {"audio": parse_audio(body.get("audio")), "html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
+    return {"audio": parse_audio(body.get("audio")), "accept_picture": body.get("accept_picture") is True, "html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
             "width": _even(body.get("width", 1280), "width"), "height": _even(body.get("height", 720), "height")}
 
 
@@ -145,8 +152,8 @@ def parse_audio(given) -> list[dict]:
     for t in given:
         at = t.get("at", 0) if isinstance(t, dict) else None
         if isinstance(at, bool) or not isinstance(at, (int, float)) or not 0 <= at <= MAX_SECONDS \
-                or t.get("kind") not in ("voice", "music") or not isinstance(t.get("mp3"), str):
-            raise RenderError(400, "invalid_audio", "Each track needs `kind` (voice or music), `at` and `mp3`.")
+                or t.get("kind") not in KINDS or not isinstance(t.get("mp3"), str):
+            raise RenderError(400, "invalid_audio", "Each track needs `kind`, `at` and `mp3`.")
         try:
             data = base64.b64decode(t["mp3"], validate=True)
         except (binascii.Error, ValueError):
@@ -154,38 +161,111 @@ def parse_audio(given) -> list[dict]:
         size += len(data)
         if not data or size > MAX_AUDIO:
             raise RenderError(400, "invalid_audio", f"The sound must be from 1 to {MAX_AUDIO} bytes in all.")
-        out.append({"kind": t["kind"], "at": float(at), "data": data})
+        out.append({"kind": t["kind"], "at": float(at), "on": str(t.get("on") or "")[:60], "data": data})
     return out
 
 
-def audio_filter(tracks: list[dict], seconds: float) -> str:
-    """The ffmpeg graph: speech at its times, music under it (quieter while there is speech in the clip)."""
+def landings(steps, on: str) -> list[tuple[float, float]]:
+    """(second, loudness) of a character's footsteps; two feet that land together are heard once."""
+    known = []
+    for s in steps if isinstance(steps, list) else []:
+        try:
+            known.append((float(s["t"]), float(s.get("power", 1)), str(s.get("name", ""))))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    own = [k for k in known if k[2] == on] or known       # a name that is not in the page: everybody
+    out: list[tuple[float, float]] = []
+    for t, power, _ in sorted(own):
+        if t >= 0 and (not out or t - out[-1][0] > 0.09):
+            out.append((t, min(max(power, 0.1), 1.0)))
+    return out[:MAX_STEPS]
+
+
+# Loudest sample (dB) of an effect and of a footstep; average level of the place's own sound; and how much lower under speech
+EFFECT_PEAK, STEP_PEAK, AMBIENCE_MEAN, UNDER_SPEECH = -8.0, -11.0, -31.0, 4.0
+_VARY = (1.0, 0.94, 1.05, 0.98, 1.03, 0.92, 1.01, 0.96)      # each step a little different, or it sounds like a machine
+
+
+def audio_filter(tracks: list[dict], seconds: float, steps=None) -> str:
+    """The ffmpeg graph: speech at its times, music under it (quieter while there is speech in the clip), effects at
+    theirs, a footstep at every landing, the place's own sound throughout. `level` is {"max", "mean"} in dB."""
     spoken = any(t["kind"] == "voice" for t in tracks)
-    parts = []
+    lower = UNDER_SPEECH if spoken else 0.0
+    parts, names = [], []
     for i, t in enumerate(tracks, 1):
-        chain = f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo"
+        chain, level = f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo", t.get("level") or {}
         if t["kind"] == "music":
             out_at = max(0.0, seconds - 1.5)
             # One loudness whatever the track: some came out 10 dB quieter than others
             chain += (f",atrim=0:{seconds:.3f},loudnorm=I={-29 if spoken else -17}:TP=-2:LRA=7,aresample=44100,"
                       f"afade=t=in:d=0.4,"
                       f"afade=t=out:st={out_at:.3f}:d={min(1.5, seconds):.3f}")
+        elif t["kind"] == "ambience":
+            gain = min(30.0, AMBIENCE_MEAN - lower - level.get("mean", AMBIENCE_MEAN))
+            chain += (f",atrim=0:{seconds:.3f},volume={gain:.1f}dB,afade=t=in:d=0.3,"
+                      f"afade=t=out:st={max(0.0, seconds - 0.8):.3f}:d={min(0.8, seconds):.3f}")
+        elif t["kind"] in ("effect", "steps"):
+            step = t["kind"] == "steps"
+            gain = min(30.0, (STEP_PEAK if step else EFFECT_PEAK) - lower - level.get("max", -8.0))
+            chain += f",silenceremove=start_periods=1:start_threshold=-42dB,volume={gain:.1f}dB"
+            if step:
+                at = [x for x in landings(steps, t["on"]) if x[0] < seconds - 0.05]
+                if not at:
+                    parts.append(chain + ",anullsink")
+                    continue
+                chain += ",atrim=0:0.55,afade=t=out:st=0.33:d=0.22"
+                parts.append(chain + f",asplit={len(at)}" + "".join(f"[s{i}_{k}]" for k in range(len(at))))
+                for k, (when, power) in enumerate(at):
+                    vary = _VARY[k % len(_VARY)]
+                    parts.append(f"[s{i}_{k}]asetrate={round(44100 * vary)},aresample=44100,volume={power * (0.75 + 0.25 * vary):.2f},"
+                                 f"adelay={round(when * 1000)}:all=1[a{i}_{k}]")
+                    names.append(f"[a{i}_{k}]")
+                continue
         chain += f",adelay={round(t['at'] * 1000)}:all=1[a{i}]"
         parts.append(chain)
-    names = "".join(f"[a{i}]" for i in range(1, len(tracks) + 1))
-    return ";".join(parts) + f";{names}amix=inputs={len(tracks)}:normalize=0:dropout_transition=0,alimiter=limit=0.95,apad[out]"
+        names.append(f"[a{i}]")
+    if not names:
+        return ";".join(parts + [f"anullsrc=r=44100:cl=stereo,atrim=0:{seconds:.3f}[out]"])
+    return ";".join(parts) + (f";{''.join(names)}amix=inputs={len(names)}:normalize=0:dropout_transition=0,"
+                              "alimiter=limit=0.95,apad[out]")
 
 
-async def add_sound(folder: str, clip: str, tracks: list[dict], seconds: float) -> str | None:
+async def _ffmpeg(args: list[str], timeout: float, data: bytes | None = None) -> tuple[int, bytes, bytes]:
+    proc = await asyncio.create_subprocess_exec(
+        FFMPEG, "-hide_banner", *args, stdin=asyncio.subprocess.DEVNULL if data is None else asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(data), timeout)
+    except BaseException:
+        if proc.returncode is None:
+            proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode or 0, out, err
+
+
+async def level_of(path: str) -> dict:
+    """The loudest sample and the average level of a sound, in dB ({} when unknown)."""
+    try:
+        _, _, err = await _ffmpeg(["-nostats", "-i", path, "-af", "volumedetect", "-f", "null", "-"], 20)
+    except asyncio.TimeoutError:
+        return {}
+    found = dict(re.findall(r"(max|mean)_volume: (-?[\d.]+) dB", err.decode(errors="replace")))
+    return {k: float(v) for k, v in found.items()}
+
+
+async def add_sound(folder: str, clip: str, tracks: list[dict], seconds: float, steps=None) -> str | None:
     """The clip with its sound, or None: a finished picture is not thrown away for it."""
     args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", clip]
     for i, t in enumerate(tracks):
         path = os.path.join(folder, f"track{i}.mp3")
         with open(path, "wb") as f:
             f.write(t["data"])
-        args += ["-f", "mp3", "-i", path]
+        if t["kind"] in ("effect", "steps", "ambience"):
+            t["level"] = await level_of(path)
+        args += [*(["-stream_loop", "-1"] if t["kind"] == "ambience" else []), "-f", "mp3", "-i", path]
     out = os.path.join(folder, "sound.mp4")
-    args += ["-filter_complex", audio_filter(tracks, seconds), "-map", "0:v", "-map", "[out]", "-c:v", "copy",
+    args += ["-filter_complex", audio_filter(tracks, seconds, steps), "-map", "0:v", "-map", "[out]", "-c:v", "copy",
              "-c:a", "aac", "-b:a", "160k", "-t", f"{seconds:.3f}", "-movflags", "+faststart", out]
     proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
     try:
@@ -239,8 +319,103 @@ class _TooSlow(Exception):
     pass
 
 
-async def render(browser, job: dict) -> tuple[bytes, list[str], str, str]:
-    """The clip's bytes, the page's console errors, how its sound went, and its size."""
+# --- does the picture show anything? (2026-12-26: a 10 s clip was white fog, and the model called it finished)
+LOOK_W, LOOK_H = 96, 54
+
+
+def _spread(values: list[int]) -> int:
+    values = sorted(values)
+    return values[int(len(values) * 0.97)] - values[int(len(values) * 0.03)]
+
+
+def judge(pictures: list[bytes], kit: bool, whole: bool = True) -> str:
+    """What is wrong with these small RGB pictures of a clip, in words for the page's author, or "".
+    `kit`: a scene of the 3D kit, which always has a hero. `whole`: they span the clip, so something must move."""
+    if not pictures:
+        return ""
+    empty = hidden = 0
+    for p in pictures:
+        light = [(p[k] * 2 + p[k + 1] * 5 + p[k + 2]) >> 3 for k in range(0, len(p) - 2, 3)]
+        if _spread(light) <= 3 and max(light) - min(light) <= 24:
+            empty += 1
+        # the middle of the picture, where the hero is: titles and the sky are left out
+        middle = [y * LOOK_W + x for y in range(LOOK_H // 4, LOOK_H * 19 // 20) for x in range(LOOK_W // 8, LOOK_W * 7 // 8)]
+        tint = [p[k * 3] - p[k * 3 + 2] for k in middle]
+        if _spread([light[k] for k in middle]) + _spread(tint) < HIDDEN:
+            hidden += 1
+    if empty > len(pictures) * 0.7:
+        return "the picture is one flat colour nearly all the time: nothing is drawn, or it is outside the frame"
+    if kit and hidden > len(pictures) * 0.5:
+        return ("the scene cannot be seen: fog, exposure or an object right in front of the camera hides the hero. Remove "
+                "`light` and `exposure` from studio(), and check that the camera is not inside anything")
+    if whole and len(pictures) > 3 and all(
+            sum(abs(a - b) for a, b in zip(x, pictures[0])) / len(x) < 0.012 for x in pictures[1:]):
+        return "nothing moves in the whole video: start the animation on load and make it depend on time"
+    return ""
+
+
+HIDDEN = 40
+_SMALL = f"scale={LOOK_W}:{LOOK_H}:flags=area,format=rgb24"
+
+
+def _cut(raw: bytes) -> list[bytes]:
+    size = LOOK_W * LOOK_H * 3
+    return [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
+
+
+async def look_at(clip: str, seconds: float, kit: bool) -> str:
+    """judge() on eight pictures of a finished clip. Never fails the clip by itself."""
+    try:
+        _, raw, _ = await _ffmpeg(["-loglevel", "error", "-i", clip, "-vf", f"fps={8 / seconds:.4f},{_SMALL}", "-f", "rawvideo", "-"], 30)
+    except asyncio.TimeoutError:
+        return ""
+    return judge(_cut(raw), kit)
+
+
+def lost(seen: list[tuple[float, list]]) -> str:
+    """A character of the kit that is outside the picture, or a speck in it, in most of the moments looked at."""
+    names = dict.fromkeys(str(c.get("name")) for _, all_ in seen for c in all_ if isinstance(c, dict))
+    for name in names:
+        out = [t for t, all_ in seen for c in all_ if c.get("name") == name and not c.get("seen")]
+        small = [t for t, all_ in seen for c in all_ if c.get("name") == name and c.get("seen") and (c.get("tall") or 0) < 0.05]
+        if len(out) * 2 > len(seen):
+            return (f"the character \"{name}\" is outside the picture at {', '.join(f'{t:.1f}' for t in out)} s: use s.follow(), or "
+                    "keep the path inside what the camera sees")
+        if len(small) * 2 > len(seen):
+            return f"the character \"{name}\" is too small to see: bring the camera closer"
+    return ""
+
+
+async def look_ahead(browser, job: dict) -> None:
+    """Three quick, small pictures of a 3D page before the minutes it takes to record: a broken scene goes back at once."""
+    console: list[str] = []
+    context = await _open(browser, job, 1, 0.45, console)
+    try:
+        page = context.pages[0]
+        now, pictures, seen = 0.0, [], []
+        for share in (0.12, 0.5, 0.88):
+            t = job["seconds"] * 1000 * share
+            await page.evaluate("window.__motionSkip = true")
+            await page.clock.run_for(max(TICK, round(t - now) - TICK))
+            await page.evaluate("window.__motionSkip = false")
+            await page.clock.run_for(TICK)
+            now = t
+            await page.evaluate(_SEEK, t)
+            pictures.append(await page.screenshot(type="jpeg", quality=80, animations="allow", caret="hide"))
+            seen.append((t / 1000, await page.evaluate("window.__studioCheck ? window.__studioCheck() : []")))
+    finally:
+        await context.close()
+    code, raw, _ = await _ffmpeg(["-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-", "-vf", _SMALL, "-f", "rawvideo", "-"],
+                                 20, b"".join(pictures))
+    wrong = (judge(_cut(raw), True, whole=False) if code == 0 else "") or lost(seen)
+    if wrong:
+        raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
+
+
+async def render(browser, job: dict) -> tuple[bytes, list[str], str, str, str]:
+    """The clip's bytes, the page's console errors, how its sound went, its size, and what looks wrong in it."""
+    if STUDIO_URL in job["html"] and not job["accept_picture"]:
+        await look_ahead(browser, job)
     if max(job["width"], job["height"]) * SHARP <= MAX_SIDE:
         try:
             return await record(browser, job, SHARP)
@@ -252,8 +427,8 @@ async def render(browser, job: dict) -> tuple[bytes, list[str], str, str]:
     return await record(browser, job, 1)
 
 
-async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[bytes, list[str], str, str]:
-    console: list[str] = []
+async def _open(browser, job: dict, scale: float, ratio: float, console: list[str]):
+    """The page, loaded and stopped at its first moment, in a context of its own (the caller closes it)."""
     context = await browser.new_context(viewport={"width": job["width"], "height": job["height"]},
                                         device_scale_factor=scale, java_script_enabled=True,
                                         service_workers="block", accept_downloads=False)
@@ -280,6 +455,17 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
             await page.evaluate("document.fonts ? document.fonts.ready.then(() => true) : true")
         except PlaywrightError:
             pass
+    except BaseException:
+        await context.close()
+        raise
+    return context
+
+
+async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[bytes, list[str], str, str, str]:
+    console: list[str] = []
+    context = await _open(browser, job, scale, ratio, console)
+    try:
+        page = context.pages[0]
         step = 1000.0 / job["fps"]
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "clip.mp4")
@@ -323,17 +509,21 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
                 raise
             if code != 0:
                 raise RenderError(500, "encode_failed", f"ffmpeg failed: {err.decode(errors='replace')[:200]}", console)
+            wrong = await look_at(out, job["frames"] / job["fps"], STUDIO_URL in job["html"])
+            if wrong and not job["accept_picture"]:
+                raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
             sound = "none"
             if job["audio"]:
-                mixed = await add_sound(tmp, out, job["audio"], job["frames"] / job["fps"])
+                steps = await page.evaluate("window.__studioSteps || []")
+                mixed = await add_sound(tmp, out, job["audio"], job["frames"] / job["fps"], steps)
                 out, sound = mixed or out, "ok" if mixed else "failed"
             with open(out, "rb") as f:
-                return f.read(), console, sound, f"{round(job['width'] * scale)}x{round(job['height'] * scale)}"
+                return f.read(), console, sound, f"{round(job['width'] * scale)}x{round(job['height'] * scale)}", wrong
     finally:
         await context.close()
 
 
-async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str, str]:
+async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str, str, str]:
     async with app["slots"]:
         if not app["browser"].is_connected():       # it crashed on an earlier page
             log.warning("the browser is gone, starting it again")
@@ -355,14 +545,14 @@ async def handle_render(request: web.Request) -> web.Response:
         app["waiting"] += 1
         try:
             # The wait for a slot counts toward the time limit, so a queue cannot grow without end
-            clip, console, sound, size = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
+            clip, console, sound, size, wrong = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
         finally:
             app["waiting"] -= 1
         log.info("rendered %d frames %s in %.1fs", job["frames"], size, time.monotonic() - t0)
         return web.Response(body=clip, content_type="video/mp4",
                             headers={"X-Frames": str(job["frames"]), "X-Size": size,
                                      "X-Console-Errors": json.dumps(console)[:2000],
-                                     "X-Audio": sound})
+                                     "X-Audio": sound, "X-Picture": json.dumps(wrong[:300])})
     except RenderError as e:
         return web.json_response({"error": {"code": e.code, "message": e.message, "console": e.console}}, status=e.status)
     except asyncio.TimeoutError:
