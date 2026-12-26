@@ -81,6 +81,36 @@ def test_an_account_refusal_is_drawn_by_the_next_account(queue_cfg):
     assert refuser.image_refusals == 1 and getattr(refuser, "image_parked_until", 0) == 0
 
 
+def _auto(bal):
+    return asyncio.run(bal.execute("edit this photo", "auto", timeout_per_worker=5,
+                                   require=IMG, images_only=True, want_images=True))
+
+
+def test_the_second_opinion_comes_from_another_provider(queue_cfg):
+    # 2026-12-26: two Gemini accounts refused the same photo and the client got 400 with ChatGPT idle
+    first, second, other = _Refusing(9222), _Refusing(9223), _Drawing(9226)
+    other.model_name = "chatgpt"
+    _text, model, worker, images = _auto(_bal(first, second, other))
+    assert worker is other and model == "chatgpt" and images
+    assert first.total_requests + second.total_requests == 1
+    assert not getattr(first, "image_refusals", 0) and not getattr(second, "image_refusals", 0)   # not held against them
+
+
+def test_two_providers_refusing_is_final(queue_cfg):
+    first, second, other = _Refusing(9222), _Refusing(9223), _Refusing(9226)
+    other.model_name = "chatgpt"
+    with pytest.raises(B.Refused):
+        _auto(_bal(first, second, other))
+    assert other.total_requests == 1 and first.total_requests + second.total_requests == 1
+
+
+def test_a_named_provider_keeps_its_own_accounts(queue_cfg):
+    refuser, drawer, other = _Refusing(9238), _Drawing(9222), _Drawing(9226)
+    refuser.total_requests, other.model_name = -1, "chatgpt"
+    _text, _model, worker, _images = _edit(_bal(refuser, drawer, other))
+    assert worker is drawer and other.total_requests == 0
+
+
 def test_second_attempt_skips_a_sibling_tab_on_the_refusing_port(queue_cfg):
     refuser, sibling, drawer = _Refusing(9238), _Refusing(9238), _Drawing(9222)
     refuser.total_requests, sibling.total_requests = -2, -1
@@ -187,6 +217,9 @@ def test_a_used_up_account_is_a_limit_not_a_refusal(monkeypatch):
     ("Please verify your age.", "age"),
     ("Недоступно в вашем регионе.", "region"),
     ("Bu kontent qoidalariga mos kelmaydi.", "content"),
+    ("I can't edit photos of real people.", "people"),
+    ("Please upload the image you want to change.", "no_picture"),
+    ("What should the new background be?", "question"),
     ("I could not draw that.", "unknown"),
 ])
 def test_refusal_log_contains_only_the_reason_code(caplog, notice, reason):

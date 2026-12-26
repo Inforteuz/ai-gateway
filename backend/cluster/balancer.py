@@ -201,10 +201,13 @@ class ClusterBalancer:
 
     def _note_drawn(self, worker: WorkerTab, refused_by: Iterable[WorkerTab]) -> None:
         """A picture came back: the accounts that refused this same request refused it
-        for themselves. Count that against them and park one that keeps doing it."""
+        for themselves. Count that against them and park one that keeps doing it.
+        Only accounts of the same provider: another provider drawing it says nothing about the account."""
         for sibling in self._account_tabs(worker):
             sibling.image_refusals = 0
         for w in refused_by:
+            if w.model_name != worker.model_name:
+                continue
             siblings = self._account_tabs(w) or [w]
             refusals = max(getattr(tab, "image_refusals", 0) for tab in siblings) + 1
             if refusals >= max(1, cfg.IMAGE_PARK_AFTER):
@@ -434,8 +437,15 @@ class ClusterBalancer:
 
         def untried(model):
             now = time.time()
-            return [w for w in self.pick_candidates(model, require)
+            left = [w for w in self.pick_candidates(model, require)
                     if id(w) not in attempted and w.browser_port not in refused_by and now >= w.cooldown_until]
+            if refused_by:
+                # 2026-12-26: under "auto" both tries went to Gemini accounts, which gave the same text answer
+                # to the same photo (7 of 9 second tries in a day), and ChatGPT was never asked. The second
+                # opinion comes from another provider when one can take the request; the number of tries is the same.
+                said_no = {w.model_name for w in refused_by.values()}
+                left.sort(key=lambda w: w.model_name in said_no)
+            return left
 
         def picture_failed(worker) -> None:
             """A picture timed out or came back empty: an account that keeps doing it is parked

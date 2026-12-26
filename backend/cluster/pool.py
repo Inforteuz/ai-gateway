@@ -118,6 +118,12 @@ def _log_image_refusal(model: str, port: int, text: str) -> None:
         ("age", ("verify your age", "age verification", "under 18", "возраст", "yoshingiz")),
         ("region", ("your region", "your country", "your location", "регион", "вашей стране", "hududingiz")),
         ("content", ("content policy", "safety policy", "community guidelines", "правила контента", "kontent qoidalari")),
+        # 2026-12-26: every refusal of the day was logged as "unknown", so nobody could say what to change
+        ("people", ("real people", "real person", "identifiable", "public figure", "реальных людей", "реального человека",
+                    "haqiqiy odam", "haqiqiy inson")),
+        ("no_picture", ("upload the image", "upload an image", "attach the image", "don't see an image", "no image attached",
+                        "загрузите изображение", "прикрепите", "rasmni yuklang", "rasmni biriktiring")),
+        ("question", ("?",)),
     )
     reason = next((kind for kind, terms in reasons if any(term in notice for term in terms)), "unknown")
     log.warning("image refused model=%s port=%d reason=%s", model, port, reason)
