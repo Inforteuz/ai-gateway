@@ -79,6 +79,21 @@ _SEEK = """t => {
 }"""
 
 
+# 3D pages are drawn by the processor, and requestAnimationFrame fires every 16 ms of page time, 2 or 3 times in
+# a frame of the clip: each time but the last is drawn for nothing (2026-12-26: 1.3 s a frame, a cartoon of
+# 8 s did not fit in the time limit). The page's code still runs every time; only WebGL's drawing is left out.
+_DRAW_ONCE = """for (const C of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+  if (!C) continue;
+  // clear too: a page that keeps its own pace and does not draw at the last tick shows its last picture, not an empty one
+  for (const k of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "drawRangeElements",
+                   "clear", "clearBufferfv", "clearBufferiv", "clearBufferuiv", "clearBufferfi", "blitFramebuffer"]) {
+    const draw = C.prototype[k];
+    if (draw) C.prototype[k] = function (...a) { if (!window.__motionSkip) return draw.apply(this, a); };
+  }
+}"""
+TICK = 16       # ms between the fake clock's animation frames
+
+
 class RenderError(Exception):
     def __init__(self, status: int, code: str, message: str, console: list[str] | None = None):
         super().__init__(message)
@@ -202,6 +217,7 @@ async def _close_socket(ws) -> None:
 def browser_args() -> list[str]:
     only_cdns = "MAP * ~NOTFOUND, " + ", ".join(f"EXCLUDE {h}" for h in sorted(CDN_HOSTS))
     return ["--disable-dev-shm-usage", "--mute-audio", "--disable-background-networking", "--disable-extensions",
+            "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
             "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             f"--host-resolver-rules={only_cdns}"]
 
@@ -216,6 +232,7 @@ async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
         await context.route("**/*", _guard)
         await context.route_web_socket("**/*", _close_socket)
         await context.add_init_script(_NO_SOCKETS)
+        await context.add_init_script(_DRAW_ONCE)
         page = await context.new_page()
         page.on("console", lambda m: console.append(m.text[:300]) if m.type == "error" and len(console) < 20 else None)
         page.on("pageerror", lambda e: console.append(str(e)[:300]) if len(console) < 20 else None)
@@ -248,7 +265,12 @@ async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
                     shot = await page.screenshot(type="png", animations="allow", caret="hide")
                     stdin.write(shot)
                     await stdin.drain()
-                    await page.clock.run_for(int(round((i + 1) * step) - round(i * step)))
+                    ahead = int(round((i + 1) * step) - round(i * step))
+                    if ahead > TICK:
+                        await page.evaluate("window.__motionSkip = true")
+                        await page.clock.run_for(ahead - TICK)
+                        await page.evaluate("window.__motionSkip = false")
+                    await page.clock.run_for(min(ahead, TICK))
                 stdin.close()
                 err = await stderr.read()
                 code = await ffmpeg.wait()

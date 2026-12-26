@@ -11,6 +11,8 @@ model two functions and runs them itself (app/gateway.py, _tool_turns), as it do
 - render_motion_video: an animated HTML page the model writes, recorded to MP4 by the isolated
   renderer (docker/motion, `motion_base_url`). Free. Narration and music go under it while the
   speech accounts are set (`voice_keys`, app/voice.py); without them, or when they fail, it is silent.
+- run_video_code: a Python program the model writes, run in the isolated code sandbox (docker/sandbox),
+  which returns the MP4 it made. Free. Offered to the owner only unless `chat_code_sandbox` says otherwise.
 - generate_image: only for Codex (it sends OpenAI's hosted `image_generation` tool) when the user
   asks for a picture: `chat_image_model` draws it, billed as /v1/images/generations, and the
   picture goes back as the `image_generation_call` item OpenAI's API returns (app/gateway.py).
@@ -25,6 +27,8 @@ import base64
 import hashlib
 import json
 import logging
+import os
+import random
 import re
 import time
 import uuid
@@ -40,15 +44,39 @@ log = logging.getLogger("gateway.media_tools")
 
 VIDEO_TOOL = "generate_video"
 MOTION_TOOL = "render_motion_video"
+CODE_TOOL = "run_video_code"
 IMAGE_TOOL = "generate_image"
-NAMES = frozenset({VIDEO_TOOL, MOTION_TOOL, IMAGE_TOOL})
-MAX_USES = {VIDEO_TOOL: 2, MOTION_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a failed render may be fixed and retried
+NAMES = frozenset({VIDEO_TOOL, MOTION_TOOL, CODE_TOOL, IMAGE_TOOL})
+MAX_USES = {VIDEO_TOOL: 2, MOTION_TOOL: 4, CODE_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a failed render may be fixed and retried
 # The line a streaming client shows while the gateway runs a slow tool: without it Claude Desktop
-# showed only "Thinking" for minutes (2026-12-17). English, no emoji (the owner's choice).
-PROGRESS = {VIDEO_TOOL: "Generating the video, this can take a few minutes...",
-            MOTION_TOOL: "Rendering the motion video, this can take a few minutes..."}
+# showed only "Thinking" for minutes (2026-12-17). No emoji (the owner's choice). The model writes it itself
+# (`status`), in the language of the chat and about this very video; until 2026-12-26 it was one English
+# sentence every time. These are said when it leaves the line out.
+SLOW = frozenset({VIDEO_TOOL, MOTION_TOOL, CODE_TOOL})
+MAX_STATUS = 200
+PROGRESS = {
+    "uz": ("Videoni tayyorlayapman, bir necha daqiqa vaqt oladi...", "Ish boshlandi, video bir necha daqiqada tayyor bo'ladi...",
+           "Video ustida ishlayapman, biroz kutib turing...", "Sahnalarni yig'yapman, bu bir necha daqiqa davom etadi..."),
+    "uz-cyrl": ("Видеони тайёрлаяпман, бир неча дақиқа вақт олади...", "Иш бошланди, видео бир неча дақиқада тайёр бўлади...",
+                "Видео устида ишлаяпман, бироз кутиб туринг..."),
+    "ru": ("Готовлю видео, это займёт несколько минут...", "Работа началась, видео будет готово через несколько минут...",
+           "Собираю сцены, нужно немного подождать...", "Делаю ролик, обычно это занимает пару минут..."),
+    "en": ("Making your video, this takes a few minutes...", "Work has started, the video will be ready in a few minutes...",
+           "Putting the scenes together, hang on a little...", "Your video is on its way, give it a couple of minutes..."),
+}
+_STATUS_PARAM = {"type": "string", "description": (
+    "One short sentence shown to the user while they wait: what you are making and that it takes a few minutes. Write it "
+    "in the language the user writes in, about this video in particular, in fresh words each time. No emoji, no links, "
+    "no tool or model names.")}
+_UZ_CYRILLIC = re.compile(r"[ўқғҳ]", re.I)
+_CYRILLIC = re.compile(r"[а-яё]", re.I)
+_UZ_LATIN = re.compile(r"[og][‘’ʻʼ'`]|\b(?:menga|qil|yasa|yarat|tayyorla|ber|kerak|bilan|haqida|uchun|bo.lsin|birorta|salom)\w*", re.I)
 CLIP_WAIT = 240.0         # a chat answer waits this long for its clip (SDKs time out at 600 s); then it gives the link
 CLIP_POLL = 3.0
+SANDBOX_SOCKET = os.getenv("SF_SANDBOX_SOCKET", "/run/sandbox/run.sock")
+CODE_SECONDS = 280         # a program's own time limit
+CODE_START_WAIT = 25.0     # the sandbox starts anew after each program
+MAX_CODE = 200_000
 RENDER_TIMEOUT = 450.0     # the renderer's own 420 s (its queue wait included), and the reply on top
 DEFAULT_VIDEO_MODEL, DEFAULT_PRO_MODEL, DEFAULT_IMAGE_MODEL = "sable-video", "sable-video-pro", "sable-image-pro"
 IMAGE_SIZES = ("1024x1024", "1536x1024", "1024x1536")
@@ -137,9 +165,34 @@ def offer(db, chat: dict, body: dict | None = None) -> dict | None:
     video = video_ask and _model_ready(db, s.get("chat_video_model") or DEFAULT_VIDEO_MODEL)
     motion = video_ask and bool((s.get("motion_base_url") or "").strip()) and not _renderer_rests()
     image = image_ask and _model_ready(db, s.get("chat_image_model") or DEFAULT_IMAGE_MODEL, video=False)
-    if not (video or motion or image):
+    code = _code_for(s) if video_ask and os.path.exists(SANDBOX_SOCKET) else ""
+    if not (video or motion or image or code):
         return None
-    return {"video": video, "motion": motion, "image": image, "sound": motion and voice.ready(s)}
+    return {"video": video, "motion": motion, "image": image, "sound": motion and voice.ready(s), "code": code}
+
+
+def _code_for(settings: dict) -> str:
+    """Whose requests may run code: "owner" (admin accounts), "all", or "" for nobody."""
+    who = str(settings.get("chat_code_sandbox") or "").strip()
+    return who if who in ("owner", "all") else ""
+
+
+def for_account(db, media: dict | None, key: dict) -> dict | None:
+    """The same tools without the code sandbox for an account it is not open to. Runs in a thread."""
+    if media and media.get("code") == "owner" and not videos._owners(db, key["user_id"]):
+        return {**media, "code": ""}
+    return media
+
+
+def status_line(args: dict, ask: str) -> str:
+    """The sentence the person sees while a slow tool runs: the model's own, else one of ours in their language."""
+    said = args.get("status")
+    said = " ".join(said.split()) if isinstance(said, str) else ""
+    if said and len(said) <= MAX_STATUS and "://" not in said:
+        return said
+    language = ("uz-cyrl" if _UZ_CYRILLIC.search(ask) else "ru" if _CYRILLIC.search(ask)
+                else "uz" if _UZ_LATIN.search(ask) else "en")
+    return random.choice(PROGRESS[language])
 
 
 # Shown only while a speech account can answer, so a model never promises sound it cannot give
@@ -173,32 +226,56 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 "products, nature, scenes. For animated text, logos, charts or slides use render_motion_video. "
                 "Each call is billed as one clip, so call it once per clip the user asked for."),
             "parameters": {"type": "object", "properties": {
+                "status": _STATUS_PARAM,
                 "prompt": {"type": "string", "description": "What the clip shows, in English: subject, action, "
                                                             "setting, camera movement, style, lighting."},
                 "aspect_ratio": {"type": "string", "enum": list(VIDEO_SIZES), "description": "16:9 (default) or 9:16"},
                 "quality": {"type": "string", "enum": ["standard", "pro"],
                             "description": "pro: richer prompt and smoother motion, costs more"}},
-                "required": ["prompt"]}}})
+                "required": ["status", "prompt"]}}})
     if media.get("motion") and uses.get(MOTION_TOOL, 0) < MAX_USES[MOTION_TOOL] and not _renderer_rests():
         out.append({"type": "function", "function": {
             "name": MOTION_TOOL,
             "description": (
                 "Render a motion-graphics video (MP4) from one self-contained HTML page with CSS/JS animation: "
-                "animated titles, logos, kinetic typography, charts, explainers, intros, social media posts. "
+                "animated titles, logos, kinetic typography, charts, explainers, intros, social media posts, and 3D "
+                "cartoons or scenes with three.js. "
                 "The page is recorded frame by frame from time 0 for `seconds`, at the chosen aspect ratio "
                 "(16:9 is 1280x720, 9:16 is 720x1280, 1:1 is 1080x1080). Animate with CSS animations, the Web "
                 "Animations API, requestAnimationFrame/canvas or GSAP. Libraries may load only from "
                 "cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com, fonts from Google Fonts; nothing else is "
-                "reachable. Fill exactly the viewport (no scrolling), start the animation on load, no clicks. "
+                "reachable. For 3D use WebGL through three.js (an importmap to cdn.jsdelivr.net/npm/three), build the "
+                "characters from shapes with materials, lights and shadows, move everything by the time that "
+                "requestAnimationFrame gives and not by a step per call, and keep it to 24 fps and 12 seconds: 3D records "
+                "slowly. Fill exactly the viewport (no scrolling), start the animation on load, no clicks. "
                 "Returns a download link that works for 24 hours, or the page's errors so you can fix and retry. Free."
                 + (_SOUND_NOTE if media.get("sound") else "")),
             "parameters": {"type": "object", "properties": {
+                "status": _STATUS_PARAM,
                 **(_SOUND_PARAMS if media.get("sound") else {}),
                 "html": {"type": "string", "description": "The complete HTML document."},
                 "seconds": {"type": "number", "description": "Length, 1 to 30 (default 6)."},
                 "aspect_ratio": {"type": "string", "enum": list(MOTION_SIZES), "description": "16:9 (default), 9:16 or 1:1"},
                 "fps": {"type": "integer", "enum": [24, 30, 60], "description": "Frames per second (default 30)."}},
-                "required": ["html"]}}})
+                "required": ["status", "html"]}}})
+    if media.get("code") and uses.get(CODE_TOOL, 0) < MAX_USES[CODE_TOOL]:
+        out.append({"type": "function", "function": {
+            "name": CODE_TOOL,
+            "description": (
+                "Run a Python 3.12 program in an isolated sandbox and get the MP4 it makes. Use it when code suits the video "
+                "better than a web page: mathematics and geometry (manim), simulations, data in motion (matplotlib), frames "
+                "drawn one by one (Pillow, numpy, OpenCV), editing and sound put together with moviepy or ffmpeg. For "
+                "animated text, design and three.js 3D prefer render_motion_video when it is offered. Installed: manim "
+                "(no LaTeX: use Text, not Tex or MathTex), numpy, scipy, matplotlib, Pillow, opencv, moviepy 2, pydub, "
+                "ffmpeg; Noto, DejaVu and Liberation fonts. There is no network and no input files. Write the result to "
+                f"output.mp4 in the current folder (H.264, yuv420p, at most 1280x720 and 60 seconds). The program has "
+                f"{CODE_SECONDS} seconds. For manim call it with subprocess, for example `manim -qm --format mp4 scene.py "
+                "Name`; the newest MP4 is taken when there is no output.mp4. Returns a download link that works for 24 "
+                "hours, or the program's output so you can fix and retry. Free."),
+            "parameters": {"type": "object", "properties": {
+                "status": _STATUS_PARAM,
+                "code": {"type": "string", "description": "The complete Python program."}},
+                "required": ["status", "code"]}}})
     if media.get("image") and uses.get(IMAGE_TOOL, 0) < MAX_USES[IMAGE_TOOL]:
         out.append({"type": "function", "function": {
             "name": IMAGE_TOOL,
@@ -353,6 +430,15 @@ async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> 
     return tracks, seconds, missing
 
 
+_HOURLY_LIMIT = ("Error: this account made {} motion videos in the last hour, the most allowed. "
+                 "Tell the user to try again later.")
+
+
+def _made_this_hour(db, user_id: int) -> int:
+    return db.scalar("SELECT COUNT(*) FROM video_jobs WHERE user_id=? AND model='motion' AND created_at > ?",
+                     (user_id, now() - 3600))
+
+
 async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
     global _renderer_rests_until
     html = args.get("html")
@@ -372,11 +458,8 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
     if not base:
         return "Error: the motion renderer is not available right now.", None
     limit = _int(settings.get("motion_hourly_limit"), DEFAULT_HOURLY_RENDERS)
-    made = await run_in_threadpool(state.db.scalar, "SELECT COUNT(*) FROM video_jobs WHERE user_id=? AND model='motion' "
-                                   "AND created_at > ?", (key["user_id"], now() - 3600))
-    if made >= limit:
-        return (f"Error: this account made {limit} motion videos in the last hour, the most allowed. "
-                "Tell the user to try again later."), None
+    if await run_in_threadpool(_made_this_hour, state.db, key["user_id"]) >= limit:
+        return _HOURLY_LIMIT.format(limit), None
     t0 = time.monotonic()
     try:
         tracks, seconds, missing = await _sound(settings, args, seconds, max(seconds, min(30.0, MAX_FRAMES / fps)))
@@ -425,10 +508,90 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
     return _ready(videos.media_link(job_id, done["completed_at"] or now()), "motion video") + note, job_id
 
 
+def _seconds(value: str | None) -> str:
+    try:
+        return str(round(float(value or 0)))
+    except (ValueError, OverflowError):
+        return "0"
+
+
+_ONE_PROGRAM = asyncio.Lock()      # the sandbox runs one at a time and starts anew after each
+
+
+def _sandbox() -> httpx.AsyncClient:
+    """The sandbox's client (a function, so tests can put a fake sandbox behind it)."""
+    return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=SANDBOX_SOCKET), base_url="http://sandbox",
+                             timeout=httpx.Timeout(CODE_SECONDS + 30, connect=3.0))
+
+
+async def _run_program(code: str) -> httpx.Response:
+    async with _ONE_PROGRAM:
+        deadline = time.monotonic() + CODE_START_WAIT
+        while True:
+            try:
+                asked = time.monotonic()
+                async with _sandbox() as client, client.stream(
+                        "POST", "/run", json={"code": code, "timeout": CODE_SECONDS}) as r:
+                    # The program shares the sandbox with the server that answers, so the answer is not trusted either
+                    body = bytearray()
+                    async for part in r.aiter_raw():
+                        body += part
+                        if len(body) > MAX_CLIP_BYTES:
+                            break
+                    resp = httpx.Response(r.status_code, headers={k: r.headers.get(k, "") for k in ("x-seconds", "x-size")},
+                                          content=bytes(body))
+                if resp.status_code != 503 or time.monotonic() > deadline:
+                    return resp
+            except httpx.TransportError as e:   # it is starting again after the last program
+                late = not isinstance(e, httpx.ConnectError) and time.monotonic() - asked > 2.0
+                if late or time.monotonic() > deadline:
+                    raise
+            await asyncio.sleep(0.5)
+
+
+async def _run_code(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
+    code = args.get("code")
+    if not isinstance(code, str) or not code.strip():
+        return "Error: `code` is empty. Write the full Python program and call again.", None
+    if len(code) > MAX_CODE:
+        return f"Error: the program is longer than {MAX_CODE} characters. Make it shorter.", None
+    settings = await run_in_threadpool(state.db.get_settings)
+    limit = _int(settings.get("motion_hourly_limit"), DEFAULT_HOURLY_RENDERS)
+    if await run_in_threadpool(_made_this_hour, state.db, key["user_id"]) >= limit:
+        return _HOURLY_LIMIT.format(limit), None
+    t0 = time.monotonic()
+    try:
+        resp = await _run_program(code)
+    except httpx.HTTPError as e:
+        log.warning("code sandbox failed: %s", type(e).__name__)
+        return ("Error: the sandbox stopped before the program finished, most likely because it ran out of memory. "
+                "Make the program lighter (smaller frames, frames written as they are drawn, not kept) and call again, "
+                "or tell the user it could not be made."), None
+    if resp.status_code != 200 or not resp.content:
+        try:
+            err = resp.json().get("error") or {}
+        except ValueError:
+            err = {}
+        said = str(err.get("log") or "").strip()
+        return (f"Error: {err.get('message') or f'the sandbox answered with status {resp.status_code}.'}"
+                + (f"\nThe end of the program's output:\n{said[-3000:]}" if said else "") + "\nFix the program and call again."), None
+    if len(resp.content) > MAX_CLIP_BYTES or resp.content[4:8] != b"ftyp":
+        return "Error: the program's file is not an MP4 video of a usable size. Fix the program and call again.", None
+    job_id = "video_" + uuid.uuid4().hex[:24]
+    done = await run_in_threadpool(
+        videos.store_render, state.db, job_id=job_id, user_id=key["user_id"], key_id=key["id"], model="motion",
+        source_chars=len(code), seconds=_seconds(resp.headers.get("x-seconds")),
+        size=resp.headers.get("x-size", "")[:12], clip=resp.content, owner=state.instance_id, ip=ip,
+        latency_ms=int((time.monotonic() - t0) * 1000))
+    if not done:
+        return "Error: the video could not be saved.", None
+    return _ready(videos.media_link(job_id, done["completed_at"] or now()), "video"), job_id
+
+
 # An agent client (Claude Desktop) sends a new request after each of its own tool calls, so the
 # per-answer limit above did not stop a model that made the same video again and again: one ask
 # was rendered five times, minutes each (2026-12-17). Per ask of the person, at most this many.
-PER_ASK = {VIDEO_TOOL: 2, MOTION_TOOL: 2}
+PER_ASK = {VIDEO_TOOL: 2, MOTION_TOOL: 2, CODE_TOOL: 2}
 ASK_FOR = 3600.0
 _MADE: dict[tuple, tuple[int, str, float]] = {}
 
@@ -457,8 +620,8 @@ async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str
         return (f"Error: {count} videos were already made for this request; the latest is {last} . Do not make "
                 f"another one: give the user that link and ask what they want changed."), last
     args = parse_args(call)
-    text, job_id = await (_generate_video(state, key, ip, args) if name == VIDEO_TOOL
-                          else _render_motion(state, key, ip, args))
+    work = {VIDEO_TOOL: _generate_video, CODE_TOOL: _run_code}.get(name, _render_motion)
+    text, job_id = await work(state, key, ip, args)
     link = re.search(r"https?://\S+|/v1/media/\S+", text) if job_id else None
     if made and link:
         cutoff = time.monotonic() - ASK_FOR

@@ -209,6 +209,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # Speech accounts for the sound of motion videos (app/voice.py): one or more keys, asked in order.
     # Write-only, never returned; empty = motion videos are silent.
     "voice_keys": "",
+    # The code sandbox (docker/sandbox): whose chats may run a model's Python program to make a video.
+    # "owner" = admin accounts only, "all" = everyone, "0" = nobody.
+    "chat_code_sandbox": "owner",
     "motion_base_url": "",          # e.g. http://motion:8090; "" = render_motion_video is not offered
     # --- Google and Telegram login ---
     # Public site URL: the redirect_uri sent to Google is built from it, so it

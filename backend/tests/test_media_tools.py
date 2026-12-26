@@ -419,13 +419,14 @@ def _sse_events(raw: str) -> list[tuple[str, dict]]:
 
 
 def test_claude_stream_says_what_it_is_doing_while_the_clip_is_made(env, setup, monkeypatch):
-    # Claude Desktop showed only "Thinking" for minutes while the clip was made (2026-12-17): a plain
-    # English line (no emoji) is a text block of its own, sent while the clip is still being made
+    # Claude Desktop showed only "Thinking" for minutes while the clip was made (2026-12-17): a plain line
+    # is a text block of its own, sent while the clip is still being made. The model writes it (2026-12-26).
     from app import gateway
     seen, script, key, _user = setup
     monkeypatch.setattr(gateway, "SEARCH_PING_EVERY", 0.05)
     monkeypatch.setattr(media_tools, "CLIP_POLL", 0.3)
-    script += [_reply(calls=[("generate_video", {"prompt": "waves"})]), _reply("Tayyor.")]
+    script += [_reply(calls=[("generate_video", {"prompt": "waves", "status": "To'lqinlar  videosini\nyasayapman, 2-3 daqiqa..."})]),
+               _reply("Tayyor.")]
     with env.client.stream("POST", "/v1/messages", headers=bearer(key), json={
             "model": "claude-x", "max_tokens": 900, "stream": True,
             "messages": [{"role": "user", "content": "video yasa: to'lqinlar"}]}) as r:
@@ -436,8 +437,7 @@ def test_claude_stream_says_what_it_is_doing_while_the_clip_is_made(env, setup, 
     starts = [d for k, d in events if k == "content_block_start"]
     assert [d["index"] for d in starts] == list(range(len(starts)))     # the answer's blocks follow the line
     first = [d for k, d in events if k == "content_block_delta" and d["index"] == 0][0]["delta"]["text"]
-    assert first == media_tools.PROGRESS["generate_video"] + "\n\n"
-    assert first.isascii()
+    assert first == "To'lqinlar videosini yasayapman, 2-3 daqiqa...\n\n"
     assert "ping" in kinds[kinds.index("content_block_start"):]       # it came while the clip was still being made
     assert LINK.search(raw.replace("\\u0026", "&"))
     assert kinds[-1] == "message_stop"
@@ -465,12 +465,13 @@ def test_codex_stream_starts_the_answer_with_the_line_while_rendering(env, setup
     events = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: ")]
     kinds = [e["type"] for e in events]
     first_delta = kinds.index("response.output_text.delta")
-    assert events[first_delta]["delta"] == media_tools.PROGRESS["generate_video"] + "\n\n"
+    said = events[first_delta]["delta"]                                # the model left its own line out
+    assert said.removesuffix("\n\n") in media_tools.PROGRESS["en"]
     assert "response.in_progress" in kinds[first_delta:]              # sent while the clip was still being made
     final = [e for e in events if e["type"] == "response.completed"][0]["response"]
     assert len(final["output"]) == 1                                   # one message: the line, then the answer
     text = final["output"][0]["content"][0]["text"]
-    assert text.startswith(media_tools.PROGRESS["generate_video"]) and LINK.search(text)
+    assert text.startswith(said) and LINK.search(text)
 
 
 def test_the_longest_render_allowed_fits_in_both_timeouts():

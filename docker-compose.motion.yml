@@ -12,6 +12,8 @@ services:
     networks:
       - default
       - motion
+    volumes:
+      - sandbox_socket:/run/sandbox
   motion:
     image: ${COMPOSE_PROJECT_NAME:-ai-gateway}-motion:local
     build:
@@ -24,7 +26,7 @@ services:
       - /home/motion:size=64m
     shm_size: 256m
     mem_limit: 2g
-    cpus: 2
+    cpus: 2        # five draw a 3D page no faster (2026-12-26: 48 frames in 17 s on two, 20 s on five)
     pids_limit: 512
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
@@ -33,6 +35,36 @@ services:
     networks:
       - motion
     # No published ports: only the gateway reaches it.
+
+  # Code sandbox (docker/sandbox/run.py): Python programs the chat models write to make a video. The code is
+  # untrusted, so there is no network at all; the gateway talks to it through a socket on a small volume in
+  # memory. It exits after each program and starts again empty.
+  sandbox:
+    image: ${COMPOSE_PROJECT_NAME:-ai-gateway}-sandbox:local
+    build:
+      context: .
+      dockerfile: docker/sandbox/Dockerfile
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    volumes:
+      - sandbox_socket:/run/sandbox
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 4
+    pids_limit: 256
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  sandbox_socket:
+    driver: local
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: "size=1m,uid=10004,mode=0755,nosuid,nodev,noexec"
 
 networks:
   motion:

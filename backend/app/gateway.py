@@ -2619,7 +2619,7 @@ SEARCH_PING_EVERY = 8
 
 
 class _Progress:
-    """The lines a stream shows while _tool_turns runs a slow gateway tool (media_tools.PROGRESS),
+    """The lines a stream shows while _tool_turns runs a slow gateway tool (media_tools.status_line),
     each tool's once. Called by _tool_turns; the stream waits on it beside the task."""
 
     def __init__(self):
@@ -2627,11 +2627,12 @@ class _Progress:
         self.shown: set[str] = set()
         self.nudge = asyncio.Event()
 
-    def __call__(self, name: str) -> None:
-        from .media_tools import PROGRESS
-        if name in PROGRESS and name not in self.shown:
+    def __call__(self, call: dict, ask: str) -> None:
+        from . import media_tools
+        name = (call.get("function") or {}).get("name")
+        if name in media_tools.SLOW and name not in self.shown:
             self.shown.add(name)
-            self.lines.append(PROGRESS[name] + "\n\n")
+            self.lines.append(media_tools.status_line(media_tools.parse_args(call), ask) + "\n\n")
             self.nudge.set()
 
     def drain(self) -> list[str]:
@@ -2687,6 +2688,7 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
     from . import media_tools
     state = request.app.state
     key = await run_in_threadpool(lookup_key, state.db, request)
+    media = await run_in_threadpool(media_tools.for_account, state.db, media, key)
     # The prompt-cache path rebuilds messages from the original body: it would drop the tool turns
     request.state.anthropic_cache_body = None
     client_tools = list(chat.get("tools") or [])
@@ -2738,7 +2740,7 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
         for call in calls:
             name = (call.get("function") or {}).get("name")
             if progress:
-                progress(name)
+                progress(call, ask)
             if name == protocols.SEARCH_TOOL:
                 try:
                     query = str(json.loads((call.get("function") or {}).get("arguments") or "{}").get("query") or "").strip()
