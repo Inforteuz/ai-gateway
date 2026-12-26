@@ -13,7 +13,7 @@ from .common import ApiError, client_ip, create_user, csrf_guard, get_db, requir
 from .db import Database, now
 from . import tiers
 from .branding import panel_text
-from .routes_account import (daily_series, key_out, keys_with_spend, model_out, page_args, topup_out, upstream_online,
+from .routes_account import (daily_series, fallback_models, key_out, keys_with_spend, model_out, page_args, topup_out, upstream_online,
                              usage_out)
 
 router = APIRouter(prefix="/portal/admin", dependencies=[Depends(csrf_guard), Depends(require_admin)], tags=["admin"])
@@ -242,11 +242,12 @@ def user_detail(user_id: int, db: Database = Depends(get_db)):
         raise ApiError(404, "user_not_found", "Foydalanuvchi topilmadi.")
     usage = db.all("""SELECT u.*, k.name AS key_name FROM usage_logs u LEFT JOIN api_keys k ON k.id=u.key_id
                       WHERE u.user_id=? ORDER BY u.id DESC LIMIT 20""", (user_id,))
+    retried = fallback_models(db, user_id, usage)
     ledger = db.all("SELECT * FROM ledger WHERE user_id=? ORDER BY id DESC LIMIT 20", (user_id,))
     return {
         "item": user_row_out(row),
         "keys": keys_with_spend(db, "user_id=?", (user_id,)),
-        "usage": [usage_out(r, admin=True) for r in usage],
+        "usage": [usage_out(r, retried, admin=True) for r in usage],
         "ledger": [{"id": r["id"], "kind": r["kind"], "amount": r["amount"], "balance_after": r["balance_after"],
                     "note": r["note"], "created_at": r["created_at"]} for r in ledger],
         "logins": login_guard.history(db, user_id=user_id, limit=15),
@@ -979,8 +980,9 @@ def all_usage(db: Database = Depends(get_db), limit: int = 50, offset: int = 0,
         {joins} WHERE {w}""", args))
     rows = db.all(f"SELECT u.*, k.name AS key_name, us.email AS email {joins} WHERE {w} ORDER BY u.id DESC LIMIT ? OFFSET ?",
                   args + [limit, offset])
+    retried = fallback_models(db, None, rows)
     return {"total": totals["requests"], "totals": totals,
-            "items": [usage_out(r, admin=True) | {"email": r["email"], "user_id": r["user_id"], "ip": r["ip"],
+            "items": [usage_out(r, retried, admin=True) | {"email": r["email"], "user_id": r["user_id"], "ip": r["ip"],
                                                   "ip_place": geoip.lookup(r["ip"])} for r in rows]}
 
 

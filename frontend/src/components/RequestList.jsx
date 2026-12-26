@@ -2,6 +2,7 @@ import { translateText as tr } from '../i18n/index.jsx'
 import { fmtDateTime, fmtInt } from '../format.js'
 import { IconChat } from './icons.jsx'
 import { useT } from '../i18n/index.jsx'
+import { servedLater, servedNote } from '../requestStatus.js'
 
 /** "Recent requests" list from the mockup: one row per request. */
 export default function RequestList({ items, empty }) {
@@ -13,7 +14,7 @@ export default function RequestList({ items, empty }) {
         const failed = r.status_code >= 400
         // The first model was down and the stand-in answered: the request did
         // succeed, so it must not read as a plain failure.
-        const served = failed && r.retried_on
+        const served = servedLater(r)
         return (
           <div key={r.id} className="req-row">
             <span className={`ico-chip ico-chip--sm ${served ? 'ico-chip--amber' : failed ? 'ico-chip--rose' : ''}`}><IconChat /></span>
@@ -22,7 +23,7 @@ export default function RequestList({ items, empty }) {
               <b>{tr(failed ? t('req.error', { code: r.status_code }) : r.model)}</b>
               <span className="req-meta">
                 {served
-                  ? t('req.servedByStandIn', { model: r.retried_on })
+                  ? servedNote(t, r)
                   : tr(failed
                     ? t('req.failedNote', { reason: (r.reason || r.error) ? tr(r.reason || r.error) : t('req.failed') })
                     : t('req.tokensInOut', { in: fmtInt(r.prompt_tokens), out: fmtInt(r.completion_tokens) }))}

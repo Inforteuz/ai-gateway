@@ -524,6 +524,7 @@ export default {
   'req.errorShort': 'Error',
   'req.standIn': 'Served by stand-in',
   'req.servedByStandIn': 'The model was down — {model} answered instead',
+  'req.servedNextTry': 'The first attempt failed, the next one answered',
   'req.success': 'Success',
   'req.failed': 'request failed',
   'req.failedNote': '{reason}, no charge',

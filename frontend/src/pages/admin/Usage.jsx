@@ -5,7 +5,8 @@ import { ErrorNote, Loading, Pager, StatCard, useLoad } from '../../components/u
 import RequestAttribution from '../../components/RequestAttribution.jsx'
 import UsageAnalytics from '../../components/UsageAnalytics.jsx'
 import { fmtDateTime, fmtInt, fmtSom } from '../../format.js'
-import { translateText as tr, useLang } from '../../i18n/index.jsx'
+import { translate, translateText as tr, useLang } from '../../i18n/index.jsx'
+import { servedLater, servedNote } from '../../requestStatus.js'
 
 const LIMIT = 50
 // Which internal layer answered (codes only; see tiers.py)
@@ -64,7 +65,7 @@ export default function AdminUsage() {
         <td data-label={tr("IP")} className="nowrap">{r.ip ? <code>{r.ip}</code> : <span className="dim">—</span>}{r.ip_place && <small className="stack dim">{r.ip_place === 'local network' ? tr('Ichki tarmoq') : r.ip_place}</small>}</td>
         <td data-label={tr("Model")}><code>{r.model}</code></td>
         <td data-label={tr("Tier")}>{r.tier ? <span className={`tag tier-tag tier-${r.tier.toLowerCase()}`} title={tr(TIER_HINT[r.tier] || '')}>{r.tier}</span> : <span className="dim">—</span>}</td><td data-label={tr("Tokenlar")}>{fmtInt(r.prompt_tokens)} ↑ / {fmtInt(r.completion_tokens)} ↓{r.estimated && <small className="stack dim">{tr('Taxminiy')}</small>}</td>
-        <td data-label={tr("Sarf")}>{fmtSom(r.cost)}</td><td data-label={tr("Holat")}><span className={`tag ${r.status_code >= 400 || r.error ? 'tag--bad' : 'tag--ok'}`}>{r.status_code}</span><small className="stack dim">{r.error}</small></td>
+        <td data-label={tr("Sarf")}>{fmtSom(r.cost)}</td><td data-label={tr("Holat")}><span className={`tag ${servedLater(r) ? 'tag--warn' : r.status_code >= 400 || r.error ? 'tag--bad' : 'tag--ok'}`}>{r.status_code}</span>{servedLater(r) && <small className="stack dim">{servedNote(translate, r)}</small>}<small className="stack dim">{r.error}</small></td>
         <td className="request-details-cell"><RequestAttribution item={r} admin /></td>
       </tr>)}</tbody>
     </table></div>{data.items.length === 0 && <p className="empty">{tr('Mos so‘rov topilmadi')}</p>}

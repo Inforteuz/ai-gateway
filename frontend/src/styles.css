@@ -3765,6 +3765,8 @@ h1, h2, h3, .page-head h1, .section-head h2, .hero-copy h1, .docs-title, .cta h2
 
 /* ---------- Usage: quiet ledger table, analytics in hairline sections ---------- */
 .model-id { font-family: var(--font-mono); font-size: 0.8rem; color: var(--fg); background: none; padding: 0; white-space: nowrap; }
+/* The reason under a failed request wraps instead of pushing the table past its card */
+.status-note { white-space: normal; max-width: 210px; line-height: 1.35; }
 .status-ok { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-muted); font-size: 0.84rem; white-space: nowrap; }
 .status-ok .req-dot { color: var(--ok); }
 .table--usage td { vertical-align: top; }

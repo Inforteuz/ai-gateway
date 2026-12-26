@@ -99,6 +99,8 @@ class ApiError(Exception):
         self.en = en
         # The provider refused what was sent (gateway._request_side), not the route: no rest for it.
         self.request_side = False
+        # The model ended its turn with nothing to show (gateway._peek_stream)
+        self.empty_answer = False
 
     def body(self, english: bool = False) -> dict:
         message = (self.en or API_ERRORS_EN.get(self.code) or self.message) if english else self.message

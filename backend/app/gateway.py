@@ -169,6 +169,7 @@ class Ticket:
     free_mode: bool = False       # free mode: price is always 0
     reasoning_auto: bool = False  # we set the reasoning level (the client did not)
     retried: bool = False         # retried without thinking because the answer was empty
+    asked_again: bool = False     # Claude ended its turn with no text and was asked once more
     refine_ms: int | None = None
     ext_held: bool = False        # external provider slot (held during streaming verification)
     attribution: dict = field(default_factory=dict)
@@ -1467,6 +1468,10 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
     if resp.status_code != 200:
         err_body = await resp.aread()
         await resp.aclose()
+        if resp.status_code == 502 and _EMPTY_ANSWER.search(err_body[:2000].decode("utf-8", "replace")):
+            again = _ask_again(ticket, url, payload, model)
+            if again:
+                return await _send(state, ticket, client, url, headers, again, stream, model)
         status, code, message, err_headers, message_en = upstream_error(resp, err_body, model)
         reason = upstream_reason(err_body) if 400 <= resp.status_code < 500 else ""
         await ticket.finish(status_code=status, error=f"upstream_{resp.status_code}:{code}" + (f":{reason}" if reason else ""))
@@ -1487,6 +1492,25 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
                     "gateway_guard": "reasoning_budget_exceeded"}
         resp = httpx.Response(200, json=data, request=req)
     return resp
+
+
+# Claude sometimes thinks, then ends its turn with no text at all (measured 2026-12-26: 1.2% of a week's
+# attempts, and the official API did the same with the same request, so a plain repeat does not help).
+# One more try on the SAME model with this line answers in seconds; before, the request went on to
+# another model. A second empty answer goes to the fallback as before.
+EMPTY_NUDGE = ("Your last turn ended without any visible text. Answer the message above now, as text and in the "
+               "language of the conversation. Do not mention this note.")
+_EMPTY_ANSWER = re.compile(r"empty (content|response)|upstream_empty_response", re.I)
+
+
+def _ask_again(ticket: Ticket, url: str, payload: dict, model) -> dict | None:
+    """The payload for one more try after an empty Claude answer; None when it was used or does not apply."""
+    if (ticket.asked_again or not url.endswith("/chat/completions") or model.get("provider") != "omni"
+            or not str(model.get("upstream_name") or "").startswith(("claude/", "anthropic/"))):
+        return None
+    ticket.asked_again = True
+    log.info("empty answer: %s is asked once more (%s)", model["id"], ticket.request_id)
+    return {**payload, "messages": [*(payload.get("messages") or []), {"role": "user", "content": EMPTY_NUDGE}]}
 
 
 async def _retry_if_starved(state, ticket: Ticket, client, url: str, headers: dict, payload: dict, model, resp: httpx.Response) -> httpx.Response:
@@ -1697,7 +1721,7 @@ async def _peek_stream(resp: httpx.Response, wait: float):
     held: list[str] = []
     started = time.monotonic()
 
-    async def fail(status: int, code: str, request_side: bool = False) -> NoReturn:
+    async def fail(status: int, code: str, request_side: bool = False, empty: bool = False) -> NoReturn:
         with anyio.CancelScope(shield=True):
             try:
                 await resp.aclose()
@@ -1706,6 +1730,7 @@ async def _peek_stream(resp: httpx.Response, wait: float):
         uz, en = upstream_errors.MESSAGES.get(code) or upstream_errors.MESSAGES["upstream_error"]
         exc = ApiError(status, code, uz, "server_error", en=en)
         exc.request_side = request_side
+        exc.empty_answer = empty
         raise exc
 
     while time.monotonic() - started < wait:
@@ -1722,7 +1747,7 @@ async def _peek_stream(resp: httpx.Response, wait: float):
             continue
         data = line[5:].strip()
         if data == "[DONE]":
-            await fail(502, "upstream_error")
+            await fail(502, "upstream_error", empty=True)
         try:
             obj = json.loads(data)
         except ValueError:
@@ -1732,7 +1757,8 @@ async def _peek_stream(resp: httpx.Response, wait: float):
         if "error" in obj:
             log.info("stream failed before its first output: %s",
                      str((obj["error"] or {}).get("code") if isinstance(obj["error"], dict) else "")[:40] or "error")
-            await fail(502, "upstream_error", request_side=_request_side(obj["error"]))
+            await fail(502, "upstream_error", request_side=_request_side(obj["error"]),
+                       empty=bool(isinstance(obj["error"], dict) and _EMPTY_ANSWER.search(str(obj["error"].get("message") or ""))))
         if _has_output(obj):
             break
     return _Replayed(resp, held, iterator)
@@ -1906,7 +1932,14 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             resp = one_box.Stream(resp)
         ticket.resp = resp
         if endpoint == "chat/completions" and model["provider"] in PEEK_PROVIDERS:
-            resp = await _peek_stream(resp, state.config.first_output_wait)
+            try:
+                resp = await _peek_stream(resp, state.config.first_output_wait)
+            except ApiError as exc:
+                again = _ask_again(ticket, f"{base}/{endpoint}", payload, model) if exc.empty_answer else None
+                if not again:
+                    raise
+                ticket.resp = await _send(state, ticket, client, f"{base}/{endpoint}", headers, again, stream, model)
+                resp = await _peek_stream(ticket.resp, state.config.first_output_wait)
             ticket.resp = resp
         return StreamingResponse(
             _stream_body(resp, ticket, wants_usage, _public_id(model)),

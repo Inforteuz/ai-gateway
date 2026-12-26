@@ -12,6 +12,7 @@ import { IconCalendar, IconChart, IconClock, IconCoins, IconLayers, IconSearch }
 import { levelShort } from '../reasoning.jsx'
 import { useT } from '../i18n/index.jsx'
 import { fmtDateTime, fmtInt, fmtSom, moneyUnit } from '../format.js'
+import { servedLater, servedNote } from '../requestStatus.js'
 
 const LIMIT = 25
 const RANGES = [7, 30, 90]
@@ -150,6 +151,7 @@ export default function Usage() {
               <tbody>
                 {rows.map((r) => {
                   const bad = r.status_code >= 400
+                  const served = servedLater(r)
                   return (
                     <tr key={r.id}>
                       <td className="muted nowrap">{fmtDateTime(r.created_at)}</td>
@@ -168,10 +170,10 @@ export default function Usage() {
                         ? <span className="dim">{t('common.free')}</span>
                         : <span className="num">{fmtSom(-r.cost, { sign: true })}</span>}</td>
                       <td className="nowrap">
-                        <span className={bad ? 'tag tag--bad' : 'status-ok'}>
-                          <i className="req-dot" aria-hidden="true" />{tr(bad ? t('req.error', { code: r.status_code }) : t('req.success'))}
+                        <span className={served ? 'tag tag--warn' : bad ? 'tag tag--bad' : 'status-ok'}>
+                          <i className="req-dot" aria-hidden="true" />{tr(served ? t('req.standIn') : bad ? t('req.error', { code: r.status_code }) : t('req.success'))}
                         </span>
-                        {bad && <span className="stack dim small">{t('req.failedNote', { reason: (r.reason || r.error) ? tr(r.reason || r.error) : t('usage.failed') })}</span>}
+                        {bad && <span className="stack dim small status-note">{served ? servedNote(t, r) : t('req.failedNote', { reason: (r.reason || r.error) ? tr(r.reason || r.error) : t('usage.failed') })}</span>}
                       </td>
                       <td><RequestAttribution item={r} /></td>
                     </tr>

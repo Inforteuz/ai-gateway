@@ -524,6 +524,7 @@ export default {
   'req.errorShort': 'Xato',
   'req.standIn': 'Zaxirada bajarildi',
   'req.servedByStandIn': 'Asosiy model javob bermadi — {model} bajardi',
+  'req.servedNextTry': 'Birinchi urinish o‘tmadi, keyingisi javob berdi',
   'req.success': 'Muvaffaqiyatli',
   'req.failed': "so'rov bajarilmadi",
   'req.failedNote': '{reason}, pul yechilmadi',

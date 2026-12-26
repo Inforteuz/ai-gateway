@@ -415,8 +415,8 @@ def revoke_key(key_id: int, user=Depends(require_user), db: Database = Depends(g
 
 
 # --- usage and ledger history ----------------------------------------------------------------------------------
-def fallback_models(db: Database, user_id: int, rows) -> dict[str, str]:
-    """For each failed row, the model that answered on its behalf (if any).
+def fallback_models(db: Database, user_id: int | None, rows) -> dict[str, str]:
+    """For each failed row, the model that answered on its behalf (if any). `user_id` None: any user (admin).
 
     A request whose model was down is retried on its stand-in, and the retry is
     logged under the same id plus `FALLBACK_SUFFIX`. Without this lookup the list
@@ -436,8 +436,8 @@ def fallback_models(db: Database, user_id: int, rows) -> dict[str, str]:
     marks = ",".join("?" for _ in origin)
     found = db.all(
         f"""SELECT request_id, model FROM usage_logs
-            WHERE user_id=? AND status_code=200 AND request_id IN ({marks})""",
-        [user_id, *origin])
+            WHERE {"" if user_id is None else "user_id=? AND "}status_code=200 AND request_id IN ({marks})""",
+        [*([] if user_id is None else [user_id]), *origin])
     return {i: r["model"] for r in found for i in origin[r["request_id"]]}
 
 

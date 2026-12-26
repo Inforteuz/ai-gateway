@@ -524,6 +524,7 @@ export default {
   'req.errorShort': 'Ошибка',
   'req.standIn': 'Выполнено резервной моделью',
   'req.servedByStandIn': 'Основная модель не ответила — выполнила {model}',
+  'req.servedNextTry': 'Первая попытка не удалась, следующая ответила',
   'req.success': 'Успешно',
   'req.failed': 'запрос не выполнен',
   'req.failedNote': '{reason}, деньги не списаны',
