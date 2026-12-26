@@ -1507,14 +1507,34 @@ EMPTY_NUDGE = ("Your last turn had no visible text, and the person sees an empty
 _EMPTY_ANSWER = re.compile(r"empty (content|response)|upstream_empty_response", re.I)
 
 
+def _can_ask_again(ticket: Ticket, url: str, model) -> bool:
+    return (not ticket.asked_again and url.endswith("/chat/completions") and model.get("provider") == "omni"
+            and str(model.get("upstream_name") or "").startswith(("claude/", "anthropic/")))
+
+
 def _ask_again(ticket: Ticket, url: str, payload: dict, model) -> dict | None:
     """The payload for one more try after an empty Claude answer; None when it was used or does not apply."""
-    if (ticket.asked_again or not url.endswith("/chat/completions") or model.get("provider") != "omni"
-            or not str(model.get("upstream_name") or "").startswith(("claude/", "anthropic/"))):
+    if not _can_ask_again(ticket, url, model):
         return None
     ticket.asked_again = True
     log.warning("empty answer: %s is asked once more (%s)", model["id"], ticket.request_id)
     return {**payload, "messages": [*(payload.get("messages") or []), {"role": "user", "content": EMPTY_NUDGE}]}
+
+
+async def _ask_if_empty(state, ticket: Ticket, client: httpx.AsyncClient, url: str, headers: dict, payload: dict, model,
+                        resp: httpx.Response) -> httpx.Response:
+    """A whole answer can also come back empty inside an HTTP 200, not only as a 502 (_send)."""
+    if not _can_ask_again(ticket, url, model):
+        return resp
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp
+    if not isinstance(data, dict) or _has_answer(data.get("choices")):
+        return resp
+    if data.get("error") and not _EMPTY_ANSWER.search(json.dumps(data["error"])):
+        return resp
+    return await _send(state, ticket, client, url, headers, _ask_again(ticket, url, payload, model), False, model)
 
 
 async def _retry_if_starved(state, ticket: Ticket, client, url: str, headers: dict, payload: dict, model, resp: httpx.Response) -> httpx.Response:
@@ -1927,6 +1947,7 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
         resp = await _send(state, ticket, client, f"{base}/{endpoint}", headers, payload, stream, model)
         if not stream:
             resp = await _retry_if_starved(state, ticket, client, f"{base}/{endpoint}", headers, payload, model, resp)
+            resp = await _ask_if_empty(state, ticket, client, f"{base}/{endpoint}", headers, payload, model, resp)
             if model.get("sf_image_pro") and endpoint in routing.IMAGE_ENDPOINTS:
                 resp = await _image_pro_size(resp)
             if boxed:
@@ -2165,6 +2186,26 @@ def _replay_stream(data: dict, wants_usage: bool, usage: tuple[int, int]):
 IMAGE_USAGE_TOKENS = 1000   # one picture, as the cluster bills it (frontend: ImageStudio IMAGE_TOKENS)
 
 
+def _has_answer(choices) -> bool:
+    if not isinstance(choices, list):
+        return False
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
+        msg = choice.get("message")
+        parts = [choice.get("text")]
+        if isinstance(msg, dict):
+            parts.extend(msg.get(k) for k in
+                         ("content", "tool_calls", "function_call", "refusal", "reasoning", "reasoning_content"))
+        if any(part.strip() if isinstance(part, str) else part for part in parts):
+            return True
+        # The client's own token limit ended the answer before any text (Claude Code
+        # checks a model with max_tokens=1): a valid reply, not an upstream failure.
+        if choice.get("finish_reason") == "length":
+            return True
+    return False
+
+
 async def _read_completion(resp: httpx.Response, ticket: Ticket) -> dict:
     try:
         data = resp.json()
@@ -2181,25 +2222,7 @@ async def _read_completion(resp: httpx.Response, ticket: Ticket) -> dict:
         code = "generation_failed"
         error = "no_image"
     else:
-        choices = data.get("choices")
-        success = False
-        if isinstance(choices, list):
-            for choice in choices:
-                if not isinstance(choice, dict):
-                    continue
-                msg = choice.get("message")
-                parts = [choice.get("text")]
-                if isinstance(msg, dict):
-                    parts.extend(msg.get(k) for k in
-                                 ("content", "tool_calls", "function_call", "refusal", "reasoning", "reasoning_content"))
-                if any(part.strip() if isinstance(part, str) else part for part in parts):
-                    success = True
-                    break
-                # The client's own token limit ended the answer before any text (Claude Code
-                # checks a model with max_tokens=1): a valid reply, not an upstream failure.
-                if choice.get("finish_reason") == "length":
-                    success = True
-                    break
+        success = _has_answer(data.get("choices"))
         code = error = "upstream_failed"
     if data.get("error") or not success:
         await ticket.finish(status_code=502, error=error)

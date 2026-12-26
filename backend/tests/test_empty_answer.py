@@ -16,7 +16,7 @@ PLAIN_EMPTY = {"error": {"message": "[claude/claude-x] upstream returned an empt
                          "type": "upstream_response_error", "code": "upstream_empty_response"}}
 
 
-def _env(env, *, first=None, again="good", upstream="claude/claude-x"):
+def _env(env, *, first=None, again="good", upstream="claude/claude-x", plain=(502, PLAIN_EMPTY)):
     seen = []
     ext = FastAPI()
 
@@ -28,7 +28,7 @@ def _env(env, *, first=None, again="good", upstream="claude/claude-x"):
         good = body["model"].startswith("backup/") or (nudged and again == "good")
         if not body.get("stream"):
             if not good:
-                return JSONResponse(PLAIN_EMPTY, status_code=502)
+                return JSONResponse(plain[1], status_code=plain[0])
             return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "from-" + body["model"]},
                                  "finish_reason": "stop"}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
 
@@ -75,6 +75,24 @@ def test_a_second_empty_answer_goes_to_the_backup(env, stream):
     rows = env.db.all("SELECT request_id, status_code, model FROM usage_logs ORDER BY id")
     first = rows[0]["request_id"]
     assert routes_account.fallback_models(env.db, user, rows) == routes_account.fallback_models(env.db, None, rows) == {first: "claude-x"}
+
+
+EMPTY_200 = {"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 10, "completion_tokens": 0}}
+
+
+@pytest.mark.parametrize("body", [EMPTY_200, {"choices": []}, PLAIN_EMPTY])
+def test_an_empty_answer_inside_a_200_counts_too(env, body):
+    seen, key, _ = _env(env, plain=(200, body))
+    r = _ask(env, key, False)
+    assert r.status_code == 200 and "x-fallback-model" not in r.headers
+    assert seen == [("claude/claude-x", False), ("claude/claude-x", True)]
+
+
+def test_an_answer_cut_by_the_clients_own_limit_is_left_alone(env):
+    cut = {**EMPTY_200, "choices": [{**EMPTY_200["choices"][0], "finish_reason": "length"}]}
+    seen, key, _ = _env(env, plain=(200, cut))
+    assert _ask(env, key, False).status_code == 200 and seen == [("claude/claude-x", False)]
 
 
 def test_an_end_without_words_counts_as_empty(env):
