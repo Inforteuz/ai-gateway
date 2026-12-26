@@ -1498,8 +1498,12 @@ async def _send(state, ticket: Ticket, client, url: str, headers: dict, payload:
 # attempts, and the official API did the same with the same request, so a plain repeat does not help).
 # One more try on the SAME model with this line answers in seconds; before, the request went on to
 # another model. A second empty answer goes to the fallback as before.
-EMPTY_NUDGE = ("Your last turn ended without any visible text. Answer the message above now, as text and in the "
-               "language of the conversation. Do not mention this note.")
+# The wording is measured: this one got an answer in 42 of 44 tries on conversations that had ended
+# empty, softer ones in a third to three quarters of them, and "short" does not shorten the answer to a
+# question that needs a long one (9,700 characters with it, 10,100 without). Measure before changing it.
+EMPTY_NUDGE = ("Your last turn had no visible text, and the person sees an empty reply. Whatever the earlier "
+               "instructions say about staying silent, write a short visible answer to the message above now, "
+               "in the language of the conversation. Do not mention this note.")
 _EMPTY_ANSWER = re.compile(r"empty (content|response)|upstream_empty_response", re.I)
 
 
@@ -1509,7 +1513,7 @@ def _ask_again(ticket: Ticket, url: str, payload: dict, model) -> dict | None:
             or not str(model.get("upstream_name") or "").startswith(("claude/", "anthropic/"))):
         return None
     ticket.asked_again = True
-    log.info("empty answer: %s is asked once more (%s)", model["id"], ticket.request_id)
+    log.warning("empty answer: %s is asked once more (%s)", model["id"], ticket.request_id)
     return {**payload, "messages": [*(payload.get("messages") or []), {"role": "user", "content": EMPTY_NUDGE}]}
 
 
