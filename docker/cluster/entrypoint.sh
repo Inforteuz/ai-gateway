@@ -11,6 +11,20 @@ set -euo pipefail
 KNOWN="chatgpt deepseek qwen gemini zai grok deepai genspark chatbotapp chatbotchatapp venice"
 CHANNELS="${SF_CHROME_CHANNELS:-}"
 CHANNELS="${CHANNELS//,/ }"
+# Instances added while the container was running (2026-12-26): recreating it to change
+# SF_CHROME_CHANNELS would close every signed-in browser, so the full list is also kept on the
+# data volume. The longer list wins, and a restart brings the added instances back.
+CHANNELS_FILE="${SF_CHROME_CHANNELS_FILE:-/data/state/chrome_channels}"
+if [ -s "$CHANNELS_FILE" ]; then
+    saved="$(tr ',\n' '  ' < "$CHANNELS_FILE")"
+    if [ "$(wc -w <<< "$saved")" -gt "$(wc -w <<< "$CHANNELS")" ]; then
+        CHANNELS="$saved"
+        count="$(wc -w <<< "$saved")"; count="${count//[[:space:]]/}"
+        # Their screens open in the admin panel; raw VNC ports past the published range do not.
+        [ "$count" -gt "${SF_MAX_INSTANCES:-10}" ] && export SF_MAX_INSTANCES="$count"
+        echo "[cluster] channel list taken from $CHANNELS_FILE ($count instances)"
+    fi
+fi
 
 if [ -z "${SF_CLUSTER_API_KEY:-}" ]; then
     echo "[cluster] SF_CLUSTER_API_KEY is empty; refusing to expose the cluster API without a key" >&2
