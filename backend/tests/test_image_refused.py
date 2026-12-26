@@ -96,12 +96,35 @@ def test_the_second_opinion_comes_from_another_provider(queue_cfg):
     assert not getattr(first, "image_refusals", 0) and not getattr(second, "image_refusals", 0)   # not held against them
 
 
-def test_two_providers_refusing_is_final(queue_cfg):
-    first, second, other = _Refusing(9222), _Refusing(9223), _Refusing(9226)
-    other.model_name = "chatgpt"
+def _refusers(reason="unknown"):
+    tabs = [_Refusing(9222), _Refusing(9223), _Refusing(9226), _Refusing(9239)]
+    for tab in tabs[2:]:
+        tab.model_name = "chatgpt"
+
+    async def refuse(self, prompt, timeout, **kw):
+        self.total_requests += 1
+        error = ImageRefused("refused")
+        error.reason = reason
+        raise error
+    for tab in tabs:
+        tab.execute_prompt = refuse.__get__(tab)
+    return tabs
+
+
+@pytest.mark.parametrize(("reason", "tries"), [("unknown", 3), ("question", 3), ("people", 2), ("content", 2)])
+def test_how_many_accounts_of_two_providers_are_asked(queue_cfg, reason, tries):
+    tabs = _refusers(reason)
     with pytest.raises(B.Refused):
-        _auto(_bal(first, second, other))
-    assert other.total_requests == 1 and first.total_requests + second.total_requests == 1
+        _auto(_bal(*tabs))
+    assert sum(t.total_requests for t in tabs) == tries
+
+
+def test_an_account_without_pictures_does_not_end_the_request(queue_cfg):
+    gemini, _, dud, _ = _refusers()
+    works = _Drawing(9239)
+    works.model_name, works.total_requests = "chatgpt", 5          # the account without pictures comes first
+    _text, _model, worker, images = _auto(_bal(gemini, dud, works))
+    assert worker is works and images and dud.image_refusals == 1
 
 
 def test_a_named_provider_keeps_its_own_accounts(queue_cfg):

@@ -166,6 +166,10 @@ def test_the_shading_of_corners_is_not_commented_out():
     assert re.search(r"c\*=mix\(vec3\(1\.\),mix\(vec3\(", KIT)
 
 
+def test_a_path_through_snow_is_not_brown_earth():
+    assert re.search(r'o\.path\.color \|\| \{ snow: "#c3cedb"', KIT)      # the first live winter clip had an orange road
+
+
 def test_the_example_walks_with_the_kit_and_not_by_hand():
     example = motion_guide.GUIDE.split("```html")[1].split("```")[0]
     assert "s.travel(" in example and "s.follow(" in example and "Math.sin(t" not in example

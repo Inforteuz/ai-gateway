@@ -427,6 +427,7 @@ class ClusterBalancer:
         if refused_by is None:
             refused_by = {}
 
+        ruled = False       # a provider said that its rules forbid this picture
         waited_busy = False
         # One bounded queue slot per request, and reselect across ALL accounts on
         # every wakeup. Waiting on one tab's FIFO can strand idle sibling accounts.
@@ -442,7 +443,7 @@ class ClusterBalancer:
             if refused_by:
                 # 2026-12-26: under "auto" both tries went to Gemini accounts, which gave the same text answer
                 # to the same photo (7 of 9 second tries in a day), and ChatGPT was never asked. The second
-                # opinion comes from another provider when one can take the request; the number of tries is the same.
+                # opinion comes from another provider when one can take the request; see `ruled` below for how many tries there are.
                 said_no = {w.model_name for w in refused_by.values()}
                 left.sort(key=lambda w: w.model_name in said_no)
             return left
@@ -608,7 +609,12 @@ class ClusterBalancer:
                 except ImageRefused as e:
                     self.circuits.record_success(_circuit_key(worker))
                     refused_by[worker.browser_port] = worker
-                    if len(refused_by) >= max(1, cfg.IMAGE_REFUSAL_TRIES):
+                    # A provider that names its rules has decided about the picture. An answer without a reason may be
+                    # one account's own fault (2026-12-26: a ChatGPT account without pictures), and with two providers
+                    # in the game each of them deserves a working account: one more try.
+                    ruled = ruled or getattr(e, "reason", "") in ("content", "people", "age")
+                    spread = len({w.model_name for w in refused_by.values()}) > 1 and not ruled
+                    if len(refused_by) >= max(1, cfg.IMAGE_REFUSAL_TRIES) + spread:
                         log.warning("image refused by %s (port %d), %d account(s) refused: final",
                                     worker.model_name, worker.browser_port, len(refused_by))
                         raise Refused(REFUSED_MESSAGE) from e

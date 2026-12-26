@@ -320,7 +320,7 @@ export async function studio(options = {}) {
     for (let i = 0; i < p.count; i++) p.setY(i, ground.y(p.getX(i), p.getZ(i)));
     g.computeVertexNormals();
     const wet = flat, m = wet ? new THREE.MeshStandardMaterial({ roughness: kind === "floor" ? 0.38 : 0.7 }) : new THREE.MeshLambertMaterial();
-    const path = o.path ? [C(o.path.color || "#b08d5e"), o.path.width || 1.6, o.path.bend ?? 0.6] : null;
+    const path = o.path ? [C(o.path.color || { snow: "#c3cedb", sand: "#b8935a" }[kind] || "#b08d5e"), o.path.width || 1.6, o.path.bend ?? 0.6] : null;
     m.onBeforeCompile = (s) => {
       if (!wet) lit(s);
       Object.assign(s.uniforms, { uN: { value: grain }, uA: { value: C(o.color || colors[0]) }, uB: { value: C(o.color2 || o.color || colors[1]) }, uP: { value: path ? path[0] : C("#000") }, uW: { value: path ? path[1] : 0 }, uBend: { value: path ? path[2] : 0 }, uPrint: { value: print.map }, uPrintAt: { value: print.at }, uC: { value: contacts }, uShine: { value: kind === "snow" ? look.power * 0.5 : 0 } });

@@ -112,7 +112,8 @@ def classify_response(text: str, prompt_text: str = "") -> tuple[str, str]:
     return CLASS_OK, ""
 
 
-def _log_image_refusal(model: str, port: int, text: str) -> None:
+def _log_image_refusal(model: str, port: int, text: str) -> str:
+    """Logs why (never the text itself) and returns the reason."""
     notice = text[:2048].casefold()
     reasons = (
         ("age", ("verify your age", "age verification", "under 18", "возраст", "yoshingiz")),
@@ -127,6 +128,7 @@ def _log_image_refusal(model: str, port: int, text: str) -> None:
     )
     reason = next((kind for kind, terms in reasons if any(term in notice for term in terms)), "unknown")
     log.warning("image refused model=%s port=%d reason=%s", model, port, reason)
+    return reason
 
 
 def is_degenerate_response(text: str) -> bool:
@@ -976,8 +978,9 @@ class WorkerTab:
                     said = await self.adapter.read_response(ws, timeout=cfg.IMAGE_TEXT_TIMEOUT) or ""
                     if (classify_response(said, prompt_text)[0] == CLASS_OK
                             and not await self._quota_now(prompt_text)):
-                        _log_image_refusal(self.model_name, self.browser_port, said)
-                        raise ImageRefused(f"{self.model_name}: the provider refused the image request")
+                        refusal = ImageRefused(f"{self.model_name}: the provider refused the image request")
+                        refusal.reason = _log_image_refusal(self.model_name, self.browser_port, said)
+                        raise refusal
                 # Image endpoints discard the text, so waiting for it is wasted time
                 text = "" if meta.get("image_only") else await self.adapter.read_response(
                     ws, timeout=cfg.IMAGE_TEXT_TIMEOUT)
@@ -1474,6 +1477,7 @@ class ImageRefused(RuntimeError):
     """The provider finished an image-only request with a text answer and no image: it refused it
     (for example, editing photos of real people). The tab itself is healthy. One other account
     gets the request, since an account can refuse for itself (see ClusterBalancer._note_drawn)."""
+    reason = "unknown"      # one of _log_image_refusal's codes
 
 
 class ChallengeDetected(RuntimeError):
