@@ -85,6 +85,14 @@ TOUR_SKIP = ["Skip", "Пропустить"]
 CHANGELOG_CLOSE = ["Начать", "Get started", "Got it", "Понятно", "Закрыть", "Close"]
 # The agent's own failure reply (measured on one account: "Something went wrong. Please try again.")
 AGENT_ERROR = ["something went wrong", "что-то пошло не так", "произошла ошибка"]
+# Why a clip was refused, as Flow words it under "Failed" (2026-12-26, a cartoon robot in a forest: "I can't
+# generate the video you requested right now due to interests of third-party content providers. Please edit
+# your prompt and try again."). Without such words ("Failed to generate the video", credits given back) the
+# failure is Flow's own, and another account may draw the same description.
+FAILED_WORDS = re.compile(r"\b(?:Failed|Ошибка)\s+(.{0,320})", re.S)
+OTHERS_CONTENT = re.compile(r"third[- ]party|copyright|сторонн|правообладат|авторск", re.I)
+REFUSED = re.compile(r"polic(?:y|ies)|guideline|violat|harmful|unsafe|prominent|(?:edit|change|modify) your prompt"
+                     r"|политик|правил|наруш|(?:измените|отредактируйте) (?:запрос|описание)", re.I)
 TRY_AGAIN = ["Try again", "Повторить попытку", "Повторить", "Попробовать ещё раз"]
 BODY_JS = "document.body.innerText.toLowerCase()"
 MAX_VIDEO_BYTES = 40 * 1024 * 1024
@@ -98,6 +106,12 @@ class FlowError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.until = until      # when the account's credits refresh, if Flow said so
+
+
+def refusal(words: str) -> Optional[str]:
+    """The error code when Flow's failure text says the description itself was refused, else None."""
+    said = " ".join(FAILED_WORDS.findall(words or ""))
+    return "others_content" if OTHERS_CONTENT.search(said) else "content_refused" if REFUSED.search(said) else None
 
 
 def credit_refusals(body: str) -> list[float | None]:
@@ -139,6 +153,8 @@ class FlowAdapter(BaseAIAdapter):
             const m = location.pathname.match(/^\\/project\\/[0-9a-f-]{20,}/);
             return m ? location.origin + m[0] : null; })()""")
 
+    DRAWN_JS = "!!document.body && document.body.innerText.trim().length > 20"
+
     async def ensure_project(self, ws, timeout: float = 25.0) -> str:
         """Lands on a project's main page (not a tile editor), creating one when on the home page."""
         url = await self._project_url(ws)
@@ -149,6 +165,13 @@ class FlowAdapter(BaseAIAdapter):
             if not (here or "").startswith("https://flow.google.com"):
                 await self.goto(ws, FLOW_HOME)
             await self.wait_until(ws, "document.readyState === 'complete'", 15)
+            # A tab left for days came up black, with nothing on it (2026-12-26): load it once more
+            if not await self.wait_until(ws, self.DRAWN_JS, 6, interval=0.25):
+                log.warning("flow: the home page is empty, loading it again")
+                await self.goto(ws, FLOW_HOME)
+                await asyncio.sleep(1.0)
+                await self.wait_until(ws, "document.readyState === 'complete'", 15)
+                await self.wait_until(ws, self.DRAWN_JS, 10, interval=0.25)
             if await self._js(ws, "location.pathname.startsWith('/age-restricted')"):
                 raise FlowError("flow_unavailable", "Flow is not available for this account")
             await self.close_changelog(ws)
@@ -328,6 +351,7 @@ class FlowAdapter(BaseAIAdapter):
         const pct = txt.match(/(\\d{1,3})\\s*%/);
         return { label: t.getAttribute('aria-label') || '', pct: pct ? +pct[1] : null,
                  thumb: !!t.querySelector('img[src*="/asb/"]'),
+                 why: txt.slice(0, 600),
                  failed: /не удалось|failed|ошибка|error/i.test(txt) };
     }))()"""
 
@@ -606,10 +630,23 @@ class FlowAdapter(BaseAIAdapter):
             await self.attach_image(ws, image_path)
         # Explicit and short: the agent otherwise brainstorms variations (slower, more credits)
         # The length is said too: without it Omni makes 4 s (measured 2026-12-22)
-        await self._send(ws, f"Generate exactly 1 video with {model_label}, {seconds} seconds long, aspect ratio {aspect}. "
-                             f"Do not ask questions and do not make variations. "
-                             + ("Use the attached image as the first frame. " if image_path else "")
-                             + f"Video description: {prompt}")
+        text = (f"Generate exactly 1 video with {model_label}, {seconds} seconds long, aspect ratio {aspect}. "
+                f"Do not ask questions and do not make variations. "
+                + ("Use the attached image as the first frame. " if image_path else "")
+                + f"Video description: {prompt}")
+        try:
+            await self._send(ws, text)
+        except FlowError as e:
+            # A page open for days types the prompt and ignores its send button (2026-12-26). The prompt is still
+            # in the composer, so nothing was started: one fresh page, then once more. Not with an image: it is
+            # lost with the page, and the next account takes the clip.
+            if e.code != "generation_not_started" or image_path or not await self._fresh_page(ws, len(before)):
+                raise
+            before = await self.tiles(ws)
+            errors_before = await self._agent_errors(ws)
+            approvals_before = await self._approvals(ws)
+            refusals_before = len(credit_refusals(await self._js(ws, BODY_JS) or ""))
+            await self._send(ws, text)
         # Approval (skipped once "always approve" was chosen in the project) or a new rendering tile
         approved = False
         retried = False
@@ -644,7 +681,7 @@ class FlowAdapter(BaseAIAdapter):
             now = await self.tiles(ws)
             top = now[0] if now else {}
             if top.get("failed"):
-                raise FlowError("generation_failed", "Flow reported a failed generation")
+                raise FlowError(await self._why_failed(ws, text, top), "Flow reported a failed generation")
             if top.get("thumb") and top.get("pct") is None:
                 break
             await asyncio.sleep(2.0)
@@ -653,6 +690,35 @@ class FlowAdapter(BaseAIAdapter):
         data = await self._download_newest(ws)
         return data, {"label": top.get("label"), "seconds": clip_seconds(data) or seconds,
                       "elapsed": round(time.monotonic() - t0, 1)}
+
+    async def _fresh_page(self, ws, clips: int) -> bool:
+        """Loads the project again; False when it does not come back as it was (a clip may have started)."""
+        url = await self._project_url(ws)
+        if not url:
+            return False
+        log.warning("flow: the prompt was not taken, loading the project again")
+        await self.goto(ws, url)
+        await asyncio.sleep(1.5)
+        await self.ensure_project(ws)
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            now = len(await self.tiles(ws))
+            if now >= clips:
+                return now == clips
+            await asyncio.sleep(0.5)
+        return False
+
+    async def _why_failed(self, ws, sent: str, tile: dict) -> str:
+        """The error code of a failed clip: refused for its description, or simply not made."""
+        tail = " ".join(sent.split())[-60:]
+        for wait in (0.0, 2.5):         # the chat explains a moment after the tile turns red
+            await asyncio.sleep(wait)
+            page = " ".join((await self._js(ws, "document.body.innerText") or "").split())
+            at = page.rfind(tail)
+            code = refusal(str(tile.get("why") or "")) or (refusal(page[at + len(tail):]) if at >= 0 else None)
+            if code:
+                return code
+        return "generation_failed"
 
     async def _download_newest(self, ws) -> bytes:
         """The newest tile's mp4.

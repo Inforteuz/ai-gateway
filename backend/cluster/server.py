@@ -1736,6 +1736,11 @@ _VIDEO_ERRORS = {
     "flow_unavailable": (503, "model_unavailable", "Video generation is unavailable right now.", 60),
     "generation_not_started": (502, "generation_failed", "The video could not be started. Try again.", None),
     "generation_failed": (502, "generation_failed", "The video could not be generated. Try a different description.", None),
+    "content_refused": (400, "content_refused", "The video model refused this description under its content rules. "
+                                                "Change the description and try again.", None),
+    "others_content": (400, "content_refused", "The video model refused this description: it is too close to someone else's "
+                                               "characters, films or brands. Rewrite it with clearly original characters, "
+                                               "another setting and another style, then try again.", None),
     "timeout": (504, "timeout", "The video took too long to render. Try again.", None),
     "download_failed": (502, "generation_failed", "The finished video could not be read. Try again.", None),
     "image_upload_failed": (502, "invalid_image", "The image could not be used as the first frame.", None),
@@ -1743,6 +1748,10 @@ _VIDEO_ERRORS = {
 }
 # Failures that belong to one account, not to the request: the next free Flow tab gets one try.
 _VIDEO_RETRY_ELSEWHERE = {"account_error", "generation_not_started", "flow_unavailable"}
+# Accounts one clip may be asked of: this many that never began it, and this many that began and failed
+# without a reason. On 2026-12-26 one bad page and one such failure used up both tries of a clip.
+_VIDEO_MAX_UNSTARTED, _VIDEO_MAX_FAILED = 3, 2
+_VIDEO_RETRY_WITHIN = 200.0         # seconds from the start; past it the gateway would not wait for another clip
 
 
 # Browser port -> when it may draw a pro clip again. A pro clip costs more credits than a plain one, so an
@@ -1987,6 +1996,7 @@ async def videos_generations(req: VideoRequest, request: Request):
         async def by_flow():
             nonlocal unpaid, may_reserve
             tried: list = []
+            unstarted = failed = 0
             data = None
             while data is None:
                 worker = await pick(tried)
@@ -2016,7 +2026,12 @@ async def videos_generations(req: VideoRequest, request: Request):
                             worker.set_cooldown(1800, f"flow:{e.code}")
                         log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
                         # Used-up credits show before anything is drawn, so every account may be asked
-                        if (e.code == "quota_exceeded" or (e.code in _VIDEO_RETRY_ELSEWHERE and len(tried) - unpaid < 2)) and any(
+                        unstarted += e.code in _VIDEO_RETRY_ELSEWHERE
+                        failed += e.code == "generation_failed"
+                        again = ((e.code in _VIDEO_RETRY_ELSEWHERE or e.code == "generation_failed")
+                                 and unstarted < _VIDEO_MAX_UNSTARTED and failed < _VIDEO_MAX_FAILED
+                                 and time.monotonic() - t_start < _VIDEO_RETRY_WITHIN)
+                        if (e.code == "quota_exceeded" or again) and any(
                                 w not in tried and w.is_available() for w in pool.workers_for_model("flow")):
                             continue
                         may_reserve = e.code in _RESERVE_AFTER

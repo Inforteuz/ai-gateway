@@ -113,6 +113,16 @@ def test_only_failures_of_the_accounts_go_there(env, two, refusal, asked):
     assert len(two["joined"]) == asked and job["status"] == ("completed" if asked else "failed")
 
 
+def test_a_refused_description_is_explained_and_not_tried_elsewhere(env, two):
+    said = cluster_server._VIDEO_ERRORS["others_content"][2]
+    two["cluster"] = (400, "content_refused", said)
+    job = _clip(env)
+    assert job["status"] == "failed" and not two["joined"] and job["cost"] == 0
+    error = json.loads(job["error"]) if isinstance(job["error"], str) else job["error"]
+    assert error["code"] == "content_refused" and "original characters" in error["message"]
+    assert error["message"].endswith("You were not charged.")
+
+
 def test_the_words_it_looks_for_are_the_clusters_own():
     for code in ("generation_not_started", "account_error"):
         assert cluster_server._VIDEO_ERRORS[code][2].startswith(videos.NOT_STARTED)

@@ -435,6 +435,9 @@ async def _render_cluster(state, settings: dict, job: dict) -> dict:
             own = str(error.get("code") or "-"), str(error.get("message") or "")
         except (ValueError, KeyError, TypeError, AttributeError):
             own = "-", ""
+        if own[0] == "content_refused":
+            # Said in full: the person, or the chat model that wrote the description, can only fix what it knows
+            return _failure(400, "content_refused", f"{own[1]} You were not charged.", "upstream_400:content_refused")
         return _elsewhere(_failure(status, code, message, f"upstream_{resp.status_code}:{code}"), *own)
     try:
         item = resp.json()["data"][0]
