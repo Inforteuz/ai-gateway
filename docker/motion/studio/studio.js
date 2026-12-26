@@ -80,9 +80,24 @@ function noiseTexture(size, freq, contrast, stretch = 1, low = 0) {
   return t;
 }
 
+const within = (v, from, to, other) => (v != null && Number.isFinite(Number(v)) ? clamp(Number(v), from, to) : other);
+
+/** The look with the page's own light, kept within what still shows a picture. */
+export function lightOf(options) {
+  const base = LOOKS[options.look] || LOOKS.day, look = { ...base, ...options.light };
+  const keep = (name, from, to) => { look[name] = within(look[name], from, to, base[name]); };
+  // Haze is per metre: 0.3 hid a hero five metres away (2026-12-26). A larger number is read as a share of the thickest.
+  if (look.haze > 0.045) look.haze = Math.min(1, look.haze) * 0.045;
+  keep("haze", 0, 0.045); keep("power", 0, 12); keep("sky", 0, 3); keep("clouds", 0, 1); keep("exposure", 0.3, 2.5);
+  look.indoor = !base.haze;
+  if (look.indoor) look.haze = 0;
+  if (!Array.isArray(look.at) || look.at.length !== 3 || !look.at.every(Number.isFinite) || !look.at.some(Boolean)) look.at = base.at;
+  return look;
+}
+
 export async function studio(options = {}) {
   window.__studio = true;
-  const look = { ...(LOOKS[options.look] || LOOKS.day), ...options.light };
+  const look = lightOf(options);
   // The scene is drawn at `ratio` with 4 samples a pixel; the last pass brings it to the full size and sharpens it
   // (the renderer sets a lower one when the scene is too slow for its time limit).
   const width = innerWidth, height = innerHeight, ratio = window.__studioRatio || options.ratio || 1;
@@ -99,12 +114,12 @@ export async function studio(options = {}) {
   document.body.prepend(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(options.fov || 32, width / height, 0.1, 400);
+  const camera = new THREE.PerspectiveCamera(within(options.fov, 10, 90, 32), width / height, 0.1, 400);
   camera.position.set(0, 1.6, 8);
   const quad = new Quad(renderer);
   const sunDir = V(look.at).normalize();
   const time = { value: 0 };
-  const indoor = !look.haze;
+  const indoor = look.indoor;
 
   // --- sky: drawn once into a panorama, then used as background and as the light of the whole scene
   const skyMat = Quad.mat(`varying vec2 vUv; uniform vec3 top,horizon,sun,sunDir; uniform float clouds,stars,disc,indoor; ${NOISE}
@@ -425,7 +440,7 @@ export async function studio(options = {}) {
   const ao = target(...half, { type: THREE.UnsignedByteType }), soft = target(...half), soft2 = target(...half);
   const glow = [target(...quarter), target(...quarter), target(W / 12, H / 12), target(W / 12, H / 12)];
   const near = { value: camera.near }, far = { value: camera.far }, proj = { value: camera.projectionMatrix }, inv = { value: camera.projectionMatrixInverse };
-  const depth = { value: main.depthTexture }, focus = { value: 8 }, aperture = { value: options.blur ?? 1 };
+  const depth = { value: main.depthTexture }, focus = { value: 8 }, aperture = { value: within(options.blur, 0, 2, 1) };
   const DEPTH = `uniform sampler2D tD; uniform float near,far; float z(vec2 u){ float d=texture2D(tD,u).x; return near*far/(far-d*(far-near)); }`;
   const aoMat = Quad.mat(`varying vec2 vUv; uniform mat4 proj,inv; uniform vec2 px; ${DEPTH}
     vec3 P(vec2 u){ float d=texture2D(tD,u).x; vec4 p=inv*vec4(vec3(u,d)*2.-1.,1.); return p.xyz/p.w; }
@@ -454,7 +469,7 @@ export async function studio(options = {}) {
       vec2 q=vUv-.5; c*=1.-dot(q,q)*.55; c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(.41666))-.055,step(.0031308,c));
       c+=(fract(sin(dot(gl_FragCoord.xy+uTime*61.,vec2(12.9898,78.233)))*43758.5453)-.5)*.007; gl_FragColor=vec4(c,1.); }`,
     { tC: { value: main.texture }, tS: { value: soft2.texture }, tA: { value: ao.texture }, tB: { value: glow[0].texture }, tG: { value: glow[2].texture }, tD: depth, near, far, focus, aperture,
-      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, exposure: { value: options.exposure || look.exposure }, uTime: time, saturation: { value: options.saturation ?? 1.08 }, contrast: { value: options.contrast ?? 0.35 } });
+      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, exposure: { value: within(options.exposure, 0.3, 2.5, look.exposure) }, uTime: time, saturation: { value: within(options.saturation, 0, 1.6, 1.08) }, contrast: { value: within(options.contrast, 0.6, 1.5, 0.35) } });
   const blurInto = (from, tmp, to, w, h, k) => { blur.uniforms.tC.value = from.texture; blur.uniforms.d.value.set(k / w, 0); quad.draw(blur, tmp); blur.uniforms.tC.value = tmp.texture; blur.uniforms.d.value.set(0, k / h); quad.draw(blur, to); };
 
   grade.uniforms.tS.value = soft.texture;

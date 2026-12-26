@@ -1,5 +1,6 @@
 """3D videos with the renderer's own kit (2026-12-26): the owner showed a flat, jagged three.js cartoon and asked for
 clear and realistic ones. The kit is docker/motion/studio/studio.js, the model's instructions app/motion_guide.py."""
+import json
 import pathlib
 import re
 import shutil
@@ -91,3 +92,27 @@ def test_real_looking_videos_go_to_the_video_model():
     assert "never name films, studios, brands" in tools["generate_video"]["parameters"]["properties"]["prompt"]["description"]
     assert "motion_3d_guide" in tools["render_motion_video"]["description"]
     assert "motion_3d_guide" not in {t["function"]["name"] for t in media_tools.functions({"video": True}, {})}
+
+
+def test_a_page_cannot_hide_its_own_scene_with_the_light(tmp_path):
+    """A 10-second clip came out as white fog: the page asked for haze 0.3, which is per metre (2026-12-26)."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    clamp = re.search(r"^export (const clamp = .+)$", KIT, re.M)[1]
+    light = KIT[KIT.index("const within ="):KIT.index("export async function studio")].replace("export ", "")
+    looks = KIT[KIT.index("const LOOKS"):KIT.index("class Quad")]
+    file = tmp_path / "light.mjs"
+    file.write_text(clamp + "\n" + looks + light + """
+const out = [["day", {haze: .3}], ["overcast", {haze: 5}], ["day", {haze: 0}], ["golden", {haze: "x", power: 400, at: [0, 0, 0]}],
+             ["studio", {haze: .5}], ["night", undefined]].map(([look, light]) => lightOf({look, light}));
+console.log(JSON.stringify(out));""")
+    done = subprocess.run([node, str(file)], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    day, thick, clear, golden, studio, night = json.loads(done.stdout)
+    assert 0.01 < day["haze"] < 0.02 and thick["haze"] == 0.045
+    assert clear["haze"] == 0 and clear["indoor"] is False          # a clear day is still outdoors
+    assert golden["haze"] == 0.014 and golden["power"] == 12 and golden["at"] == [0.7, 0.3, 0.35]
+    assert studio["haze"] == 0 and studio["indoor"] is True
+    assert night["haze"] == 0.02
+    assert "haze 0-0.03" in motion_guide.GUIDE

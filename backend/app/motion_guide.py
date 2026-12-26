@@ -39,7 +39,7 @@ s.start(t => {                                                 // t = seconds fr
 ```
 
 ## Kit
-- `studio({look, fov, exposure, blur, saturation, reach, light})`: look is "day", "sunrise", "golden" (late sun), "overcast", "night", "studio" (light backdrop, products) or "dark studio" (premium products). `blur` is the strength of the depth of field (1; 0 = off). `light` overrides the look: {sun:"#fff", at:[x,y,z], power, sky, clouds 0-1, top, horizon, haze}.
+- `studio({look, fov, exposure, blur, saturation, reach, light})`: look is "day", "sunrise", "golden" (late sun), "overcast", "night", "studio" (light backdrop, products) or "dark studio" (premium products). `blur` is the strength of the depth of field (1; 0 = off). `light` overrides the look: {sun:"#fff", at:[x,y,z], power 1-6, sky 0.5-1.3, clouds 0-1, top, horizon, haze 0-0.03 (0.01 is a clear day; more hides the hero)}. The looks are already balanced: change only what the scene needs.
 - Land: `s.land("grass"|"forest"|"sand"|"snow"|"asphalt"|"floor", {color, color2, hills, path:{width,color,bend}})`. A path runs along x near z=0. `s.groundY(x,z)` is the height there. In the two studio looks use "floor" with the backdrop's colour.
 - Nature: `s.grass({count,radius,height,color,color2,flowers,flowerColors})`, `s.trees({count,near,far,kind:"leaf"|"pine",height,color,color2,at:[[x,z,height]]})`, `s.rocks({count,radius,size})`, `s.motes({count,color,size,fall})` (dust, fireflies; `fall:.7` is snow).
 - Shapes, all cast shadows: `s.sphere(r,mat,at,parent)`, `s.capsule(r,length,mat,at,parent)`, `s.box(w,h,d,cornerRadius,mat,at,parent)`, `s.add(geometry,mat,at,parent)` for any THREE geometry (LatheGeometry, TubeGeometry, ExtrudeGeometry with bevels, TorusGeometry). Each returns the mesh.
