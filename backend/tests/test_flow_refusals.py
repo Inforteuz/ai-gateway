@@ -136,3 +136,11 @@ def test_a_page_that_ignores_the_button_is_loaded_again_once(monkeypatch):
     with pytest.raises(FlowError):
         asyncio.run(page.generate_video(None, "a boat", image_path="/x.png"))
     assert page.loads == 0
+
+
+@pytest.mark.parametrize("before, now, new", [
+    ("abcdef", "abcdef", False), ("abcdef", "Nabcde", True), ("abcdef", "Nabcdef", True), ("", "N", True), ("", "", False),
+    ("a", "a", False), ("a", "Na", True), ("ab", "Na", True), ("aaaa", "aaaa", False), ("abc", "ab", False), ("abcd", "Xbcd", False)])
+def test_a_new_clip_is_seen_in_a_full_grid(before, now, new):
+    tiles = lambda s: [{"label": c} for c in s]     # noqa: E731
+    assert flow_adapter.new_clip(tiles(before), tiles(now)) is new

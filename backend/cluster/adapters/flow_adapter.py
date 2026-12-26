@@ -114,6 +114,16 @@ def refusal(words: str) -> Optional[str]:
     return "others_content" if OTHERS_CONTENT.search(said) else "content_refused" if REFUSED.search(said) else None
 
 
+def new_clip(before: list[dict], now: list[dict]) -> bool:
+    """Is the newest tile one that was not there `before`? Not by the count alone: the page draws only the
+    tiles near the screen (16), so in a full project a new clip pushes the last one out and the count stays
+    (2026-12-26: 6 and 6, a finished clip was reported as never started)."""
+    if len(now) > len(before):
+        return True
+    was, are = [t.get("label") for t in before[:3]], [t.get("label") for t in now[:4]]
+    return bool(was) and are[:len(was)] != was and len(are) > 1 and are[1:1 + len(was)] == was[:len(are) - 1]
+
+
 def credit_refusals(body: str) -> list[float | None]:
     """Every "no credits" message in the page's lower-cased text, as the time the credits refresh (or None).
     The chat keeps old messages, so only one more than before the send belongs to this request."""
@@ -618,6 +628,11 @@ class FlowAdapter(BaseAIAdapter):
         await self.ensure_project(ws)
         await self.drop_leftover_ingredients(ws)
         before = await self.tiles(ws)
+        for _ in range(8):      # a project just opened draws its clips a moment later: they are not new ones
+            if before:
+                break
+            await asyncio.sleep(0.5)
+            before = await self.tiles(ws)
         # Counted BEFORE sending: an approval or error left over from an earlier prompt must never be acted on
         errors_before = await self._agent_errors(ws)
         approvals_before = await self._approvals(ws)
@@ -640,7 +655,7 @@ class FlowAdapter(BaseAIAdapter):
             # A page open for days types the prompt and ignores its send button (2026-12-26). The prompt is still
             # in the composer, so nothing was started: one fresh page, then once more. Not with an image: it is
             # lost with the page, and the next account takes the clip.
-            if e.code != "generation_not_started" or image_path or not await self._fresh_page(ws, len(before)):
+            if e.code != "generation_not_started" or image_path or not await self._fresh_page(ws, before):
                 raise
             before = await self.tiles(ws)
             errors_before = await self._agent_errors(ws)
@@ -662,8 +677,7 @@ class FlowAdapter(BaseAIAdapter):
                 retried = True
                 errors_before += 1
                 end = time.monotonic() + 120
-            now = await self.tiles(ws)
-            if len(now) > len(before):
+            if new_clip(before, await self.tiles(ws)):
                 break
             if not approved and await self._approvals(ws) > approvals_before:
                 approved = await self._click_newest_approval(ws)
@@ -691,7 +705,7 @@ class FlowAdapter(BaseAIAdapter):
         return data, {"label": top.get("label"), "seconds": clip_seconds(data) or seconds,
                       "elapsed": round(time.monotonic() - t0, 1)}
 
-    async def _fresh_page(self, ws, clips: int) -> bool:
+    async def _fresh_page(self, ws, before: list[dict]) -> bool:
         """Loads the project again; False when it does not come back as it was (a clip may have started)."""
         url = await self._project_url(ws)
         if not url:
@@ -702,9 +716,9 @@ class FlowAdapter(BaseAIAdapter):
         await self.ensure_project(ws)
         end = time.monotonic() + 12
         while time.monotonic() < end:
-            now = len(await self.tiles(ws))
-            if now >= clips:
-                return now == clips
+            now = await self.tiles(ws)
+            if len(now) >= len(before):
+                return [t.get("label") for t in now] == [t.get("label") for t in before]
             await asyncio.sleep(0.5)
         return False
 
