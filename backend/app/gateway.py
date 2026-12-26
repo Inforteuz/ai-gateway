@@ -648,6 +648,10 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
             omni = await run_in_threadpool(capacity.omni_image_stand_in, state.db, model)
             if omni:
                 model = {**model, "fallback_to": omni}
+        wants_tools = endpoint == "chat/completions" and bool(body.get("tools"))
+        if wants_tools:
+            model = {**model, "fallback_to": await run_in_threadpool(
+                capacity.tool_stand_in, state.db, model.get("fallback_to"), True)}
         candidate = await run_in_threadpool(state.db.one, "SELECT * FROM models WHERE id=? AND enabled=1", (model.get("fallback_to"),))
         candidate = dict(candidate) if candidate else None
         needs_vision = endpoint == "chat/completions" and has_images(body)
@@ -697,7 +701,8 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
                 last = None
                 if hop == 1 or (hop < MAX_HOPS and time.monotonic() - t0 < THIRD_HOP_WITHIN):
                     last = await run_in_threadpool(_last_resort, state.db, model2, failed, endpoint, ticket.model_id,
-                                                   needs_vision=needs_vision, size=context_tokens(body) if hop > 1 else 0)
+                                                   needs_vision=needs_vision, size=context_tokens(body) if hop > 1 else 0,
+                                                   tools=wants_tools)
                 if not last or last in tried:
                     raise
                 hop += 1
@@ -748,6 +753,7 @@ def _stand_in_resume(request: Request, endpoint: str, key: dict, request_id: str
     async def resume(partial: str):
         state = request.app.state
         stand_in = model.get("fallback_to") or await run_in_threadpool(capacity.omni_stand_in, state.db, model)
+        stand_in = await run_in_threadpool(capacity.tool_stand_in, state.db, stand_in, bool(body.get("tools")))
         if not stand_in or stand_in == model.get("id"):
             raise RuntimeError("no stand-in")
         cont = {**body, "stream": True, "messages": list(body.get("messages") or []) + [
@@ -838,13 +844,15 @@ def _stand_in_for(model, exc: ApiError, target=None, endpoint="chat/completions"
 
 
 def _last_resort(db: Database, stand_in: dict, exc: ApiError, endpoint: str, asked_for: str,
-                 *, needs_vision: bool = False, size: int = 0) -> str | None:
+                 *, needs_vision: bool = False, size: int = 0, tools: bool = False) -> str | None:
     """The stand-in's own fallback, for the next hop; None when there is none, the error is final or a
-    request of `size` tokens does not fit it."""
-    target = stand_in.get("fallback_to")
+    request of `size` tokens does not fit it. A request with tools skips the rows that cannot call them."""
+    target = capacity.tool_stand_in(db, stand_in.get("fallback_to"), tools)
     if not target or target in (stand_in.get("id"), asked_for):
         return None
     row = db.one("SELECT * FROM models WHERE id=? AND enabled=1", (target,))
+    if row and tools:
+        stand_in = {**stand_in, "fallback_to": target}      # _stand_in_for names the row from here
     if not row or (needs_vision and not catalog.supports_vision(row)):
         return None
     if size and row["context_window"] and size > int(row["context_window"]):

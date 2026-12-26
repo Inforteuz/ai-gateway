@@ -109,3 +109,40 @@ def test_streaming_reaches_the_third_too(env, chain):
     r = env.client.post("/v1/chat/completions", headers=bearer(key), json={
         "model": "sable-x", "stream": True, "messages": [{"role": "user", "content": "hello there"}]})
     assert calls == ["up-0", "up-1", "up-2", "up-3"] and r.status_code == 503, r.text
+
+
+# --- backups that cannot call tools (kimi-web, 2026-12-26) ---------------------------------------
+
+TOOLS = [{"type": "function", "function": {"name": "read_file", "parameters": {"type": "object", "properties": {}}}}]
+
+
+def _web(env, *names):
+    with env.db.tx() as c:
+        for n in names:
+            c.execute("UPDATE models SET upstream_name=? WHERE id=?", ("kimi-web/" + n, n))
+
+
+@pytest.mark.parametrize("web, tools, want", [
+    (["two-zaxira"], True, ["up-0", "up-1", "up-3"]),                    # second backup skipped
+    (["one-zaxira"], True, ["up-0", "up-2", "up-3"]),                    # first backup skipped
+    (["one-zaxira", "two-zaxira"], True, ["up-0", "up-3"]),
+    (["two-zaxira"], False, ["up-0", "up-1", "kimi-web/two-zaxira", "up-3"]),
+])
+def test_a_request_with_tools_skips_backups_that_cannot_call_them(env, chain, web, tools, want):
+    calls, answers, key, _user = chain
+    _web(env, *web)
+    answers["up-3"] = 200
+    body = {"model": "sable-x", "messages": [{"role": "user", "content": "hello there"}]}
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json={**body, "tools": TOOLS} if tools else body)
+    assert r.status_code == 200, r.text
+    assert calls == want
+
+
+def test_a_chain_with_no_tool_source_ends_without_it(env, chain):
+    from app import capacity
+    _web(env, "three-zaxira", "four-zaxira")
+    assert capacity.tool_stand_in(env.db, "three-zaxira", True) is None
+    assert capacity.tool_stand_in(env.db, "three-zaxira", False) == "three-zaxira"
+    with env.db.tx() as c:
+        c.execute("UPDATE models SET fallback_to='three-zaxira' WHERE id='four-zaxira'")      # a loop ends too
+    assert capacity.tool_stand_in(env.db, "three-zaxira", True) is None

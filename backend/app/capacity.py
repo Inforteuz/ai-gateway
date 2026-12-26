@@ -325,6 +325,24 @@ def kiro_row(db, model, prefixes: tuple[str, ...] = ("kiro/",)):
     return row if row and str(row["upstream_name"] or "").startswith(prefixes) else None
 
 
+# Sources that refuse a request carrying `tools` ("Kimi Web does not support OpenAI function tools",
+# measured 2026-12-26): their 400 would reach the client as the final answer.
+NO_TOOLS_UPSTREAMS = ("kimi-web/",)
+
+
+def tool_stand_in(db, row_id: str | None, tools: bool) -> str | None:
+    """The backup row to try: `row_id` itself, or for a request with tools the first row down its
+    `fallback_to` chain whose source can call them (None when there is none)."""
+    seen = set()
+    while tools and row_id and row_id not in seen:
+        row = db.one("SELECT upstream_name, fallback_to FROM models WHERE id=? AND enabled=1", (row_id,))
+        if not row or not str(row["upstream_name"] or "").startswith(NO_TOOLS_UPSTREAMS):
+            return row_id
+        seen.add(row_id)
+        row_id = row["fallback_to"]
+    return None if row_id in seen else row_id
+
+
 async def claude_kimi_target(db, settings, model, tools: bool = False, *,
                             affinity=None, available=None, healthy=None) -> tuple[dict, str] | None:
     """(stand-in row, reason) when this Claude request leaves the subscription: it reached its
