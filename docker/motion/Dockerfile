@@ -18,6 +18,16 @@ RUN pip install "playwright==1.57.0" "aiohttp==3.9.5" \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/motion
+# three.js for the 3D kit: a fixed version, with its add-ons' `from 'three'` pointed at the copy the renderer serves
+RUN python -c "import urllib.request as u; u.urlretrieve('https://registry.npmjs.org/three/-/three-0.170.0.tgz', '/tmp/three.tgz')" \
+    && echo "4a608a355dcaba72e0e5383cdc814303f5b6060b43c238cdf6932dceb699238d  /tmp/three.tgz" | sha256sum -c - \
+    && mkdir -p studio && tar xzf /tmp/three.tgz -C /tmp \
+    && cd /tmp/package && cp build/three.module.min.js examples/jsm/geometries/RoundedBoxGeometry.js \
+        examples/jsm/utils/BufferGeometryUtils.js /opt/motion/studio/ \
+    && sed -i "s#from 'three'#from 'https://studio.local/three.module.min.js'#" /opt/motion/studio/RoundedBoxGeometry.js \
+        /opt/motion/studio/BufferGeometryUtils.js \
+    && rm -rf /tmp/three.tgz /tmp/package
+COPY docker/motion/studio/ ./studio/
 COPY docker/motion/render.py ./render.py
 RUN useradd --system --uid 10003 --create-home --home-dir /home/motion motion
 USER motion

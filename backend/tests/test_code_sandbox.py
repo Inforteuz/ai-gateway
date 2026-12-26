@@ -147,7 +147,7 @@ def test_the_models_line_is_used_unless_it_is_unfit():
 
 def test_every_slow_tool_asks_for_the_line():
     tools = media_tools.functions({"video": True, "motion": True, "code": "all", "image": True}, {})
-    asked = {t["function"]["name"] for t in tools if "status" in t["function"]["parameters"]["required"]}
+    asked = {t["function"]["name"] for t in tools if "status" in t["function"]["parameters"].get("required", [])}
     assert asked == media_tools.SLOW
 
 

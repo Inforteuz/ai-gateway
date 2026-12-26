@@ -11,6 +11,7 @@ model two functions and runs them itself (app/gateway.py, _tool_turns), as it do
 - render_motion_video: an animated HTML page the model writes, recorded to MP4 by the isolated
   renderer (docker/motion, `motion_base_url`). Free. Narration and music go under it while the
   speech accounts are set (`voice_keys`, app/voice.py); without them, or when they fail, it is silent.
+- motion_3d_guide: the instructions of the renderer's 3D kit (app/motion_guide.py), read before a 3D page is written.
 - run_video_code: a Python program the model writes, run in the isolated code sandbox (docker/sandbox),
   which returns the MP4 it made. Free. Offered to the owner only unless `chat_code_sandbox` says otherwise.
 - generate_image: only for Codex (it sends OpenAI's hosted `image_generation` tool) when the user
@@ -36,7 +37,7 @@ import uuid
 import httpx
 from fastapi.concurrency import run_in_threadpool
 
-from . import videos, voice
+from . import motion_guide, videos, voice
 from .common import ApiError
 from .db import now
 
@@ -45,9 +46,10 @@ log = logging.getLogger("gateway.media_tools")
 VIDEO_TOOL = "generate_video"
 MOTION_TOOL = "render_motion_video"
 CODE_TOOL = "run_video_code"
+GUIDE_TOOL = "motion_3d_guide"     # the 3D kit's instructions, read only when a 3D video is made
 IMAGE_TOOL = "generate_image"
-NAMES = frozenset({VIDEO_TOOL, MOTION_TOOL, CODE_TOOL, IMAGE_TOOL})
-MAX_USES = {VIDEO_TOOL: 2, MOTION_TOOL: 4, CODE_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a failed render may be fixed and retried
+NAMES = frozenset({VIDEO_TOOL, MOTION_TOOL, CODE_TOOL, GUIDE_TOOL, IMAGE_TOOL})
+MAX_USES = {GUIDE_TOOL: 1, VIDEO_TOOL: 2, MOTION_TOOL: 4, CODE_TOOL: 4, IMAGE_TOOL: 4}   # per answer; a failed render may be fixed and retried
 # The line a streaming client shows while the gateway runs a slow tool: without it Claude Desktop
 # showed only "Thinking" for minutes (2026-12-17). No emoji (the owner's choice). The model writes it itself
 # (`status`), in the language of the chat and about this very video; until 2026-12-26 it was one English
@@ -90,6 +92,8 @@ MOTION_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (1080, 1080)}
 RENDERER_REST = 120.0
 _renderer_rests_until = 0.0
 MAX_HTML = 400_000
+MAX_3D_SECONDS = 10.0      # a page with the 3D kit
+_PLAIN_3D = re.compile(r"three(?:\.module|\.core)?(?:\.min)?\.js|npm/three@|/three@|\bfrom\s*['\"]three['\"]|new\s+THREE\.")
 MAX_FRAMES = 900           # the renderer's own limit
 VOICE_TAIL = 0.5           # seconds of picture after the last word
 MAX_CLIP_BYTES = 80_000_000
@@ -222,15 +226,24 @@ def functions(media: dict, uses: dict) -> list[dict]:
         out.append({"type": "function", "function": {
             "name": VIDEO_TOOL,
             "description": (
-                "Generate a short AI video clip (about 8 seconds of realistic or cinematic footage) from a text "
-                "description, with the gateway's video model. It takes 2 to 7 minutes and returns a download link "
-                "that works for 24 hours. Use it when the user wants a filmed-looking video: people, places, "
-                "products, nature, scenes. For animated text, logos, charts or slides use render_motion_video. "
-                "Each call is billed as one clip, so call it once per clip the user asked for."),
+                "Generate a short AI video clip (about 8 seconds, with sound) from a text description, with the gateway's "
+                "video model. It takes 1 to 7 minutes and returns a download link that works for 24 hours. This is the "
+                "tool for anything that should look real or like a film: people, animals, places, products, nature, and "
+                "3D animated cartoons with characters, also when the user calls that a motion video. For animated text, "
+                "logos, charts or slides use render_motion_video. If a description is refused, rewrite it once with "
+                "clearly original characters and another style; if that fails too, offer or make a 3D scene with "
+                "render_motion_video. Each call is billed as one clip, so call it once per clip the user asked for."),
             "parameters": {"type": "object", "properties": {
                 "status": _STATUS_PARAM,
-                "prompt": {"type": "string", "description": "What the clip shows, in English: subject, action, "
-                                                            "setting, camera movement, style, lighting."},
+                "prompt": {"type": "string", "description": (
+                    "The shot, in English, 60 to 150 words, as a director describes it: the subject and exactly how it looks "
+                    "(age, clothes, materials, fur, colours); one clear action that fits 8 seconds; the place; time of day "
+                    "and light (where it comes from, haze, reflections); the camera (shot size, lens, one slow movement, "
+                    "depth of field); the sound. Realistic: add \"photorealistic, natural skin and fabric texture, real "
+                    "physics, full-frame cinema camera, 35mm lens, sharp focus\". 3D cartoon: add \"high-end 3D animated "
+                    "feature film, detailed fur and materials, soft global illumination, sharp detail\". Only original "
+                    "characters: never name films, studios, brands or real people. One scene without cuts, no text in "
+                    "the picture.")},
                 "aspect_ratio": {"type": "string", "enum": list(VIDEO_SIZES), "description": "16:9 (default) or 9:16"},
                 "quality": {"type": "string", "enum": ["standard", "pro"],
                             "description": "pro: richer prompt and smoother motion, costs more"}},
@@ -240,16 +253,14 @@ def functions(media: dict, uses: dict) -> list[dict]:
             "name": MOTION_TOOL,
             "description": (
                 "Render a motion-graphics video (MP4) from one self-contained HTML page with CSS/JS animation: "
-                "animated titles, logos, kinetic typography, charts, explainers, intros, social media posts, and 3D "
-                "cartoons or scenes with three.js. "
+                "animated titles, logos, kinetic typography, charts, explainers, intros, social media posts, and "
+                "free or longer 3D scenes. "
                 "The page is recorded frame by frame from time 0 for `seconds`, at the chosen aspect ratio "
-                "(16:9 is 1280x720, 9:16 is 720x1280, 1:1 is 1080x1080). Animate with CSS animations, the Web "
+                "(lay it out for 1280x720 at 16:9, 720x1280 at 9:16, 1080x1080 at 1:1; it is recorded sharper than that). Animate with CSS animations, the Web "
                 "Animations API, requestAnimationFrame/canvas or GSAP. Libraries may load only from "
                 "cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com, fonts from Google Fonts; nothing else is "
-                "reachable. For 3D use WebGL through three.js (an importmap to cdn.jsdelivr.net/npm/three), build the "
-                "characters from shapes with materials, lights and shadows, move everything by the time that "
-                "requestAnimationFrame gives and not by a step per call, and keep it to 24 fps and 12 seconds: 3D records "
-                "slowly. Fill exactly the viewport (no scrolling), start the animation on load, no clicks. "
+                "reachable. For anything in 3D call motion_3d_guide first and use the 3D kit it describes: plain three.js "
+                "looks cheap. Fill exactly the viewport (no scrolling), start the animation on load, no clicks. "
                 "Returns a download link that works for 24 hours, or the page's errors so you can fix and retry. Free."
                 + (_SOUND_NOTE if media.get("sound") else "")),
             "parameters": {"type": "object", "properties": {
@@ -260,6 +271,13 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 "aspect_ratio": {"type": "string", "enum": list(MOTION_SIZES), "description": "16:9 (default), 9:16 or 1:1"},
                 "fps": {"type": "integer", "enum": [24, 30, 60], "description": "Frames per second (default 30)."}},
                 "required": ["status", "html"]}}})
+        if uses.get(GUIDE_TOOL, 0) < MAX_USES[GUIDE_TOOL]:
+            out.append({"type": "function", "function": {
+                "name": GUIDE_TOOL,
+                "description": ("How to make a good-looking 3D video with render_motion_video: the built-in 3D kit (film light, "
+                                "materials, fur, trees, grass, camera) with an example. Read it before writing any 3D page. "
+                                "Instant and free."),
+                "parameters": {"type": "object", "properties": {}}}})
     if media.get("code") and uses.get(CODE_TOOL, 0) < MAX_USES[CODE_TOOL]:
         out.append({"type": "function", "function": {
             "name": CODE_TOOL,
@@ -454,6 +472,13 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         seconds = 6.0
     seconds = min(max(seconds, 1.0), 30.0)
     fps = args.get("fps") if args.get("fps") in (24, 30, 60) else 30
+    longest = 30.0
+    if motion_guide.STUDIO in html:         # drawn by the processor, 1 to 2 s a frame
+        fps, longest = 24, MAX_3D_SECONDS
+        seconds = min(seconds, longest)
+    elif _PLAIN_3D.search(html):
+        return ("Error: this page draws 3D with plain three.js, which comes out flat and cheap. Write it again with the 3D "
+                f"kit:\n\n{motion_guide.GUIDE}"), None
     width, height = MOTION_SIZES.get(str(args.get("aspect_ratio") or "16:9"), MOTION_SIZES["16:9"])
     settings = await run_in_threadpool(state.db.get_settings)
     base = (settings.get("motion_base_url") or "").strip().rstrip("/")
@@ -464,7 +489,7 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         return _HOURLY_LIMIT.format(limit), None
     t0 = time.monotonic()
     try:
-        tracks, seconds, missing = await _sound(settings, args, seconds, max(seconds, min(30.0, MAX_FRAMES / fps)))
+        tracks, seconds, missing = await _sound(settings, args, seconds, max(seconds, min(longest, MAX_FRAMES / fps)))
     except ValueError as e:
         return f"Error: {e}, and call again.", None
     try:
@@ -491,7 +516,7 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
     job_id = "video_" + uuid.uuid4().hex[:24]
     done = await run_in_threadpool(
         videos.store_render, state.db, job_id=job_id, user_id=key["user_id"], key_id=key["id"], model="motion",
-        source_chars=len(html), seconds=str(round(seconds)), size=f"{width}x{height}", clip=resp.content,
+        source_chars=len(html), seconds=str(round(seconds)), size=resp.headers.get("x-size", f"{width}x{height}")[:12], clip=resp.content,
         owner=state.instance_id, ip=ip, latency_ms=int((time.monotonic() - t0) * 1000))
     if not done:
         return "Error: the video could not be saved.", None
@@ -645,6 +670,8 @@ async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str
     if made and count >= PER_ASK[name]:
         return (f"Error: {count} videos were already made for this request; the latest is {last} . Do not make "
                 f"another one: give the user that link and ask what they want changed."), last
+    if name == GUIDE_TOOL:
+        return motion_guide.GUIDE, None
     args = parse_args(call)
     work = {VIDEO_TOOL: _generate_video, CODE_TOOL: _run_code}.get(name, _render_motion)
     text, job_id = await work(state, key, ip, args)

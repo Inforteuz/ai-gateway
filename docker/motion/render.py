@@ -7,7 +7,7 @@ Each frame is drawn at an exact time, so the clip is smooth however slow the mac
 - JavaScript time (Date, performance.now, timers, requestAnimationFrame) runs on Playwright's
   fake clock, moved forward one frame at a time;
 - CSS animations, transitions and the Web Animations API are paused and set to the frame's time;
-- each frame is a screenshot, piped to ffmpeg.
+- each frame is a screenshot, piped to ffmpeg, at 1.5 times the page's size when it is fast enough.
 
 The page is untrusted (a model wrote it). It runs in a fresh browser context, without the
 network except GET requests to a few public CDNs for libraries and fonts. This container holds
@@ -15,7 +15,7 @@ no secrets and sits on its own network with the gateway only (docker-compose.mot
 
 POST /render {"html": str, "seconds": 1-30, "fps": 12-60, "width": int, "height": int,
               "audio": [{"kind": "voice" | "music", "at": seconds, "mp3": base64}]}   (audio optional)
-  200 video/mp4 (X-Frames, X-Console-Errors, X-Audio: ok | failed | none), or 4xx/5xx {"error": {"code", "message", "console"}}
+  200 video/mp4 (X-Frames, X-Size, X-Console-Errors, X-Audio: ok | failed | none), or 4xx/5xx {"error": {"code", "message", "console"}}
 GET /health -> {"ok": true}
 """
 from __future__ import annotations
@@ -28,6 +28,7 @@ import logging
 import os
 import tempfile
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -56,6 +57,14 @@ CDN_HOSTS = frozenset({
     "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "unpkg.com", "esm.sh",
     "fonts.googleapis.com", "fonts.gstatic.com", "cdn.tailwindcss.com",
 })
+# The 3D kit (docker/motion/studio) and the three.js it is written for, answered from this image, not the network
+STUDIO_URL = "https://studio.local/"
+STUDIO = {p.name: p.read_bytes() for p in (Path(__file__).parent / "studio").glob("*.js")}
+# The page is laid out at `width` x `height` and recorded with this many pixels each way per CSS pixel: 1280x720 comes
+# out as 1920x1080. A page too slow for that is recorded again at its own size.
+SHARP = 1.5
+SHARP_BUDGET = 270.0             # seconds the frames may take at SHARP
+LIGHTER = 0.72                   # a slow 3D kit page is recorded again with this many pixels each way inside, not smaller
 _LOCAL_SCHEMES = ("data:", "blob:", "about:")
 MAX_WAITING = int(os.getenv("MOTION_MAX_WAITING", "4"))     # renders waiting for a slot; more get 503
 # Routes see HTTP only: a page's WebSocket, WebRTC and WebTransport would go around them. Sockets
@@ -204,7 +213,11 @@ def allowed_request(url: str, method: str) -> bool:
 
 async def _guard(route) -> None:
     req = route.request
-    if allowed_request(req.url, req.method):
+    if req.url.startswith(STUDIO_URL):
+        body = STUDIO.get(req.url[len(STUDIO_URL):])
+        await route.fulfill(status=200 if body else 404, body=body or b"", content_type="text/javascript; charset=utf-8",
+                            headers={"Access-Control-Allow-Origin": "*"})
+    elif allowed_request(req.url, req.method):
         await route.continue_()
     else:
         await route.abort("blockedbyclient")
@@ -222,17 +235,35 @@ def browser_args() -> list[str]:
             f"--host-resolver-rules={only_cdns}"]
 
 
-async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
-    """The clip's bytes, the page's console errors, and how its sound went."""
+class _TooSlow(Exception):
+    pass
+
+
+async def render(browser, job: dict) -> tuple[bytes, list[str], str, str]:
+    """The clip's bytes, the page's console errors, how its sound went, and its size."""
+    if max(job["width"], job["height"]) * SHARP <= MAX_SIDE:
+        try:
+            return await record(browser, job, SHARP)
+        except _TooSlow as e:
+            if e.args[0]:
+                log.info("a heavy 3D scene, drawing it at %.2f", LIGHTER)
+                return await record(browser, job, SHARP, LIGHTER)
+            log.info("too slow for %.1fx, recording at %dx%d", SHARP, job["width"], job["height"])
+    return await record(browser, job, 1)
+
+
+async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[bytes, list[str], str, str]:
     console: list[str] = []
     context = await browser.new_context(viewport={"width": job["width"], "height": job["height"]},
-                                        device_scale_factor=1, java_script_enabled=True,
+                                        device_scale_factor=scale, java_script_enabled=True,
                                         service_workers="block", accept_downloads=False)
     try:
         await context.route("**/*", _guard)
         await context.route_web_socket("**/*", _close_socket)
         await context.add_init_script(_NO_SOCKETS)
         await context.add_init_script(_DRAW_ONCE)
+        if ratio:
+            await context.add_init_script(f"window.__studioRatio = {ratio};")
         page = await context.new_page()
         page.on("console", lambda m: console.append(m.text[:300]) if m.type == "error" and len(console) < 20 else None)
         page.on("pageerror", lambda e: console.append(str(e)[:300]) if len(console) < 20 else None)
@@ -254,15 +285,22 @@ async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
             out = os.path.join(tmp, "clip.mp4")
             ffmpeg = await asyncio.create_subprocess_exec(
                 FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", str(job["fps"]),
-                "-c:v", "png", "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-an", out,
+                "-c:v", "mjpeg", "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "16M", "-bufsize", "32M",
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                 "-movflags", "+faststart", "-an", out,
                 stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             stdin, stderr = ffmpeg.stdin, ffmpeg.stderr
             assert stdin is not None and stderr is not None
             try:
                 for i in range(job["frames"]):
+                    if i == 2:
+                        began = time.monotonic()        # the first two also build shaders and fonts
+                    elif i == 6 and scale > 1 and not ratio and (time.monotonic() - began) / 4 * job["frames"] > SHARP_BUDGET:
+                        raise _TooSlow(await page.evaluate("!!window.__studio"))
                     await page.evaluate(_SEEK, i * step)
-                    shot = await page.screenshot(type="png", animations="allow", caret="hide")
+                    # JPEG: packing a 1920x1080 PNG took 1.2 s a frame, this 0.17 s (2026-12-26)
+                    shot = await page.screenshot(type="jpeg", quality=98, animations="allow", caret="hide")
                     stdin.write(shot)
                     await stdin.drain()
                     ahead = int(round((i + 1) * step) - round(i * step))
@@ -290,13 +328,16 @@ async def render(browser, job: dict) -> tuple[bytes, list[str], str]:
                 mixed = await add_sound(tmp, out, job["audio"], job["frames"] / job["fps"])
                 out, sound = mixed or out, "ok" if mixed else "failed"
             with open(out, "rb") as f:
-                return f.read(), console, sound
+                return f.read(), console, sound, f"{round(job['width'] * scale)}x{round(job['height'] * scale)}"
     finally:
         await context.close()
 
 
-async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str]:
+async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str, str]:
     async with app["slots"]:
+        if not app["browser"].is_connected():       # it crashed on an earlier page
+            log.warning("the browser is gone, starting it again")
+            app["browser"] = await _launch(app["playwright"])
         return await render(app["browser"], job)
 
 
@@ -314,12 +355,13 @@ async def handle_render(request: web.Request) -> web.Response:
         app["waiting"] += 1
         try:
             # The wait for a slot counts toward the time limit, so a queue cannot grow without end
-            clip, console, sound = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
+            clip, console, sound, size = await asyncio.wait_for(_in_slot(app, job), RENDER_TIMEOUT)
         finally:
             app["waiting"] -= 1
-        log.info("rendered %d frames %dx%d in %.1fs", job["frames"], job["width"], job["height"], time.monotonic() - t0)
+        log.info("rendered %d frames %s in %.1fs", job["frames"], size, time.monotonic() - t0)
         return web.Response(body=clip, content_type="video/mp4",
-                            headers={"X-Frames": str(job["frames"]), "X-Console-Errors": json.dumps(console)[:2000],
+                            headers={"X-Frames": str(job["frames"]), "X-Size": size,
+                                     "X-Console-Errors": json.dumps(console)[:2000],
                                      "X-Audio": sound})
     except RenderError as e:
         return web.json_response({"error": {"code": e.code, "message": e.message, "console": e.console}}, status=e.status)
@@ -335,9 +377,20 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response({"ok": request.app["browser"].is_connected()})
 
 
+async def _launch(pw):
+    for last in (False, False, True):
+        try:
+            return await pw.chromium.launch(args=browser_args())
+        except PlaywrightError as e:        # once in a dozen starts it died at once (2026-12-26)
+            if last:
+                raise
+            log.warning("the browser did not start: %s", str(e).splitlines()[0][:120])
+
+
 async def _lifespan(app: web.Application):
     pw = await async_playwright().start()
-    app["browser"] = await pw.chromium.launch(args=browser_args())
+    app["playwright"] = pw
+    app["browser"] = await _launch(pw)
     app["slots"] = asyncio.Semaphore(CONCURRENCY)
     app["waiting"] = 0
     yield
