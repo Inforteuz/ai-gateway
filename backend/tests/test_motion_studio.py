@@ -203,3 +203,10 @@ def test_a_broken_picture_goes_back_to_the_model_and_the_last_one_is_called_what
     assert len(renders) == tries and [bool(r.get("accept_picture")) for r in renders] == [False] * (tries - 1) + [True]
     assert all("nothing moves in the whole video" in t for t in told)
     assert told[0].startswith("Error") and "is finished" in told[-1] and "do not call it finished or good" in told[-1]
+
+
+def test_forest_land_grows_a_forest_around_a_placed_tree():
+    """Prod, 2026-12-28: the page placed the one tree the fox sits under, and the "forest" had no other tree."""
+    start = KIT[KIT.index("function start(frame)"):]
+    assert 'ground.kind === "forest" && woods.every((w) => w.asked.at && w.asked.forest !== false)' in start[:500]
+    assert 'on "forest" land the rest grows by itself' in motion_guide.GUIDE

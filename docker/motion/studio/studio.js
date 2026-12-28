@@ -411,13 +411,13 @@ export async function studio(options = {}) {
     return mesh;
   }
 
-  /** Trees with bark and thousands of leaves. `at`: [[x, z, height], ...]; or `count` of them behind `near` metres. */
+  /** Trees with bark and thousands of leaves. `at`: [[x, z, height], ...] (on forest land the rest grows by itself); or `count` of them behind `near` metres. */
   function trees(o = {}) {
     const { count = 46, near = 5, far = 32, kind = "leaf", color = kind === "pine" ? "#33552f" : "#4f7f2c", color2 = kind === "pine" ? "#5b7d42" : "#93a93a", leaves = 700, height = 5.5 } = o;
-    const spots = o.at ? o.at.map(([x, z, h]) => [x, z, h || height]) : [];
+    const spots = o.at ? o.at.map(([x, z, h]) => [x, z, h || height]) : [], others = woods.flatMap((w) => w.spots);
     for (let k = 0; !o.at && spots.length < count && k < count * 60; k++) {
       const q = rnd(6.283), r = near + (far - near) * Math.sqrt(rnd()), x = Math.cos(q) * r, z = Math.sin(q) * r;
-      if (offPath(x, z, 1.3) && spots.every(([a, b]) => Math.hypot(a - x, b - z) > 2)) spots.push([x, z, height * rnd(0.75, 1.35)]);
+      if (offPath(x, z, 1.3) && [...others, ...spots].every(([a, b]) => Math.hypot(a - x, b - z) > 2)) spots.push([x, z, height * rnd(0.75, 1.35)]);
     }
     const trunkGeo = new THREE.CylinderGeometry(0.35, 1, 1, 14, 10); trunkGeo.translate(0, 0.5, 0);
     const tp = trunkGeo.attributes.position;
@@ -454,7 +454,7 @@ export async function studio(options = {}) {
         put(t, D.matrix, c);
       }
     }));
-    trunk.frustumCulled = false; scene.add(trunk); woods.push({ trunk, crown, spots });
+    trunk.frustumCulled = false; scene.add(trunk); woods.push({ trunk, crown, spots, asked: o });
     if (!o.at && o.forest !== false) {                      // the rest of the forest, far off
       const pine = kind === "pine", n2 = 520, board = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), up = board.attributes.normal; for (let i = 0; i < up.count; i++) up.setXYZ(i, 0, 1, 0);
       const paper = new THREE.MeshBasicMaterial({ map: painted(pine), alphaTest: 0.42, side: THREE.DoubleSide, color: C(look.sun).multiplyScalar(look.power * 0.17).add(C(look.top).lerp(C(look.horizon), 0.55).multiplyScalar(look.sky * 0.45)) });
@@ -781,6 +781,8 @@ export async function studio(options = {}) {
 
   /** Runs the clip: `frame(t)` moves things, t in seconds from 0. Call it last. */
   function start(frame) {
+    // A forest has trees all round, also when the page placed only the one its story needs
+    if (ground.kind === "forest" && woods.every((w) => w.asked.at && w.asked.forest !== false)) trees({ ...(woods[0] || {}).asked, at: undefined });
     window.__studioStarted = true; if (film) window.__studioShots = film.map((s) => (s.t + Math.min(s.end, window.__studioSeconds || s.end)) / 2);
     const from = performance.now();
     const tick = () => {
