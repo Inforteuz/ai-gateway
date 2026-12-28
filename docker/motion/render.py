@@ -636,7 +636,7 @@ async def handle_render(request: web.Request) -> web.Response:
                     await asyncio.wait_for(look_ahead(await _browser(app), job), 150)
             app["later"][job["later"]] = job
             job["state"], job["task"] = "waiting", asyncio.create_task(_later(app, job))
-            ahead = sum(j["frames"] - j.get("done", 0) for j in queued if not j.get("ended"))
+            ahead = sum(j["frames"] - j.get("done", 0) for j in app["later"].values() if j is not job and not j.get("ended"))   # counted now: another may have joined during the look
             log.info("a later render of %d frames, %d frames before it, looked at in %.1fs", job["frames"], ahead, time.monotonic() - t0)
             return web.json_response({"id": job["later"], "ahead": ahead}, status=202)
         if app["waiting"] >= MAX_WAITING:

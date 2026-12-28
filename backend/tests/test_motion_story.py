@@ -233,3 +233,27 @@ def test_a_renderer_that_is_gone_ends_the_job(env, setup, slow, monkeypatch):  #
     monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: broken()), base_url="http://motion"))
     assert _until(lambda: _job(env)["status"] == "failed")
     assert asyncio.iscoroutinefunction(media_tools.caretaker)
+
+
+def test_a_story_that_joined_during_the_look_is_counted_in_the_queue(monkeypatch):
+    """Prod, 2026-12-28: two stories asked together were both promised in 12 minutes, though one had to wait for the other."""
+    r = _renderer()
+    app = {"later": {}, "looks": asyncio.Semaphore(1), "slow": asyncio.Semaphore(1), "waiting": 0}
+
+    async def look(browser, job):
+        app["later"]["video_first001"] = {"frames": 100, "done": 30, "state": "drawing"}
+
+    async def nothing(*_):
+        return None
+    monkeypatch.setattr(r, "look_ahead", look)
+    monkeypatch.setattr(r, "_browser", nothing)
+    monkeypatch.setattr(r, "_later", nothing)
+
+    class Asked:
+        def __init__(self):
+            self.app = app
+
+        async def read(self):
+            return json.dumps({"html": f'import "{r.STUDIO_URL}studio.js"', "seconds": 2, "fps": 24, "later": "video_second01"}).encode()
+    answer = asyncio.run(r.handle_render(Asked()))
+    assert answer.status == 202 and json.loads(answer.text) == {"id": "video_second01", "ahead": 70}
