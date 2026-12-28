@@ -327,4 +327,16 @@ def test_the_camera_moves_when_somebody_is_hidden():
 
 
 def test_two_who_hug_do_not_step_into_each_other():
-    assert "back && back.start ? back.start + 0.6 : 0" in ACTORS and "0.14 * Math.abs(who.height - held.height)" in ACTORS
+    assert "back && back.start ? back.start + 0.6 : 0" in ACTORS and "0.14 * Math.abs(a.height - b.height)" in ACTORS and "gap = near2(who, held) +" in ACTORS
+
+
+def test_whoever_stands_before_the_chair_makes_room():
+    """Live, the same day: the grandfather rose through the child, who then hugged him from behind."""
+    rise = ACTORS[ACTORS.index("      const rise = (t) =>"):ACTORS.index("      acts.forEach((a, n) => {")]
+    assert "c.d.room(who.name" in rise and rise.index("shifts.push(") < rise.index("c.at(free)")        # he has moved before he is asked about
+    assert "if (q && Math.hypot(q.x - r.x, q.z - r.z) < 0.03" in ACTORS                                 # or two would ask each other for ever
+
+
+def test_the_second_copy_of_a_given_thing_is_not_lying_about():
+    """A flower that changes hands is often built twice: the other one stood in the path from the first second."""
+    assert "if (thing.userData.loose) thing.visible = held.some(" in ACTORS

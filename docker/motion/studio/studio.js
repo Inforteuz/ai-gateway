@@ -587,8 +587,9 @@ export async function studio(options = {}) {
   };
   /** How much of the people of a shot is hidden, 0 to 1: by a thing, or by somebody who stands in front. */
   const hidden = (s, people, list) => {
-    let lost = 0, all = 0; const right = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
-    for (const t of [s.t + 0.1, (s.t + s.end) / 2, s.end - 0.1]) {
+    let sum = 0, worst = 0; const times = [0, 0.25, 0.5, 0.75, 1].map((u) => s.t + 0.1 + (s.end - s.t - 0.2) * u), right = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (const t of times) {
+      let lost = 0, all = 0;
       const { from, look, fov } = framed(s, t), away = from.distanceTo(look), half = Math.tan(fov * Math.PI / 360) * away; right.copy(look).sub(from).normalize().cross(up);
       for (const w of people) {
         const p = w.at(t), tall = w.height || w.leg * 2.2, low = w.lowered ? w.lowered(t) : 0, eye = w.eye ? w.eye(t) : p.clone().setY(p.y + tall * 0.9);
@@ -599,8 +600,9 @@ export async function studio(options = {}) {
         }
       }
       for (const [a, b] of [[-0.6, 0], [0.6, 0], [0, -0.5], [0, 0.5]]) { all += 0.5; if (meets(from, look.clone().addScaledVector(right, a * half * camera.aspect).addScaledVector(up, b * half), list) < away * 0.55) lost += 0.5; }      // something right before the lens
+      sum += lost / all / times.length; worst = Math.max(worst, lost / all);
     }
-    return lost / all;
+    return sum * 0.5 + worst * 0.5;
   };
   /** Where a shot shows its people: the side that was asked for, or the nearest one from which nothing hides them. */
   const clearView = (s, people, list) => {
