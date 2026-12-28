@@ -18,7 +18,7 @@ from typing import NoReturn
 import httpx
 from fastapi import APIRouter, Request, WebSocket
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from . import admission, capacity, link_guard, identity_guard, ext_media, image_upscale, upstream_errors, local_guard, media_plan, netcheck, one_box, attribution, abuse, billing, branding, catalog, image_free, image_types, directions, fastpath, loops, model_gate, prompt_boost, prompt_cache, protocols, refine, request_receipts, security, tool_images, untrusted, routing
 from .common import ApiError, FALLBACK_SUFFIX, MAX_HOPS, client_ip
@@ -2510,10 +2510,17 @@ async def _chat_attempts(request: Request, endpoint: str, key: dict, request_id:
     chat = await _media_chat(request)
     if chat is not None:
         from . import media_tools
-        media = await run_in_threadpool(media_tools.offer, request.app.state.db, chat)
+        media = _with_voice(request, chat, await run_in_threadpool(media_tools.offer, request.app.state.db, chat))
         if media:
             return await _chat_tools_response(request, chat, media)
     return await _proxy_attempts(request, endpoint, key, request_id, t0)
+
+
+def _with_voice(request: Request, body: dict, media: dict | None) -> dict | None:
+    """The narrator the request asks for: `sf_voice` in the body, or the X-SF-Voice header where the client
+    writes the body itself (Codex, Claude Desktop)."""
+    asked = body.get("sf_voice") or request.headers.get("X-SF-Voice")
+    return {**media, "voice": asked.strip().lower()[:40]} if media and isinstance(asked, str) and asked.strip() else media
 
 
 async def _media_chat(request: Request) -> dict | None:
@@ -2639,7 +2646,7 @@ async def _translated(request: Request, to_chat, from_chat, make_stream, error_b
     from . import media_tools
     media_tools.note_client_tools(body, "messages" if anthropic else "responses")
     asked = media_tools.asked_for(chat) or media_tools.wants_image(body, chat)
-    media = await run_in_threadpool(media_tools.offer, request.app.state.db, chat, body) if asked else None
+    media = _with_voice(request, body, await run_in_threadpool(media_tools.offer, request.app.state.db, chat, body)) if asked else None
     if search or (media and anthropic):
         return await _anthropic_search_response(request, body, chat, model, search, error_body, media)
     if media:
@@ -2786,6 +2793,12 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
     state = request.app.state
     key = await run_in_threadpool(lookup_key, state.db, request)
     media = await run_in_threadpool(media_tools.for_account, state.db, media, key)
+    if media:
+        try:
+            media = await media_tools.with_voices(await run_in_threadpool(state.db.get_settings), media)
+        except LookupError as e:
+            raise ApiError(400, "voice_not_found", f"Bunday ovoz yo'q: {e.args[0]}. Ro'yxat: GET /v1/voices.",
+                           en=f"There is no voice {e.args[0]}. The list is at GET /v1/voices.") from None
     # The prompt-cache path rebuilds messages from the original body: it would drop the tool turns
     request.state.anthropic_cache_body = None
     client_tools = list(chat.get("tools") or [])
@@ -2866,7 +2879,7 @@ async def _tool_turns(request: Request, chat: dict, *, search: dict | None, medi
                 if item:
                     images.append(item)
             else:
-                result, link = await media_tools.run(state, key, client_ip(request), call, uses, ask)
+                result, link = await media_tools.run(state, key, client_ip(request), call, uses, ask, media)
                 if link:
                     links.append(link)
             messages.append({"role": "tool", "tool_call_id": call.get("id") or "call_" + uuid.uuid4().hex[:24],
@@ -3095,6 +3108,30 @@ async def images_generations(request: Request):
 @router.post("/images/edits")
 async def images_edits(request: Request):
     return await proxy(request, "images/edits")
+
+
+@router.get("/voices")
+async def list_voices(request: Request, language: str = "", gender: str = ""):
+    """The voices a motion video can be told in (`sf_voice`, X-SF-Voice)."""
+    from . import voice
+    key = await run_in_threadpool(lookup_key, request.app.state.db, request)
+    await check_rate(request, key)
+    found = await voice.catalog(await run_in_threadpool(request.app.state.db.get_settings))
+    return {"object": "list", "data": [
+        {**v, "object": "voice", "sample": f"/v1/voices/{v['id']}/sample"} for v in found
+        if (not language or v["language"] == language.lower()) and (not gender or v["gender"] == gender.lower())]}
+
+
+@router.get("/voices/{voice_id}/sample")
+async def voice_sample(request: Request, voice_id: str):
+    from . import voice
+    key = await run_in_threadpool(lookup_key, request.app.state.db, request)
+    await check_rate(request, key)
+    sound = await voice.sample(await run_in_threadpool(request.app.state.db.get_settings), voice_id.lower())
+    if sound is None:
+        raise ApiError(404, "voice_not_found", "Bunday ovoz yo'q. Ro'yxat: GET /v1/voices.",
+                       en="There is no such voice. The list is at GET /v1/voices.")
+    return Response(sound, media_type="audio/mpeg", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/models")

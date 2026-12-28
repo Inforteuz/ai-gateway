@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, Response
 
 from app import media_tools, voice
 
+from .conftest import bearer
 from .test_instances_admin import as_admin
 from .test_media_tools import _messages, _offered, _reply, setup  # noqa: F401
 
@@ -23,7 +24,8 @@ K1, K2 = "sk_" + "a1" * 24, "sk_" + "b2" * 24
 VOICES = [{"voice_id": "stockF", "category": "premade", "labels": {"gender": "female", "language": "en"}},
           {"voice_id": "stockM", "category": "premade", "labels": {"gender": "male", "language": "en"}},
           {"voice_id": "uzM", "category": "professional", "labels": {"gender": "male", "language": "uz"}},
-          {"voice_id": "uzF", "category": "professional", "labels": {"gender": "female", "language": "uz"}}]
+          {"voice_id": "uzF", "category": "professional", "preview_url": voice.HOST + "/preview.mp3",
+           "labels": {"gender": "female", "language": "uz", "age": "middle_aged", "descriptive": "soft", "use_case": "conversational"}}]
 LINE = b"v" * 32_000        # two seconds
 TUNE = b"m" * 16_000
 NOISE = b"n" * 12_000
@@ -43,6 +45,11 @@ def source(env, setup, monkeypatch):  # noqa: F811
     async def voices(request: Request):
         return refusal(request.headers["xi-api-key"]) if fail.get(request.headers["xi-api-key"]) == "invalid_api_key" \
             else {"voices": VOICES}
+
+    @api.get("/preview.mp3")
+    async def preview(request: Request):
+        assert "xi-api-key" not in request.headers
+        return Response(NOISE, media_type="audio/mpeg")
 
     @api.post("/v1/text-to-speech/{voice_id}")
     async def speak(voice_id: str, request: Request):
@@ -69,7 +76,7 @@ def source(env, setup, monkeypatch):  # noqa: F811
 
     monkeypatch.setattr(voice, "_http", lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=api),
                                                                   base_url="http://voice"))
-    for name in ("_rest", "_voices", "_cache"):
+    for name in ("_rest", "_voices", "_cache", "_heard"):
         monkeypatch.setattr(voice, name, {})
     monkeypatch.setattr(voice, "_stock_only", set())
     env.db.set_setting("voice_keys", f"{K1}\n{K2}")
@@ -187,7 +194,7 @@ def test_a_failed_source_still_gives_the_picture(env, setup, source, mixing):  #
     _, fail = source
     fail[K1] = fail[K2] = "invalid_api_key"
     note = _render(env, setup, music="calm", voiceover=[{"at": 0, "text": "bir"}])
-    assert "is finished" in note and "without its voiceover and music" in note
+    assert "is finished" in note and "without its sound" in note
     assert "audio" not in mixing[0]
     assert K1 not in note and "elevenlabs" not in note.lower()
 
@@ -226,6 +233,118 @@ def test_odd_voiceovers_are_read(env):
     assert media_tools._lines({"voiceover": "Salom"}) == [{"at": None, "text": "Salom", "by": "", "voice": "female"}]
     read = media_tools._lines({"voice": "male", "voiceover": [{"at": "x", "text": "a"}, {"at": float("nan"), "text": "b"}, {"text": " "}, 5]})
     assert [(x["at"], x["text"], x["voice"]) for x in read] == [(None, "a", "male"), (None, "b", "male")]
+
+
+# --- which voice -------------------------------------------------------------------------------------------------------
+def _uz(i, gender="male", use="narrative_story", **more):
+    return {"voice_id": i, "category": "professional", "labels": {"gender": gender, "language": "uz", "use_case": use, **more}}
+
+
+def test_the_narrator_changes_from_video_to_video():
+    """Owner, 2026-12-28: every video had the same voices, though the account has others."""
+    voices = [_uz("a"), _uz("b"), _uz("c"), _uz("d", use="conversational"), _uz("f", "female"), *VOICES[:2]]
+    heard = []
+    for _ in range(8):
+        heard.append(voice.choose(voices, "male", "uz", False, heard=heard))
+    assert set(heard[:4]) == {"a", "b", "c", "d"} and heard[4:] == heard[:4]        # everyone, then again in turn
+    assert {voice.choose(voices, "male", "uz", False, style="talk") for _ in range(20)} == {"d"}
+    assert {voice.choose(voices, "male", "uz", False, style="story") for _ in range(40)} == {"a", "b", "c"}
+    assert voice.choose(voices, "male", "uz", False, style="talk", heard=["d"]) != "d"      # variety before the style
+    assert voice.choose(voices, "female", "uz", False, heard=["f"]) == "f"                  # the only one
+    warrior = {"voice_id": "w", "category": "premade", "labels": {"gender": "male", "use_case": "characters_animation"}}
+    assert {voice.choose([warrior, VOICES[1]], "male", "en", False) for _ in range(20)} == {"stockM"}
+
+
+def test_an_id_says_nothing_of_the_source_and_stays():
+    ids = [voice.public_id(v) for v in VOICES]
+    assert len(set(ids)) == 4 and all(map(voice.is_id, ids)) and ids[3].startswith("uz-female-")
+    assert voice.public_id({"voice_id": "x", "labels": {"language": "<b>", "gender": "?"}}).startswith("en-neutral-")
+    assert not voice.is_id("male") and not voice.is_id(None)
+
+
+def test_the_second_video_of_an_account_sounds_different(env, setup, source, mixing, monkeypatch):  # noqa: F811
+    calls, _ = source
+    monkeypatch.setitem(globals(), "VOICES", [*VOICES, _uz("uzF2", "female")])
+    notes = [_render(env, setup, ask=f"{n}-motion video yasa", voice_language="uz", voiceover=[f"gap {n}"]) for n in range(4)]
+    said = [c[1] for c in calls]
+    assert set(said[:2]) == {"uzF", "uzF2"} and said[2:] == said[:2]
+    assert voice.public_id(_uz(said[0])).split("-")[2] in notes[0] and "uzF" not in notes[0]
+
+
+def test_a_page_made_again_keeps_its_voice(env, setup, source, monkeypatch):  # noqa: F811
+    calls, _ = source
+    monkeypatch.setitem(globals(), "VOICES", [*VOICES, *(_uz(f"uz{n}", "female") for n in range(9))])
+    _seen, script, key, _user = setup
+    line = {"voice_language": "uz", "voiceover": ["bir", {"text": "ikki", "by": "Laylo", "voice": "girl"}]}
+    script += [_reply(calls=[("render_motion_video", {"html": "BROKEN", **line})]),
+               _reply(calls=[("render_motion_video", {"html": "<p>fixed</p>", **line})]), _reply("ok")]
+    assert _messages(env, key, "motion video yasa").status_code == 200
+    assert len(calls) == 2 and len({c[1] for c in calls}) == 2
+
+
+def test_a_voice_is_chosen_by_the_request(env, setup, source, mixing):  # noqa: F811
+    calls, _ = source
+    seen, script, key, _user = setup
+    want = voice.public_id(VOICES[2])
+    ask = {"model": "claude", "max_tokens": 50, "messages": [{"role": "user", "content": "motion video yasa"}]}
+    model = env.client.get("/v1/models", headers=bearer(key)).json()["data"][0]["id"]
+    for path, body, headers in (("/v1/chat/completions", {"sf_voice": want}, {}), ("/v1/chat/completions", {}, {"X-SF-Voice": want.upper()}),
+                                ("/v1/messages", {"sf_voice": want}, {})):
+        calls.clear()
+        script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>", "voice": "female", "voiceover": [f"gap {path} {headers}"]})]),
+                   _reply("Tayyor.")]
+        said = [{"role": "user", "content": f"motion video yasa: {path} {headers}"}]
+        r = env.client.post(path, json={**ask, "model": model, "messages": said, **body}, headers={**bearer(key), **headers})
+        assert r.status_code == 200, r.text
+        assert [c[1] for c in calls] == ["uzM"]
+        assert all("sf_voice" not in b for b in seen["bodies"])
+        tool = next(t["function"] for t in seen["bodies"][-1]["tools"] if t["function"]["name"] == "render_motion_video")
+        assert "voice" not in tool["parameters"]["properties"]
+    before = len(seen["bodies"])
+    for stream in (False, True):
+        r = env.client.post("/v1/chat/completions", json={**ask, "model": model, "sf_voice": "uz-male-0000", "stream": stream}, headers=bearer(key))
+        assert r.status_code == 400 and r.json()["error"]["code"] == "voice_not_found" and "/v1/voices" in r.text
+    assert len(seen["bodies"]) == before                                        # nothing was asked of the model
+
+
+def test_the_model_picks_a_voice_by_its_id(env, setup, source, mixing):  # noqa: F811
+    calls, _ = source
+    uz, stock = voice.public_id(VOICES[2]), voice.public_id(VOICES[1])
+    note = _render(env, setup, voice=uz, voiceover=["bir", {"text": "ikki", "by": "Ali", "voice": stock}])
+    assert {c[2]: c[1] for c in calls} == {"bir": "uzM", "ikki": "stockM"} and uz in note
+    assert [t["pitch"] for t in mixing[0]["audio"]] == [1.0, 1.0]
+    tool = next(t["function"] for t in setup[0]["bodies"][-1]["tools"] if t["function"]["name"] == "render_motion_video")
+    listed = json.dumps(tool)
+    assert uz in listed and stock in listed and "uzM" not in listed and "stockM" not in listed
+
+
+def test_a_chosen_voice_that_cannot_speak_is_told(env, setup, source, mixing):  # noqa: F811
+    _, fail = source
+    env.db.set_setting("voice_keys", K2)
+    fail[K2] = "paid_plan_required"
+    want = voice.public_id(VOICES[2])
+    note = _render(env, setup, voice=want, voice_language="uz", voiceover=["bir"])
+    assert f"({want}) could not speak now" in note and voice.public_id(VOICES[1]) in note
+
+
+def test_the_list_of_voices(env, setup, source):  # noqa: F811
+    key = setup[2]
+    get = lambda path: env.client.get(path, headers=bearer(key))   # noqa: E731
+    r = get("/v1/voices")
+    assert r.status_code == 200 and len(r.json()["data"]) == 4
+    for secret in ("stockF", "uzF", "preview", "xi-", "elevenlabs", K1):
+        assert secret not in r.text
+    first = r.json()["data"][0]
+    assert first == {"id": voice.public_id(VOICES[3]), "object": "voice", "language": "uz", "gender": "female", "age": "middle aged",
+                     "tone": "soft", "use": "conversational", "native": True, "sample": f"/v1/voices/{first['id']}/sample"}
+    assert [v["id"] for v in get("/v1/voices?language=uz&gender=male").json()["data"]] == [voice.public_id(VOICES[2])]
+    heard = get(first["sample"])
+    assert heard.status_code == 200 and heard.content == NOISE and heard.headers["content-type"] == "audio/mpeg"
+    assert get("/v1/voices/uz-male-0000/sample").status_code == 404
+    assert get(f"/v1/voices/{voice.public_id(VOICES[2])}/sample").status_code == 404     # it has none
+    assert env.client.get("/v1/voices").status_code == 401
+    env.db.set_setting("voice_keys", "")
+    assert get("/v1/voices").json()["data"] == []
 
 
 def test_keys_are_pasted_with_labels_and_never_returned(env):

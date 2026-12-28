@@ -45,6 +45,11 @@ const K = {
   get_v1_videos_id_content: c('GET /v1/videos/{id}/content'),
   videos_create_retrieve_download_content: c('videos.create / retrieve / download_content'),
   input_reference: c('input_reference'),
+  sf_voice: c('sf_voice'),
+  female: c('female'),
+  male: c('male'),
+  x_sf_voice: c('X-SF-Voice'),
+  voice_sample: c('GET /v1/voices/{id}/sample'),
   tools: c('tools'),
   role_tool: c('role: "tool"'),
   x_sf_cache_hit: c('X-SF-Cache: hit'),
@@ -85,6 +90,7 @@ const ERRORS = [
   ['401', 'api_key_required, invalid_api_key, revoked_api_key', "Kalit berilmagan, noto'g'ri yoki bekor qilingan."],
   ['402', 'insufficient_balance', "Hisobda mablag' yetarli emas. Hisobni to'ldiring yoki max_tokens ni kamaytiring."],
   ['403', 'account_suspended', "Hisob to'xtatilgan."],
+  ['400', 'voice_not_found', "Bunday ovoz yo'q. Ro'yxat GET /v1/voices da."],
   ['404', 'model_not_found', "Bunday model yo'q yoki o'chirilgan. Xato matnida mavjud modellar ro'yxati bor."],
   ['413', 'request_too_large', "So'rov hajmi chegaradan oshdi (2 MB, rasm yoki fayl bilan 24 MB)."],
   ['429', 'rate_limit_exceeded, too_many_concurrent, key_limit_reached', "Chegara oshdi. Retry-After sarlavhasida kutish vaqti (soniya) bor."],
@@ -314,6 +320,22 @@ if video.status == "completed":
           </ul>
         </>
       )}
+
+      <h3>{tr("Motion videoda diktor ovozi")}</h3>
+      <div className="endpoint"><span className="verb">GET</span><code>/v1/voices</code></div>
+      <p>{tr("Chatda motion video so'rasangiz, diktor ovozi video mazmuniga qarab o'zi tanlanadi va videodan videoga almashadi. Ma'lum bir ovoz kerak bo'lsa, uning identifikatorini {v0} maydonida yoki {v1} sarlavhasida yuboring. Ovozni eshitib ko'rish: {v2}.", {
+        v0: K.sf_voice, v1: K.x_sf_voice, v2: K.voice_sample,
+      })}</p>
+      <CodeBlock code={`voices = client.get("/voices?language=uz", cast_to=object)["data"]
+for v in voices:
+    print(v["id"], v["gender"], v["age"], v["tone"], v["use"])
+
+resp = client.chat.completions.create(
+    model="${toolModel}",
+    messages=[{"role": "user", "content": "${tr("Bahor haqida diktorli motion video yasab ber")}"}],
+    extra_body={"sf_voice": voices[0]["id"]},
+)`} />
+      <p>{tr("Identifikator o'rniga {v0} yoki {v1} yuborsangiz, faqat diktorning jinsi belgilanadi.", { v0: K.female, v1: K.male })}</p>
 
       <h3>{tr("Agent rejimi (vosita chaqirish)")}</h3>
       <p>{tr("Coding agent va subagentlar uchun standart OpenAI {v0} protokoli qo'llab-quvvatlanadi: model vosita chaqiradi, siz natijani {v1} xabari bilan qaytarasiz.", { v0: K.tools, v1: K.role_tool })}</p>

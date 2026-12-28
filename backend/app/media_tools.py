@@ -238,8 +238,56 @@ _SOUND_PARAMS = {
                                                             "3D kit. The sound is played at each of its landings by itself."},
                     "ambience": {"type": "boolean", "description": "true: the sound of the place, quiet, through the whole video."}},
                     "required": ["text"]}},
-    "voice": {"type": "string", "enum": ["female", "male"], "description": "The narrator (default female)."},
+    "voice": {"type": "string", "enum": ["female", "male"], "description": "The narrator: a gender (default female), and a voice that suits "
+                                                                       "is found, another one in each video."},
+    "voice_style": {"type": "string", "enum": list(voice.STYLES), "description": "What the narrator does: tells a story, teaches, "
+                                                                                "advertises, or talks to a friend."},
     "voice_language": {"type": "string", "description": "Two-letter language code of the voiceover: uz, ru, en..."}}
+
+
+def _sound_params(media: dict) -> dict:
+    """The sound part of the tool, with the voices there are; without the choice when the request already made it."""
+    params, voices = dict(_SOUND_PARAMS), media.get("voices") or []
+    if media.get("voice"):
+        params.pop("voice")
+        params.pop("voice_style")
+    elif voices:
+        # A voice of another language is named only by its id: any of them speaks every language, with an accent
+        native = [f"{v['id']} ({', '.join(x for x in (v['age'], v['tone'], v['use']) if x)})" for v in voices if v["native"]]
+        others = [f"{v['id']} ({v['tone'] or v['use']})" for v in voices if not v["native"]]
+        params["voice"] = {"type": "string", "description": (
+            "The narrator: `female` or `male` (default female), and a voice that suits is found, another one in each video. "
+            "Give an id only when the user wants a certain voice, or when you change a video that was made with it. "
+            + ("Native speakers: " + "; ".join(native) + ". " if native else "")
+            + ("Speak any language: " + "; ".join(others) + "." if others else ""))}
+        line = dict(params["voiceover"])
+        item = {**line["items"], "properties": {**line["items"]["properties"], "voice": {
+            "type": "string", "description": f"The character's voice: {', '.join(voice.KINDS)}, or an id from `voice`."}}}
+        params["voiceover"] = {**line, "items": item}
+    return params
+
+
+async def with_voices(settings: dict, media: dict) -> dict:
+    """The tools of one answer: the voices to choose from, and the cast its video keeps when it is made again.
+    Raises LookupError when the voice the request asks for is not there."""
+    media = {**media, "cast": {}}
+    if not media.get("sound"):
+        return media
+    voices, asked = await voice.catalog(settings), str(media.get("voice") or "").strip().lower()
+    media.update(voices=voices, voice=asked)
+    if asked and voices and asked not in ("female", "male") and asked not in {v["id"] for v in voices}:
+        raise LookupError(asked)
+    return media
+
+
+def _voice_note(cast: dict, asked: str) -> str:
+    """What the model tells the user about the voice, so that they can keep it or change it."""
+    used = cast.get("")
+    if not used:
+        return ""
+    lost = f" The voice they asked for ({asked}) could not speak now; say so." if voice.is_id(asked) and asked != used else ""
+    return (f"\nThe narrator's voice is {used}. Give the user this id in a few words, so that they can ask for the same voice or "
+            f"another; when you change this video later, pass it as `voice`.{lost}")
 
 
 def functions(media: dict, uses: dict) -> list[dict]:
@@ -289,7 +337,7 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 + (_SOUND_NOTE if media.get("sound") else "")),
             "parameters": {"type": "object", "properties": {
                 "status": _STATUS_PARAM,
-                **(_SOUND_PARAMS if media.get("sound") else {}),
+                **(_sound_params(media) if media.get("sound") else {}),
                 "html": {"type": "string", "description": "The complete HTML document."},
                 "seconds": {"type": "number", "description": "Length, 1 to 30, in 3D 1 to 24 (default 6)."},
                 "aspect_ratio": {"type": "string", "enum": list(MOTION_SIZES), "description": "16:9 (default), 9:16 or 1:1"},
@@ -425,7 +473,9 @@ async def _generate_video(state, key: dict, ip: str | None, args: dict) -> tuple
 def _lines(args: dict) -> list[dict]:
     """The voiceover as {"at" (None: after the line before), "text", "by" ("" the narrator), "voice"}; a bare string or a
     malformed line is read as well as it can be."""
-    narrator = args.get("voice") if args.get("voice") in voice.KINDS else "female"
+    def known(kind) -> bool:
+        return isinstance(kind, str) and (kind in voice.KINDS or voice.is_id(kind))
+    narrator = args.get("voice") if known(args.get("voice")) else "female"
     kinds: dict[str, str] = {}
     given = args.get("voiceover")
     given = [given] if isinstance(given, (str, dict)) else given if isinstance(given, list) else []
@@ -440,7 +490,7 @@ def _lines(args: dict) -> list[dict]:
             at = None if at is None else min(max(float(at), 0.0), 30.0)
         except (TypeError, ValueError):
             at = None
-        kind = line.get("voice") if line.get("voice") in voice.KINDS else kinds.get(by)
+        kind = line.get("voice") if known(line.get("voice")) else kinds.get(by)
         kinds[by] = narrator if not by else kind or "male"      # one voice for a character from the first line to the last
         out.append({"at": at if at == at else None, "text": text.strip(), "by": by, "voice": kinds[by]})
     return out
@@ -494,7 +544,8 @@ async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> 
         language = str(args.get("voice_language") or "").strip().lower()[:2]
         try:
             spoken = await voice.narrate(settings, [x["text"] for x in lines], language=language if language.isalpha() else "",
-                                         speakers=[(x["by"], x["voice"]) for x in lines])
+                                         speakers=[(x["by"], x["voice"]) for x in lines],
+                                         style=str(args.get("voice_style") or ""), account=args.get("account"), known=args.get("cast"))
         except voice.VoiceError:
             missing.append("voiceover")
         else:
@@ -504,7 +555,7 @@ async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> 
                 raise ValueError(f"the voiceover ends at {end:.1f} s, past the {longest:g} s the video can last. "
                                  "Shorten it or start the lines earlier")
             seconds = max(seconds, min(longest, round(end + VOICE_TAIL, 1)))
-            tracks += [{"kind": "voice", "at": at, "by": whose[id(s)]["by"], "pitch": voice.KINDS[whose[id(s)]["voice"]][2],
+            tracks += [{"kind": "voice", "at": at, "by": whose[id(s)]["by"], "pitch": voice.pitch(whose[id(s)]["voice"]),
                         "mp3": base64.b64encode(s).decode()} for at, s in placed]
     if tune:
         try:
@@ -833,7 +884,8 @@ def last_words(chat: dict) -> str:
     return ""
 
 
-async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str = "") -> tuple[str, str | None]:
+async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str = "",
+              media: dict | None = None) -> tuple[str, str | None]:
     """Runs one gateway media call: (text for the model, link) - the link only when a clip was made."""
     name = str((call.get("function") or {}).get("name") or "")
     uses[name] = uses.get(name, 0) + 1
@@ -850,8 +902,14 @@ async def run(state, key: dict, ip: str | None, call: dict, uses: dict, ask: str
         return motion_guide.GUIDE, None
     args = parse_args(call)
     args["last_try"] = uses[name] >= MAX_USES[name]     # a bad picture goes back to the model, except the last time
+    asked = str((media or {}).get("voice") or "")
+    args["cast"], args["account"] = (media or {}).get("cast", {}), key["user_id"]
+    if asked:                                           # the request's own choice, whatever the model wrote
+        args["voice"] = asked
     work = {VIDEO_TOOL: _generate_video, CODE_TOOL: _run_code}.get(name, _render_motion)
     text, job_id = await work(state, key, ip, args)
+    if job_id and work is _render_motion and not text.startswith("Error"):
+        text += _voice_note(args["cast"], str(args.get("voice") or ""))
     link = re.search(r"https?://\S+|/v1/media/\S+", text) if job_id else None
     if made and link:
         cutoff = time.monotonic() - ASK_FOR
