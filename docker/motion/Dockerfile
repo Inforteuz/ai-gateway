@@ -27,6 +27,9 @@ RUN python -c "import urllib.request as u; u.urlretrieve('https://registry.npmjs
     && sed -i "s#from 'three'#from 'https://studio.local/three.module.min.js'#" /opt/motion/studio/RoundedBoxGeometry.js \
         /opt/motion/studio/BufferGeometryUtils.js \
     && rm -rf /tmp/three.tgz /tmp/package
+# The stories' browser gives way to the one somebody waits for (render.py, CALM_SHELL); /tmp is noexec, so it is made here
+RUN shell=$(ls "${PLAYWRIGHT_BROWSERS_PATH}"/chromium_headless_shell-*/*/chrome-headless-shell) && test -x "$shell" \
+    && printf '#!/bin/sh\nexec nice -n 15 %s "$@"\n' "$shell" > calm-shell && chmod 755 calm-shell
 COPY docker/motion/studio/ ./studio/
 COPY docker/motion/render.py ./render.py
 RUN useradd --system --uid 10003 --create-home --home-dir /home/motion motion

@@ -77,6 +77,7 @@ KEEP = 900.0                     # seconds a finished one is kept for the gatewa
 MAX_LOOKS = 9                    # small pictures taken of a 3D page before it is recorded
 VOICE_BYTES = 16_000             # a second of the gateway's speech (mp3 at 128 kbit/s)
 _ID = re.compile(r"[a-z0-9_]{8,64}")
+CALM_SHELL = Path(__file__).parent / "calm-shell"    # made in the Dockerfile: the browser under `nice`
 LIGHTER = 0.72                   # a slow 3D kit page is recorded again with this many pixels each way inside, not smaller
 _LOCAL_SCHEMES = ("data:", "blob:", "about:")
 MAX_WAITING = int(os.getenv("MOTION_MAX_WAITING", "4"))     # renders waiting for a slot; more get 503
@@ -565,11 +566,13 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
         await context.close()
 
 
-async def _browser(app):
-    if not app["browser"].is_connected():       # it crashed on an earlier page
-        log.warning("the browser is gone, starting it again")
-        app["browser"] = await _launch(app["playwright"])
-    return app["browser"]
+async def _browser(app, which: str = "browser"):
+    """`browser` for the videos somebody waits for, `calm` for the stories: that one gives way to the first."""
+    if app[which] is None or not app[which].is_connected():         # not started yet, or it crashed on an earlier page
+        if app[which] is not None:
+            log.warning("the browser is gone, starting it again")
+        app[which] = await _launch(app["playwright"], calm=which == "calm")
+    return app[which]
 
 
 async def _later(app, job: dict) -> None:
@@ -578,7 +581,7 @@ async def _later(app, job: dict) -> None:
         async with app["slow"]:                 # beside the quick ones: a title card does not wait ten minutes for a story
             t0 = time.monotonic()
             job["state"] = "drawing"
-            job["result"] = await asyncio.wait_for(render(await _browser(app), job), LATER_TIMEOUT)
+            job["result"] = await asyncio.wait_for(render(await _browser(app, "calm"), job), LATER_TIMEOUT)
             log.info("rendered %d frames %s later in %.1fs", job["frames"], job["result"][3], time.monotonic() - t0)
     except RenderError as e:
         job["error"] = {"code": e.code, "message": e.message, "console": e.console}
@@ -663,10 +666,12 @@ async def handle_health(request: web.Request) -> web.Response:
     return web.json_response({"ok": request.app["browser"].is_connected()})
 
 
-async def _launch(pw):
+async def _launch(pw, calm: bool = False):
+    """`calm`: with a low priority. A title card made beside a story took 240 s and not 39 (2026-12-28): both drew with every core."""
+    shell = str(CALM_SHELL) if calm and CALM_SHELL.exists() else None
     for last in (False, False, True):
         try:
-            return await pw.chromium.launch(args=browser_args())
+            return await pw.chromium.launch(args=browser_args(), **({"executable_path": shell} if shell else {}))
         except PlaywrightError as e:        # once in a dozen starts it died at once (2026-12-26)
             if last:
                 raise
@@ -676,14 +681,15 @@ async def _launch(pw):
 async def _lifespan(app: web.Application):
     pw = await async_playwright().start()
     app["playwright"] = pw
-    app["browser"] = await _launch(pw)
+    app["browser"], app["calm"] = await _launch(pw), None       # the second one starts with the first story
     app["slots"] = asyncio.Semaphore(CONCURRENCY)
     app["slow"], app["looks"], app["later"] = asyncio.Semaphore(CONCURRENCY), asyncio.Semaphore(1), {}
     app["waiting"] = 0
     yield
     for job in app["later"].values():
         job["task"].cancel()
-    await app["browser"].close()
+    for browser in filter(None, (app["browser"], app["calm"])):
+        await browser.close()
     await pw.stop()
 
 

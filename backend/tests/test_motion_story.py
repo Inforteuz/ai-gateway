@@ -298,3 +298,12 @@ def test_a_thing_in_the_hand_is_seen_and_falls_when_let_go():
 def test_a_shot_of_a_place_is_not_taken_for_a_person():
     """An array has `.at` too: a camera pointed at [x, y, z] stopped the whole page."""
     assert "who.filter((w) => w.at && !Array.isArray(w))" in (FOLDER / "studio.js").read_text()
+
+
+def test_a_story_gives_way_to_a_video_somebody_waits_for():
+    """2026-12-28: a 4 s title card took 240 s beside a story, 39 s alone: both drew with every core."""
+    render, docker = (FOLDER.parent / "render.py").read_text(), (FOLDER.parent / "Dockerfile").read_text()
+    later = render[render.index("async def _later("):]
+    assert 'render(await _browser(app, "calm"), job), LATER_TIMEOUT)' in later
+    assert later.count('_browser(app, "calm")') == 1                          # and only the story
+    assert "exec nice -n 15" in docker and "calm-shell" in docker and 'parent / "calm-shell"' in render
