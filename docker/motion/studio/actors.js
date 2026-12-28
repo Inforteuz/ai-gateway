@@ -45,7 +45,7 @@ const MOODS = { // smile, eyes wide open, brows: height and slant (inner ends up
 };
 
 export function actors(K) {
-  const { scene, mat, physical, ground, time, lit, grain, press, kick, openPrints, again, contacts, SOFT, ways, clearWay, travellers } = K;
+  const { scene, mat, physical, ground, time, lit, grain, press, kick, openPrints, again, contacts, SOFT, ways, clearWay, travellers, seatNear } = K;
   const cast = [];
   window.__studioSteps = window.__studioSteps || [];
 
@@ -175,7 +175,7 @@ export function actors(K) {
   function director(who, o) {
     const four = who.four, leg = who.leg, acts = [];
     let segments = [], turns = [], steps = [], shifts = [], ready = false, busy = false, stands = [];
-    const start = { x: (o.at || [0, 0])[0], z: (o.at || [0, 0]).length === 3 ? o.at[2] : (o.at || [0, 0])[1], turn: 0 };
+    const start = { x: (o.at || [0, 0])[0], z: (o.at || [0, 0]).length === 3 ? o.at[2] : (o.at || [0, 0])[1], turn: 0 }, told = { x: start.x, z: start.z };
     const facing = (a, p, t) => { if (typeof a === "number") return a; const q = pointOf(a, t); return q ? Math.atan2(q.x - p.x, q.z - p.z) : 0; };
     const play = (list) => {
       for (const a of Array.isArray(list) ? list : [list]) {
@@ -189,12 +189,14 @@ export function actors(K) {
     };
     function compile() {
       if (ready || busy) return; busy = true;
-      segments = []; turns = []; steps = []; shifts = [];
+      segments = []; turns = []; steps = []; shifts = []; Object.assign(start, told, { stand: undefined });
       const chair = (a) => !four && a && a.do === "sit" && Number(a.seat ?? a.on) > 0.2, reachOut = who.thigh || 0; let seated = null;
       const nextPose = (n) => { for (let i = n + 1; i < acts.length; i++) { if (acts[i].group === "posture") return acts[i]; if (acts[i].group === "go") return null; } return null; };
+      // the seat as it was built, not as it was guessed: its middle and its height
+      const onSeat = (a, p, way) => { a.told = a.told ?? Number(a.seat ?? a.on); const q = seatNear(p.x, p.z, a.told, way); if (!q) return p; a.seat = q.high; return { x: q.x, z: q.z }; };
       const rise = (t) => { if (!seated) return; const t0 = Math.max(t, free), dx = Math.sin(turn) * reachOut, dz = Math.cos(turn) * reachOut; seated.end = t0 + 0.9; seated.risen = true; shifts.push({ from: t0 + 0.3, to: t0 + 0.9, dx, dz }); here = { x: here.x + dx, z: here.z + dz }; free = t0 + 0.9; seated = null; };
       let here = { x: start.x, z: start.z }, turn = o.face === undefined ? (start.turn = four ? 0.9 : 0.35) : (start.turn = facing(o.face, start, 0)), free = -1;
-      { const first = acts.find((a) => a.group === "posture" || a.group === "go"); if (chair(first)) { if (first.face !== undefined) turn = start.turn = facing(first.face, start, 0); if (first.t > 0.05) { here = { x: start.x + Math.sin(turn) * reachOut, z: start.z + Math.cos(turn) * reachOut }; first.place = { x: start.x, z: start.z }; first.way = turn; start.stand = here; } } }
+      { const first = acts.find((a) => a.group === "posture" || a.group === "go"); if (chair(first)) { if (first.face !== undefined) turn = start.turn = facing(first.face, start, 0); Object.assign(start, onSeat(first, start, turn)); here = { x: start.x, z: start.z }; if (first.t > 0.05) { here = { x: start.x + Math.sin(turn) * reachOut, z: start.z + Math.cos(turn) * reachOut }; first.place = { x: start.x, z: start.z }; first.way = turn; start.stand = here; } } }
       const wheel = (t, to) => { const d = near(to - turn); if (Math.abs(d) < 0.12) return t; const long = clamp(Math.abs(d) * 0.42, 0.3, 1.2), a = Math.max(t, free); turns.push({ from: a, to: a + long, a: turn, b: turn + d, x: here.x, z: here.z }); turn += d; free = a + long; return free; };
       acts.forEach((a, n) => {
         const later = (f) => acts.slice(n + 1).find(f), usual = VERBS[a.do][1] || 0;
@@ -209,8 +211,8 @@ export function actors(K) {
           }
           const seat = nextPose(n);
           if (chair(seat)) {       // he stops in front of the chair, not in it
-            const end = to[to.length - 1], was = to.length > 1 ? to[to.length - 2] : [here.x, here.z], back2 = { x: end[0], z: end[1] };
-            seat.place = back2; seat.way = seat.face !== undefined ? facing(seat.face, back2, seat.t) : Math.atan2(was[0] - end[0], was[1] - end[1]);
+            let end = to[to.length - 1], back2 = { x: end[0], z: end[1] }; const was = to.length > 1 ? to[to.length - 2] : [here.x, here.z];
+            seat.place = back2; seat.way = seat.face !== undefined ? facing(seat.face, back2, seat.t) : Math.atan2(was[0] - end[0], was[1] - end[1]); seat.place = back2 = onSeat(seat, back2, seat.way); end = [back2.x, back2.z];
             to = [...to.slice(0, -1), [end[0] + Math.sin(seat.way) * reachOut, end[1] + Math.cos(seat.way) * reachOut]];
           }
           const pts = [[here.x, here.z], ...to.filter((p, i) => i || Math.hypot(p[0] - here.x, p[1] - here.z) > 0.05)];
@@ -231,7 +233,7 @@ export function actors(K) {
         if (chair(a)) { if (a.place) a.start = Math.max(a.t, free, Math.abs(near(a.way - turn)) > 0.12 ? wheel(Math.max(a.t, free), a.way) : 0); seated = a; }
         const held = a.do === "hug" && !four ? whoOf(a.at) : null, low = (acts, t) => acts.filter((b) => b.group === "posture" && b.t <= t + 0.05).pop();
         if (held && !["sit", "kneel", "lie", "sleep"].includes((low(acts, a.t) || {}).do)) {
-          const goal = held.at(a.t + 1), d = Math.hypot(goal.x - here.x, goal.z - here.z), his = (low(held.d.acts, a.t) || {}).do, gap = 0.088 * (who.height + held.height) + (his === "sit" ? 0.15 * held.height : his === "kneel" ? 0.05 * held.height : 0);
+          held.at(a.t); const back = held.d.acts.find((b) => b.do === "hug" && Math.abs(b.t - a.t) < 3), goal = held.at(Math.max(a.t + 1, back && back.start ? back.start + 0.6 : 0)), d = Math.hypot(goal.x - here.x, goal.z - here.z), his = (low(held.d.acts, a.t) || {}).do, gap = 0.088 * (who.height + held.height) + 0.14 * Math.abs(who.height - held.height) + (his === "sit" ? 0.15 * held.height : his === "kneel" ? 0.05 * held.height : 0);
           if (d > gap + 0.04) {
             const from = here, dir = { x: (goal.x - from.x) / d, z: (goal.z - from.z) / d }, length = d - gap, way = Math.atan2(dir.x, dir.z), t0 = Math.abs(near(way - turn)) > 0.4 ? wheel(a.t, way) - 0.1 : Math.max(a.t, free);
             const go = journey({ length, from: t0, to: t0 + Math.max(0.6, length / 1.1), leg, gait: "walk", feet: 2 });
@@ -294,7 +296,7 @@ export function actors(K) {
     const gait = (t) => { const s = walking(t); return s ? { ...s.go.body(t), stance: s.go.stance, jump: s.go.jump } : { ...still, stance: 1, jump: 0 }; };
     /** The actions that count at second t, each with its strength 0 to 1 and its own clock. */
     const now = (t) => { compile(); return acts.filter((a) => a.group !== "go" && a.group !== "turn" && t >= a.start && t <= a.end + 0.01).map((a) => { const long = a.end - a.start, soft = Math.min(a.group === "posture" ? 0.75 : a.group === "mood" ? 0.45 : 0.5, long / 2); return { ...a, w: ramp(t, a.start, a.start + soft) * (a.end > 1e8 ? 1 : 1 - ramp(t, a.end - soft * 0.8, a.end)), u: t - a.start, long }; }); };
-    return { play, base, foot, gait, now, walking, compile, acts, get steps() { compile(); return steps; } };
+    return { renew: () => { ready = false; }, play, base, foot, gait, now, walking, compile, acts, get steps() { compile(); return steps; } };
   }
 
   /** The voice at second t for this character: how far the mouth is open, 0 to 1. */
@@ -731,7 +733,7 @@ export function actors(K) {
   function actor(kind, o = {}) {
     let k = String(kind || "").toLowerCase().trim(); k = ALIAS[k] || k;
     if (!KINDS[k]) throw new Error(`there is no character "${kind}". Known: ${Object.keys(KINDS).join(", ")}`);
-    const hero = new THREE.Group(); scene.add(hero);
+    const hero = new THREE.Group(); hero.userData.someone = true; scene.add(hero);
     const four = KINDS[k] === "beast", who = { kind: k, four, name: o.name || `${k}${cast.length + 1}`, hero, grip: [new THREE.Vector3(), new THREE.Vector3()], headPos: new THREE.Vector3(), seed: cast.length * 1.7 + 0.4, pressed: 0, tempo: o.tempo };
     const made = { robot, person, beast }[KINDS[k]]({ ...o, kind: k }, who), { r, m } = made;
     who.leg = four ? m.leg : m.hip; who.height = four ? m.J.head[1] + m.hs * 0.5 : m.H; who.thigh = four ? 0 : m.l1 * 0.98; who.radius = four ? m.S * 0.62 : m.H * 0.16; who.hips = who.hips || [new THREE.Vector3(m.gap, m.hip, 0), new THREE.Vector3(-m.gap, m.hip, 0)];
@@ -748,11 +750,11 @@ export function actors(K) {
     who.eye = (t) => { const p = who.at(t), y = four ? m.J.head[1] : m.chin + 0.5 * m.hh; p.y += y - who.lowered(t); if (four) { const a = who.facing(t); p.x += Math.sin(a) * m.J.head[2]; p.z += Math.cos(a) * m.J.head[2]; } return p; };
     const pressAll = (t) => { const list = who.d.steps, size = four ? [m.foot * 1.7, m.foot * 2.2] : [0.060 * m.H, 0.155 * m.H]; for (; who.pressed < list.length && list[who.pressed].t <= t; who.pressed++) { const s = list[who.pressed]; if (!SOFT[ground.kind]) continue; press(s.x, s.z, s.turn, size[0], size[1], four); if (s.t >= 0) kick(s, who.leg, s.power); } };
     who.update = (t) => { (four ? poseFour : poseTwo)(who, r, m, t); pressAll(t); for (const h of held) if (h.who === who) h.move(t); };
-    who.hold = (thing, h = {}) => { if (!thing.parent) scene.add(thing); held.push({ who, thing, from: h.t ?? -1, move: (t) => { const from2 = h.t ?? -1, to = h.until ?? 1e9; if (t < from2) return;
+    who.hold = (thing, h = {}) => { if (!thing.parent) scene.add(thing); thing.userData.held = true; held.push({ who, thing, from: h.t ?? -1, move: (t) => { const from2 = h.t ?? -1, to = h.until ?? 1e9; if (t < from2) return;
       if (t > to) { if (held.some((q) => q.thing === thing && q.from >= to - 0.6 && q.from <= t)) return; const u = t - to; thing.position.y = Math.max(ground.y(thing.position.x, thing.position.z) + 0.03, (thing.userData.last ?? thing.position.y) - 4.9 * u * u); return; } const g = who.grip[h.hand === "left" ? 0 : 1]; if (h.both) thing.position.copy(who.grip[0]).add(who.grip[1]).multiplyScalar(0.5); else thing.position.copy(g); if (h.offset) thing.position.add(V(h.offset).applyAxisAngle(UP, hero.rotation.y)); thing.rotation.y = hero.rotation.y + (h.turn || 0); thing.userData.last = thing.position.y; } }); return who; };
     who.cast = true; cast.push(who); travellers.push(who);
     return who;
   }
   const held = [];
-  return { actor, cast };
+  return { actor, cast, settle: () => { for (const c of cast) c.d.renew(); } };
 }

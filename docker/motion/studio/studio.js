@@ -563,12 +563,63 @@ export async function studio(options = {}) {
   // Shots of a story: who is in the picture and how large; the camera works out where to stand
   const SIZES = { wide: [2.5, 0.5, 34], full: [1.42, 0.5, 30], medium: [0.80, 0.70, 28], close: [0.36, 0.90, 24], detail: [0.17, 0.90, 22] };      // height of the picture in heights of the hero, where it looks, lens
   const SIDES = { front: 0, "three quarter": 0.65, "three-quarter": 0.65, left: 1.45, right: -1.45, "back left": 2.4, back: 2.75, "back right": -2.4, "three quarter right": -0.65, "over shoulder": 2.6 };
-  let film = null, seenShot = -1;
+  let film = null, asked = null, seenShot = -1;
+  // The things the page built (benches, tables, walls), without the land, the people and what they hold
+  const ray = new THREE.Raycaster(), solids = () => {
+    const list = [], walk = (o) => { if (!o.visible || o.userData.someone || o.userData.held) return; if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && o.layers.mask === 1 && !(o.material.transparent && o.material.opacity < 0.6) && o.material.side !== THREE.BackSide) list.push(o); o.children.forEach(walk); };
+    scene.updateMatrixWorld(true); walk(scene); return list;
+  };
+  const meets = (from, to, list) => { const d = to.clone().sub(from), far = d.length(); ray.set(from, d.divideScalar(far || 1)); ray.near = 0.02; ray.far = far; const hit = ray.intersectObjects(list, false)[0]; return hit ? hit.distance : Infinity; };
+  /** The middle of the real seat nearest to where somebody was told to sit: { x, z, high }, or null when nothing is there. */
+  const seatNear = (x, z, high, way) => {
+    const list = solids(), sx = Math.sin(way), sz = Math.cos(way), y0 = ground.y(x, z), down = new THREE.Vector3(0, -1, 0); if (!list.length) return null;
+    const top = (a, b) => { ray.set(new THREE.Vector3(x + sx * a + sz * b, y0 + high + 0.3, z + sz * a - sx * b), down); ray.near = 0; ray.far = 0.45; const hit = ray.intersectObjects(list, false)[0]; return hit ? hit.point.y - y0 : null; };
+    let best = null;
+    for (const side of [0, 0.12, -0.12, 0.25, -0.25, 0.4, -0.4, 0.6, -0.6, 0.8, -0.8]) {
+      const runs = []; let run = null;                        // stretches of seat from back to front; slats may have gaps
+      for (let a = -0.7; a <= 0.701; a += 0.035) { const h = top(a, side); if (h === null) continue; if (run && a - run.b < 0.09) { run.b = a; run.h.push(h); } else runs.push(run = { a, b: a, h: [h] }); }
+      for (const r of runs) {
+        if (r.b - r.a < 0.18) continue; const deep = Math.min(r.b - r.a, 0.55), mid = r.b - deep / 2, half = top(mid, side + 0.16) === null || top(mid, side - 0.16) === null;
+        const cost = Math.abs(mid) + Math.abs(side) + (half ? 0.3 : 0); if (!best || cost < best.cost) best = { cost, x: x + sx * mid + sz * side, z: z + sz * mid - sx * side, high: r.h.sort((p, q) => p - q)[r.h.length >> 1] };
+      }
+    }
+    return best;
+  };
+  /** How much of the people of a shot is hidden, 0 to 1: by a thing, or by somebody who stands in front. */
+  const hidden = (s, people, list) => {
+    let lost = 0, all = 0; const right = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    for (const t of [s.t + 0.1, (s.t + s.end) / 2, s.end - 0.1]) {
+      const { from, look, fov } = framed(s, t), away = from.distanceTo(look), half = Math.tan(fov * Math.PI / 360) * away; right.copy(look).sub(from).normalize().cross(up);
+      for (const w of people) {
+        const p = w.at(t), tall = w.height || w.leg * 2.2, low = w.lowered ? w.lowered(t) : 0, eye = w.eye ? w.eye(t) : p.clone().setY(p.y + tall * 0.9);
+        for (const [q, weight] of [[eye, 2], [p.clone().setY(p.y + Math.max(0.15, tall * 0.62 - low)), 1]]) {
+          all += weight; const dx = q.x - from.x, dz = q.z - from.z, long = Math.hypot(dx, dz) || 1;
+          const behind = cast.cast.some((o) => { if (o === w) return false; const b = o.at(t), along = ((b.x - from.x) * dx + (b.z - from.z) * dz) / long; if (along < 0.1 || along > long - 0.08) return false; const off = Math.abs((b.x - from.x) * dz - (b.z - from.z) * dx) / long, y = from.y + (q.y - from.y) * along / long; return off < (o.radius || 0.25) * 1.05 && y < b.y + (o.height || o.leg * 2.2) - (o.lowered ? o.lowered(t) : 0); });
+          if (behind || meets(from, q, list) < from.distanceTo(q) - 0.25) lost += weight;
+        }
+      }
+      for (const [a, b] of [[-0.6, 0], [0.6, 0], [0, -0.5], [0, 0.5]]) { all += 0.5; if (meets(from, look.clone().addScaledVector(right, a * half * camera.aspect).addScaledVector(up, b * half), list) < away * 0.55) lost += 0.5; }      // something right before the lens
+    }
+    return lost / all;
+  };
+  /** Where a shot shows its people: the side that was asked for, or the nearest one from which nothing hides them. */
+  const clearView = (s, people, list) => {
+    if (!people.length || s.clear === false) return s; let best = null;
+    for (const near2 of [1, 0.6]) {
+      for (const d of [0, 0.35, -0.35, 0.7, -0.7, 1.1, -1.1, 1.6, -1.6, 2.2, -2.2, Math.PI]) {
+        const q = { ...s, turn: s.turn + d, range: s.range * near2 }, lost = hidden(q, people, list), cost = lost * 4 + Math.abs(d) * 0.3 + (1 - near2);
+        if (!d && near2 === 1 && lost < 0.15) return s; if (!best || cost < best.cost) best = { cost, q, lost };
+      }
+      if (best.lost < 0.25) break;
+    }
+    return best.q;
+  };
   /**
    * [{ t, on: actor | [actors] | [x,y,z], size: "wide"|"full"|"medium"|"close"|"detail", side: "front"|"three quarter"|"left"|"right"|"back"| angle,
    *    height: "eye"|"low"|"high"| metres, move: "push"|"pull"|"orbit"|"rise"|"still", fov, blend: seconds }]: a cut at every t.
    */
   const shots = (list) => {
+    asked = list; const things = solids();
     film = list.map((s) => ({ ...s, t: Number(s.t) || 0 })).sort((a, b) => a.t - b.t).map((s, i, all) => {
       const end = all[i + 1] ? all[i + 1].t : s.t + Math.max(3, window.__studioSeconds ? window.__studioSeconds - s.t : 5), middle = (s.t + end) / 2;
       const who = (Array.isArray(s.on) && !(typeof s.on[0] === "number") ? s.on : [s.on]).filter(Boolean).map((w) => (typeof w === "string" ? travellers.find((x) => x.name === w) || cast.cast.find((x) => x.name === w) : w)).filter(Boolean);
@@ -589,7 +640,7 @@ export async function studio(options = {}) {
       }
       const at0 = aim(s.t), gone = at0.distanceTo(aim(end)), rides = s.follow ?? gone > range * 0.35;
       const h = s.height === "low" ? -0.32 * tall * Math.min(share, 1) - 0.10 * tall : s.height === "high" ? 0.75 * tall * Math.max(share, 0.6) : typeof s.height === "number" ? null : 0.06 * tall * share + (share > 2 ? 0.25 * tall : 0) - (share < 0.5 && people.length === 1 && people[0].bowed ? people[0].bowed(middle) * range * 0.7 : 0);
-      return { ...s, end, aim, range, turn, fov, h, rides, at0, atm: aim(middle), key: `${i}` };
+      return clearView({ ...s, end, aim, range, turn, fov, h, rides, at0, atm: aim(middle), key: `${i}` }, people, things);
     });
     seenShot = -1;
     return film;
@@ -803,6 +854,7 @@ export async function studio(options = {}) {
     // A forest has trees all round, also when the page placed only the one its story needs
     if (ground.kind === "forest" && woods.every((w) => w.asked.at && w.asked.forest !== false)) trees({ ...(woods[0] || {}).asked, at: undefined });
     scene.traverse((o) => { if (o.isLight) o.layers.enable(LAND); });
+    cast.settle(); if (asked) shots(asked);             // now that every chair and wall stands
     window.__studioStarted = true; if (film) window.__studioShots = film.map((s) => (s.t + Math.min(s.end, window.__studioSeconds || s.end)) / 2);
     const from = performance.now();
     const tick = () => {
@@ -816,7 +868,7 @@ export async function studio(options = {}) {
     tick();
   }
 
-  const cast = actors({ furs, scene, camera, mat, physical, ground, time, lit, grain, press, kick, openPrints, again, contacts, SOFT, ways, clearWay, travellers, add, sphere, box, eye, worn, rounded });
+  const cast = actors({ furs, scene, camera, mat, physical, ground, time, lit, grain, press, kick, openPrints, again, contacts, SOFT, ways, clearWay, travellers, add, sphere, box, eye, worn, rounded, seatNear });
   return { actor: cast.actor, film: shots, fade, line, lineEnd, voice: spoken, seconds: window.__studioSeconds || 0, worn, THREE, scene, camera, renderer, sun, mat, look, main, grain, add, sphere, capsule, box, eye, fur, land, grass, trees, rocks, motes, travel, follow, shot, start, draw,
     groundY: (x, z) => ground.y(x, z), focus: (v) => focusAt.copy(v.isObject3D ? v.getWorldPosition(new THREE.Vector3()) : V(v)), onFrame: (f) => ticks.push(f) };
 }

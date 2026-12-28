@@ -307,3 +307,24 @@ def test_a_story_gives_way_to_a_video_somebody_waits_for():
     assert 'render(await _browser(app, "calm"), job), LATER_TIMEOUT)' in later
     assert later.count('_browser(app, "calm")') == 1                          # and only the story
     assert "exec nice -n 15" in docker and "calm-shell" in docker and 'parent / "calm-shell"' in render
+
+
+def test_who_sits_is_put_on_the_seat_that_was_built():
+    """2026-12-28, live: the model guessed the middle of the bench 30 cm wrong and the grandfather sat on air."""
+    kit = (FOLDER / "studio.js").read_text()
+    assert "const seatNear = (x, z, high, way)" in kit and "rounded, seatNear }" in kit
+    assert ACTORS.count("onSeat(") == 2 and "a.seat = q.high" in ACTORS         # from the start, and after a walk
+    start = kit[kit.index("  function start(frame)"):]
+    assert start.index("cast.settle()") < start.index("shots(asked)") < start.index("const tick = ")    # once everything is built
+
+
+def test_the_camera_moves_when_somebody_is_hidden():
+    """The same story: a shot of the bench's back, and one of a hug with the child behind the grandfather."""
+    kit = (FOLDER / "studio.js").read_text()
+    assert "return clearView({ ...s, end, aim" in kit
+    view = kit[kit.index("  const clearView = "):kit.index("  const shots = ")]
+    assert "if (!d && near2 === 1 && lost < 0.15) return s" in view              # the side that was asked for comes first
+
+
+def test_two_who_hug_do_not_step_into_each_other():
+    assert "back && back.start ? back.start + 0.6 : 0" in ACTORS and "0.14 * Math.abs(who.height - held.height)" in ACTORS
