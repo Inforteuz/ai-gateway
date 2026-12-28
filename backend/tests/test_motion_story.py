@@ -340,3 +340,14 @@ def test_whoever_stands_before_the_chair_makes_room():
 def test_the_second_copy_of_a_given_thing_is_not_lying_about():
     """A flower that changes hands is often built twice: the other one stood in the path from the first second."""
     assert "if (thing.userData.loose) thing.visible = held.some(" in ACTORS
+
+
+def test_sitting_that_ends_by_itself_is_a_rise_too():
+    """Live: `sit` with `until` and no `stand` was reckoned after everything else, so he rose into the child he hugged."""
+    loop = ACTORS[ACTORS.index("      acts.forEach((a, n) => {"):]
+    assert loop.index("a.t >= seated.end - 0.5) rise(seated.end - 0.25)") < loop.index('if (a.group === "go")')
+    assert "!(b.risen && b.end - 1 <= t)" in ACTORS
+
+
+def test_two_put_into_each_other_step_apart_before_they_hug():
+    assert "else if (d < gap - 0.06) {" in ACTORS and "goal.x + away.x * gap - here.x" in ACTORS

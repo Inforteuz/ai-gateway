@@ -198,7 +198,7 @@ export function actors(K) {
       const onSeat = (a, p, way) => { a.told = a.told ?? Number(a.seat ?? a.on); const q = seatNear(p.x, p.z, a.told, way); if (!q) return p; a.seat = q.high; return { x: q.x, z: q.z }; };
       const step = (t, dx, dz) => { shifts.push({ from: t, to: t + 0.55, dx, dz }); turns.push({ from: t, to: t + 0.5, a: turn, b: turn, x: here.x, z: here.z }); here = { x: here.x + dx, z: here.z + dz }; };
       const makeRoom = (t) => { for (const r of Object.values(rooms)) if (!r.done && r.t <= t) { r.done = true; step(Math.max(r.t, free), r.x - here.x, r.z - here.z); } };
-      for (const r of Object.values(rooms)) r.done = false;
+      for (const r of Object.values(rooms)) r.done = false; for (const a of acts) a.risen = false;
       const rise = (t) => { if (!seated) return; const t0 = Math.max(t, free), dx = Math.sin(turn) * reachOut, dz = Math.cos(turn) * reachOut; seated.end = t0 + 0.9; seated.risen = true; shifts.push({ from: t0 + 0.3, to: t0 + 0.9, dx, dz }); here = { x: here.x + dx, z: here.z + dz }; free = t0 + 0.9; seated = null;
         for (const c of cast) if (c !== who && !c.four) {       // whoever stands right before the seat steps back for him
           const p = c.at(free), was = { x: here.x - dx, z: here.z - dz }, gap = near2(who, c) + 0.02; let ax = p.x - was.x, az = p.z - was.z; const far = Math.hypot(ax, az) || 1;
@@ -211,6 +211,7 @@ export function actors(K) {
       { const first = acts.find((a) => a.group === "posture" || a.group === "go"); if (chair(first)) { if (first.face !== undefined) turn = start.turn = facing(first.face, start, 0); Object.assign(start, onSeat(first, start, turn)); here = { x: start.x, z: start.z }; if (first.t > 0.05) { here = { x: start.x + Math.sin(turn) * reachOut, z: start.z + Math.cos(turn) * reachOut }; first.place = { x: start.x, z: start.z }; first.way = turn; start.stand = here; } } }
       const wheel = (t, to) => { const d = near(to - turn); if (Math.abs(d) < 0.12) return t; const long = clamp(Math.abs(d) * 0.42, 0.3, 1.2), a = Math.max(t, free); turns.push({ from: a, to: a + long, a: turn, b: turn + d, x: here.x, z: here.z }); turn += d; free = a + long; return free; };
       acts.forEach((a, n) => {
+        if (seated && seated !== a && seated.end < 1e8 && a.t >= seated.end - 0.5) rise(seated.end - 0.25);      // `until` ends the sitting as well as `stand`
         makeRoom(a.t + 0.6);
         const later = (f) => acts.slice(n + 1).find(f), usual = VERBS[a.do][1] || 0;
         if (seated && (["go", "jump", "dance"].includes(a.group) || (a.group === "posture" && !chair(a)))) rise(a.t);
@@ -244,7 +245,7 @@ export function actors(K) {
         }
         a.start = a.t;
         if (chair(a)) { if (a.place) a.start = Math.max(a.t, free, Math.abs(near(a.way - turn)) > 0.12 ? wheel(Math.max(a.t, free), a.way) : 0); seated = a; }
-        const held = a.do === "hug" && !four ? whoOf(a.at) : null, low = (acts, t) => acts.filter((b) => b.group === "posture" && b.t <= t + 0.05).pop();
+        const held = a.do === "hug" && !four ? whoOf(a.at) : null, low = (acts, t) => acts.filter((b) => b.group === "posture" && b.t <= t + 0.05 && !(b.risen && b.end - 1 <= t)).pop();
         if (held && !["sit", "kneel", "lie", "sleep"].includes((low(acts, a.t) || {}).do)) {
           held.at(a.t); const back = held.d.acts.find((b) => b.do === "hug" && Math.abs(b.t - a.t) < 3), goal = held.at(Math.max(a.t + 1, back && back.start ? back.start + 0.6 : 0)), d = Math.hypot(goal.x - here.x, goal.z - here.z), his = (low(held.d.acts, a.t) || {}).do, gap = near2(who, held) + (his === "sit" ? 0.15 * held.height : his === "kneel" ? 0.05 * held.height : 0);
           if (d > gap + 0.04) {
@@ -252,6 +253,9 @@ export function actors(K) {
             const go = journey({ length, from: t0, to: t0 + Math.max(0.6, length / 1.1), leg, gait: "walk", feet: 2 });
             segments.push({ from: t0, to: go.to, go, at: (q) => ({ x: from.x + dir.x * q, z: from.z + dir.z * q, turn: way }), first: turn });
             here = { x: from.x + dir.x * length, z: from.z + dir.z * length }; turn = way; free = go.to; a.start = Math.max(a.t, go.to - 0.55);
+          } else if (d < gap - 0.06) {      // the script put them into each other: a step back, to where he can be held
+            const f = held.facing(a.t), away = d > 0.2 ? { x: (here.x - goal.x) / d, z: (here.z - goal.z) / d } : { x: Math.sin(f), z: Math.cos(f) }, t0 = Math.max(a.t, free);
+            step(t0, goal.x + away.x * gap - here.x, goal.z + away.z * gap - here.z); wheel(t0 + 0.2, Math.atan2(-away.x, -away.z)); a.start = t0 + 0.3;
           }
         }
         if (a.group === "turn") { a.end = wheel(a.t, facing(a.at ?? a.to ?? 0, here, a.t)); return; }
