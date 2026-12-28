@@ -351,3 +351,67 @@ def test_sitting_that_ends_by_itself_is_a_rise_too():
 
 def test_two_put_into_each_other_step_apart_before_they_hug():
     assert "else if (d < gap - 0.06) {" in ACTORS and "goal.x + away.x * gap - here.x" in ACTORS
+
+
+# --- the check before and after drawing (2026-12-28, owner: "kadrma-kadr tekshirsin va fizik jihatdan ham to'g'ri yasalganini tekshirsin")
+def _grey(r, k):
+    return bytes((x * 7 + y * 5 + k) % 200 for y in range(r.WALK_H) for x in range(r.WALK_W))
+
+
+def test_every_drawn_frame_is_looked_at():
+    r = _renderer()
+    black, clip = bytes(r.WALK_W * r.WALK_H), [_grey(r, k // 4) for k in range(96)]
+    assert r.walk(clip, 24, True) == ([], "")
+    flash = [*clip]
+    flash[30], flash[50], flash[51] = black, black, black
+    assert r.walk(flash, 24, True)[0] == [(30, 30), (50, 51)]              # one frame, and two
+    other = [bytes(255 - v for v in f) for f in clip]
+    assert r.walk(clip[:40] + other[40:], 24, True) == ([], "")            # a cut is no flash
+    assert "empty for 1.7 s from 1.2 s" in r.walk(clip[:30] + [black] * 40 + clip[70:], 24, True)[1]
+    assert r.walk([black] * 12 + clip[12:84] + [black] * 12, 24, True) == ([], "")      # a fade in and out
+    assert "stands still" in r.walk(clip[:10] + [clip[10]] * 60, 24, True)[1]
+    assert r.walk(clip[:10] + [clip[10]] * 60, 24, False)[1] == ""         # a title card may
+    assert r.walk([], 24, True) == ([], "") and r.walk(clip[:1], 24, True) == ([], "")
+
+
+def test_the_worst_physical_faults_are_told_together():
+    r = _renderer()
+    assert r.physics(None) == r.physics({"faults": []}) == r.physics({"faults": [None, {"t": 1}]}) == ""
+    told = r.physics({"frames": 9, "faults": [{"t": i, "text": f"fault {i}"} for i in range(6)]})
+    assert told.startswith("the scene is not physically right: fault 0; fault 1") and "fault 4" not in told and "2 more" in told
+
+
+def test_a_known_fault_is_drawn_only_on_the_last_try_and_then_told(monkeypatch):
+    r = _renderer()
+
+    async def look(browser, job):
+        if not job["accept_picture"]:
+            raise r.RenderError(422, "bad_picture", "Two people inside each other.", [])
+        return "two people inside each other"
+
+    async def draw(browser, job):
+        return b"clip", [], "none", "1x1", ""
+    monkeypatch.setattr(r, "look_ahead", look)
+    monkeypatch.setattr(r, "_draw", draw)
+    job = {"html": f'import "{r.STUDIO_URL}studio.js"', "accept_picture": False, "later": None}
+    with pytest.raises(r.RenderError):
+        asyncio.run(r.render(None, job))
+    assert asyncio.run(r.render(None, {**job, "accept_picture": True}))[4] == "two people inside each other"
+    assert asyncio.run(r.render(None, {**job, "html": "<p>title</p>"}))[4] == ""
+
+    async def slow(browser, job):
+        raise asyncio.TimeoutError
+    monkeypatch.setattr(r, "look_ahead", slow)                             # the check never costs the last try its clip
+    assert asyncio.run(r.render(None, {**job, "accept_picture": True}))[4] == ""
+
+
+def test_the_audit_is_part_of_the_kit():
+    audit, studio = (FOLDER / "audit.js").read_text(), (FOLDER / "studio.js").read_text()
+    assert "window.__studioAudit = (seconds, fps) => audit(" in studio
+    for fault in ("inside each other", "sits on nothing", "goes through", "above the ground", "between their hands", "outside the picture"):
+        assert fault in audit
+
+
+def test_who_sits_is_met_from_the_front_and_keeps_his_legs_before_the_seat():
+    """Found by the audit in a scene that looked right to the eye: the boy stood inside the bench of the one he ran to."""
+    assert "who sits is met from the front, not in his bench" in ACTORS and "seated.side + clamp(" in ACTORS

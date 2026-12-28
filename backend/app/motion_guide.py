@@ -86,7 +86,7 @@ A cut at every `t`. `on`: an actor, [actor, actor] or [x,y,z]. size: "wide" (the
 2. Whoever acts on somebody has `at`, and stands close enough to touch when they touch.
 3. The voiceover has the narrator and every spoken line; footsteps are `on` each one who walks; one `ambience` for the place; a sound for each thing that happens. Music soft or none.
 4. Two or three main colours, muted natural tones, not pure #f00 or #0f0.
-The page is looked at in every shot before it is recorded; a mistake or somebody outside the picture comes back as an error that says what is wrong: fix that and call again.
+The page is checked before it is recorded: a picture of every shot, and the physics of every frame. Somebody outside the picture, two people inside each other, legs in a bench, a seat that is not there, a body through a wall, a thing that flies between hands or jumps: each comes back as an error that says who, when and what to change. Fix all of them and call again. Give the things you build a name (mesh.name = "bench"): the error then names them.
 
 ## Limits
 Always 24 fps, at most 24 seconds and 5 characters, of them 3 with fur. A second of video takes about half a minute to draw, so a video over 7 seconds is answered at once with a link where it appears. The kit makes stylised, film-like 3D. What must look filmed with a real camera belongs to generate_video."""

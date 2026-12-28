@@ -10,6 +10,7 @@ import { RoundedBoxGeometry } from "https://studio.local/RoundedBoxGeometry.js";
 import { mergeGeometries } from "https://studio.local/BufferGeometryUtils.js";
 import { journey } from "https://studio.local/gait.js";
 import { actors } from "https://studio.local/actors.js";
+import { audit } from "https://studio.local/audit.js";
 
 export { THREE, RoundedBoxGeometry, mergeGeometries };
 
@@ -565,8 +566,8 @@ export async function studio(options = {}) {
   const SIDES = { front: 0, "three quarter": 0.65, "three-quarter": 0.65, left: 1.45, right: -1.45, "back left": 2.4, back: 2.75, "back right": -2.4, "three quarter right": -0.65, "over shoulder": 2.6 };
   let film = null, asked = null, seenShot = -1;
   // The things the page built (benches, tables, walls), without the land, the people and what they hold
-  const ray = new THREE.Raycaster(), solids = () => {
-    const list = [], walk = (o) => { if (!o.visible || o.userData.someone || o.userData.held) return; if (o.isMesh && !o.isInstancedMesh && !o.isSkinnedMesh && o.layers.mask === 1 && !(o.material.transparent && o.material.opacity < 0.6) && o.material.side !== THREE.BackSide) list.push(o); o.children.forEach(walk); };
+  const ray = new THREE.Raycaster(), solids = (many) => {
+    const list = [], walk = (o) => { if (!o.visible || o.userData.someone || o.userData.held) return; if (o.isMesh && (many || !o.isInstancedMesh) && !o.isSkinnedMesh && o.layers.mask === 1 && !(o.material.transparent && o.material.opacity < 0.6) && o.material.side !== THREE.BackSide) list.push(o); o.children.forEach(walk); };
     scene.updateMatrixWorld(true); walk(scene); return list;
   };
   const meets = (from, to, list) => { const d = to.clone().sub(from), far = d.length(); ray.set(from, d.divideScalar(far || 1)); ray.near = 0.02; ray.far = far; const hit = ray.intersectObjects(list, false)[0]; return hit ? hit.distance : Infinity; };
@@ -746,8 +747,8 @@ export async function studio(options = {}) {
         if (s.t >= 0) kick(s, leg, go.jump ? 1.25 : 0.8);
       }
     };
-    const who = { name, from: go.from, to: go.to, at: (t) => { const { p } = at(go.dist(t)); p.y = ground.y(p.x, p.z); return p; }, facing: (t) => at(go.dist(t)).turn, landings: steps, hips: hips.length, hero, leg, update, pressed: 0 };
-    travellers.push(who); update(0);
+    const who = { name, from: go.from, to: go.to, at: (t) => { const { p } = at(go.dist(t)); p.y = ground.y(p.x, p.z); return p; }, facing: (t) => at(go.dist(t)).turn, landings: steps, hips: hips.length, hero, leg, update, pressed: 0, jumps: !!go.jump };
+    hero.userData.someone = true; travellers.push(who); update(0);
     return who;
   }
   /** No stone lies where somebody walks. */
@@ -858,12 +859,15 @@ export async function studio(options = {}) {
     scene.traverse((o) => { if (o.isLight) o.layers.enable(LAND); });
     cast.settle(); if (asked) shots(asked);             // now that every chair and wall stands
     window.__studioStarted = true; if (film) window.__studioShots = film.map((s) => (s.t + Math.min(s.end, window.__studioSeconds || s.end)) / 2);
+    const play = (t) => { time.value = t; move(t); for (const w of travellers) w.update(t); move(t); if (frame) frame(t); for (const f of ticks) f(t); };
+    // Asked once by the renderer, on a page that is thrown away afterwards: every frame is played, none is drawn
+    window.__studioAudit = (seconds, fps) => audit({ THREE, scene, camera, ground, cast: cast.cast, travellers, held: cast.held, solids, film, step: play, seconds, fps, shotSees: (s) => hidden(s, (Array.isArray(s.on) ? s.on : [s.on]).map((w) => (typeof w === "string" ? travellers.find((x) => x.name === w) : w)).filter((w) => w && w.hero && w.eye), solids()) });
     const from = performance.now();
     const tick = () => {
       requestAnimationFrame(tick);
       if (window.__motionSkip) return;                    // only the picture that is recorded is worth drawing
       const t = Math.max(0, performance.now() - from) / 1000;
-      time.value = t; move(t); for (const w of travellers) w.update(t); move(t); if (frame) frame(t); for (const f of ticks) f(t); throwDebris(t);
+      play(t); throwDebris(t);
       const end = window.__studioSeconds; grade.uniforms.fade.value = (dark.in ? ramp(t, -0.02, dark.in) : 1) * (dark.out && end ? 1 - ramp(t, end - dark.out, end - 0.04) : 1);
       draw();
     };

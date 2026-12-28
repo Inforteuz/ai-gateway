@@ -386,6 +386,8 @@ def judge(pictures: list[bytes], kit: bool, whole: bool = True) -> str:
     return ""
 
 
+ENCODE = ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "16M", "-bufsize", "32M",
+          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart"]
 HIDDEN = 40
 _SMALL = f"scale={LOOK_W}:{LOOK_H}:flags=area,format=rgb24"
 
@@ -395,13 +397,82 @@ def _cut(raw: bytes) -> list[bytes]:
     return [raw[i:i + size] for i in range(0, len(raw) - size + 1, size)]
 
 
-async def look_at(clip: str, seconds: float, kit: bool) -> str:
-    """judge() on eight pictures of a finished clip. Never fails the clip by itself."""
+WALK_W, WALK_H = 32, 18
+
+
+def walk(frames: list[bytes], fps: float, kit: bool) -> tuple[list[tuple[int, int]], str]:
+    """Every frame of a clip as a small grey picture: the flashes (first and last frame of each, one or two frames unlike
+    those around them, which are alike) and what else is wrong, in words. A cut is no flash: after it nothing comes back."""
+    def apart(a: bytes, b: bytes) -> float:
+        return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+    flashes, i = [], 1
+    while i < len(frames) - 1:
+        if apart(frames[i], frames[i - 1]) > FLASH:
+            for n in (1, 2):
+                if i + n < len(frames) and apart(frames[i + n], frames[i - 1]) < FLASH / 4 and apart(frames[i + n - 1], frames[i + n]) > FLASH:
+                    flashes.append((i, i + n - 1))
+                    i += n
+                    break
+        i += 1
+    blank = still = longest = held = 0
+    where = 0
+    for k, f in enumerate(frames):
+        blank = blank + 1 if _spread(list(f)) <= 3 else 0
+        if blank > longest and k + 1 < len(frames) - fps * 0.5 and k - blank >= fps * 0.5:      # a fade in or out is no fault
+            longest, where = blank, k + 1 - blank
+        still = still + 1 if k and f == frames[k - 1] else 0
+        held = max(held, still)
+    if longest > fps * 0.7:
+        return flashes, f"the picture is empty for {longest / fps:.1f} s from {where / fps:.1f} s on"
+    if kit and held > fps * 2:
+        return flashes, f"the picture stands still for {held / fps:.1f} s"
+    return flashes, ""
+
+
+FLASH = 24.0                     # mean difference of two grey pictures, of 255
+
+
+async def look_at(clip: str, seconds: float, kit: bool, fps: float) -> str:
+    """judge() on eight pictures of a finished clip and walk() on all of them. Never fails the clip by itself; a flash of
+    a frame or two is mended in it."""
+    async def small(vf: str) -> bytes:
+        return (await _ffmpeg(["-loglevel", "error", "-i", clip, "-vf", vf, "-f", "rawvideo", "-"], 60))[1]
+
     try:
-        _, raw, _ = await _ffmpeg(["-loglevel", "error", "-i", clip, "-vf", f"fps={8 / seconds:.4f},{_SMALL}", "-f", "rawvideo", "-"], 30)
+        raw, grey = await asyncio.gather(small(f"fps={8 / seconds:.4f},{_SMALL}"),
+                                         small(f"scale={WALK_W}:{WALK_H}:flags=area,format=gray"))
     except asyncio.TimeoutError:
         return ""
-    return judge(_cut(raw), kit)
+    size = WALK_W * WALK_H
+    frames = [grey[i:i + size] for i in range(0, len(grey) - size + 1, size)]
+    flashes, wrong = await asyncio.to_thread(walk, frames, fps, kit)
+    if 0 < len(flashes) <= MAX_FLASHES:
+        await _mend(clip, flashes)
+    if flashes:
+        log.warning("%d flashes in %d frames: %s", len(flashes), len(frames), flashes[:MAX_FLASHES])
+    return judge(_cut(raw), kit) or wrong
+
+
+MAX_FLASHES = 6                  # more than that is meant: a storm, a strobe
+
+
+async def _mend(clip: str, flashes: list[tuple[int, int]]) -> None:
+    """Each flash is replaced by the frame before it. The clip stays as it was when that does not work."""
+    chain, last = "", "0:v"
+    for n, (a, b) in enumerate(flashes):
+        chain += f"[{last}]split[a{n}][b{n}];[a{n}][b{n}]freezeframes=first={a}:last={b}:replace={a - 1}[v{n}];"
+        last = f"v{n}"
+    out = clip + ".mended.mp4"
+    try:
+        code, _, err = await _ffmpeg(["-loglevel", "error", "-y", "-i", clip, "-filter_complex", chain.rstrip(";"), "-map", f"[{last}]",
+                                      *ENCODE, "-an", out], 120)
+    except asyncio.TimeoutError:
+        return
+    if code == 0 and os.path.getsize(out) > 0:
+        os.replace(out, clip)
+    else:
+        log.warning("a flash could not be mended: %s", (err or b"")[:200])
 
 
 def lost(seen: list[tuple[float, list]]) -> str:
@@ -419,8 +490,23 @@ def lost(seen: list[tuple[float, list]]) -> str:
     return ""
 
 
-async def look_ahead(browser, job: dict) -> None:
-    """Three quick, small pictures of a 3D page before the minutes it takes to record: a broken scene goes back at once."""
+LOOK_TIMEOUT = 150.0
+AUDIT_TIMEOUT = 60.0
+MAX_FAULTS = 4                   # told at once: the page's author mends them together, not one a try
+
+
+def physics(found: dict | None) -> str:
+    """What studio/audit.js measured on every frame, the worst first, in words for the page's author."""
+    texts = [str(f.get("text"))[:260] for f in (found or {}).get("faults") or [] if isinstance(f, dict) and f.get("text")]
+    if not texts:
+        return ""
+    more = f"; and {len(texts) - MAX_FAULTS} more like these" if len(texts) > MAX_FAULTS else ""
+    return "the scene is not physically right: " + "; ".join(texts[:MAX_FAULTS]) + more
+
+
+async def look_ahead(browser, job: dict) -> str:
+    """Quick, small pictures of a 3D page and the physics of all its frames, before the minutes it takes to record: a broken
+    scene goes back at once. With `accept_picture` (the author has no more tries) what is wrong is returned instead."""
     console: list[str] = []
     context = await _open(browser, job, 1, 0.45, console)
     try:
@@ -439,22 +525,51 @@ async def look_ahead(browser, job: dict) -> None:
             await page.evaluate(_SEEK, t)
             pictures.append(await page.screenshot(type="jpeg", quality=80, animations="allow", caret="hide"))
             seen.append((t / 1000, await page.evaluate("window.__studioCheck ? window.__studioCheck() : []")))
+        # Then every frame of the clip is played without being drawn, and bodies are measured (studio/audit.js)
+        began = time.monotonic()
+        try:
+            found = await asyncio.wait_for(page.evaluate(
+                "([s, f]) => { window.__motionSkip = true; return window.__studioAudit ? window.__studioAudit(s, f) : null }",
+                [job["seconds"], min(job["fps"], 30)]), AUDIT_TIMEOUT)
+        except (PlaywrightError, asyncio.TimeoutError) as e:      # the check must never cost a good clip
+            log.warning("the physics check did not finish: %s", (str(e).splitlines() or [type(e).__name__])[0][:200])
+            found = None
+        if found:
+            log.info("physics of %d frames in %.1fs: %d faults", found["frames"], time.monotonic() - began, len(found["faults"]))
     finally:
         await context.close()
     code, raw, _ = await _ffmpeg(["-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-", "-vf", _SMALL, "-f", "rawvideo", "-"],
                                  20, b"".join(pictures))
     broken = [c for c in console if "ERR_BLOCKED" not in c]
     wrong = (judge(_cut(raw), True, whole=False) if code == 0 else "") or lost(seen)
+    wrong = wrong or physics(found)
     if not started:
         wrong = f"the page stopped before s.start(): {broken[0] if broken else 'nothing was drawn'}"
-    if wrong:
+    if wrong and not job["accept_picture"]:
         raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
+    return wrong
+
+
+async def _looked(browser, job: dict) -> str:
+    """look_ahead() for a story. When its picture is taken as it is, a check that does not finish stops nothing."""
+    if STUDIO_URL not in job["html"]:
+        return ""
+    try:
+        return await asyncio.wait_for(look_ahead(browser, job), LOOK_TIMEOUT) or ""
+    except (PlaywrightError, RenderError, asyncio.TimeoutError):
+        if not job["accept_picture"]:
+            raise
+        return ""
 
 
 async def render(browser, job: dict) -> tuple[bytes, list[str], str, str, str]:
     """The clip's bytes, the page's console errors, how its sound went, its size, and what looks wrong in it."""
-    if STUDIO_URL in job["html"] and not job["accept_picture"] and not job["later"]:
-        await look_ahead(browser, job)
+    known = "" if job["later"] else await _looked(browser, job)
+    clip = await _draw(browser, job)
+    return *clip[:4], clip[4] or known
+
+
+async def _draw(browser, job: dict) -> tuple[bytes, list[str], str, str, str]:
     if max(job["width"], job["height"]) * SHARP <= MAX_SIDE:
         try:
             return await record(browser, job, SHARP)
@@ -514,9 +629,7 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
             ffmpeg = await asyncio.create_subprocess_exec(
                 FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", str(job["fps"]),
                 "-c:v", "mjpeg", "-i", "-", "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-maxrate", "16M", "-bufsize", "32M",
-                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-                 "-movflags", "+faststart", "-an", out,
+                *ENCODE, "-an", out,
                 stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
             stdin, stderr = ffmpeg.stdin, ffmpeg.stderr
             assert stdin is not None and stderr is not None
@@ -552,7 +665,7 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
                 raise
             if code != 0:
                 raise RenderError(500, "encode_failed", f"ffmpeg failed: {err.decode(errors='replace')[:200]}", console)
-            wrong = await look_at(out, job["frames"] / job["fps"], STUDIO_URL in job["html"])
+            wrong = await look_at(out, job["frames"] / job["fps"], STUDIO_URL in job["html"], job["fps"])
             if wrong and not job["accept_picture"] and not job["later"]:
                 raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
             sound = "none"
@@ -596,7 +709,7 @@ async def _later(app, job: dict) -> None:
 def _clip(job: dict, clip: bytes, console: list[str], sound: str, size: str, wrong: str) -> web.Response:
     return web.Response(body=clip, content_type="video/mp4",
                         headers={"X-Frames": str(job["frames"]), "X-Size": size, "X-Console-Errors": json.dumps(console)[:2000],
-                                 "X-Audio": sound, "X-Picture": json.dumps(wrong[:300])})
+                                 "X-Audio": sound, "X-Picture": json.dumps(wrong[:900])})
 
 
 async def handle_later(request: web.Request) -> web.Response:
@@ -634,14 +747,15 @@ async def handle_render(request: web.Request) -> web.Response:
                 return web.json_response({"id": job["later"]}, status=202)
             if len(queued) >= MAX_WAITING:
                 raise RenderError(503, "busy", "The renderer is busy. Try again in a few minutes.")
-            if STUDIO_URL in job["html"] and not job["accept_picture"]:
+            wrong = ""
+            if STUDIO_URL in job["html"]:
                 async with app["looks"]:
-                    await asyncio.wait_for(look_ahead(await _browser(app), job), 150)
+                    wrong = await _looked(await _browser(app), job)
             app["later"][job["later"]] = job
             job["state"], job["task"] = "waiting", asyncio.create_task(_later(app, job))
             ahead = sum(j["frames"] - j.get("done", 0) for j in app["later"].values() if j is not job and not j.get("ended"))   # counted now: another may have joined during the look
             log.info("a later render of %d frames, %d frames before it, looked at in %.1fs", job["frames"], ahead, time.monotonic() - t0)
-            return web.json_response({"id": job["later"], "ahead": ahead}, status=202)
+            return web.json_response({"id": job["later"], "ahead": ahead, **({"wrong": wrong[:900]} if wrong else {})}, status=202)
         if app["waiting"] >= MAX_WAITING:
             raise RenderError(503, "busy", "The renderer is busy. Try again in a minute.")
         app["waiting"] += 1

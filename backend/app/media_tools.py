@@ -593,9 +593,12 @@ async def caretaker(app) -> None:
 async def _wait_or_link(state, job_id: str, resp: httpx.Response, frames: float, missing: list[str]) -> str:
     """A short clip is waited for; a longer one is answered with its link at once, and appears there."""
     try:
-        ahead = float(resp.json().get("ahead") or 0)
+        told = resp.json()
+        ahead, wrong = float(told.get("ahead") or 0), str(told.get("wrong") or "")
     except (ValueError, TypeError, AttributeError):
-        ahead = 0.0
+        ahead, wrong = 0.0, ""
+    if wrong:
+        log.warning("motion video drawn with a known fault: %s", wrong[:80])
     needs = (frames + ahead) * FRAME_SECONDS
     deadline = time.monotonic() + (CLIP_WAIT if needs < CLIP_WAIT else 0)
     while time.monotonic() < deadline:
@@ -604,12 +607,18 @@ async def _wait_or_link(state, job_id: str, resp: httpx.Response, frames: float,
         if row is None or row["status"] == "failed":
             return f"Error: the video failed: {json.loads(row['error'])['message'] if row and row['error'] else 'unknown error'}"
         if row["status"] == "completed":
-            return _ready(videos.media_link(job_id, row["completed_at"]), "motion video") + _without(missing)
+            return _ready(videos.media_link(job_id, row["completed_at"]), "motion video") + _without(missing) + _known(wrong)
     minutes = max(2, round(max(needs - (CLIP_WAIT if needs < CLIP_WAIT else 0), 60) / 60 * 1.15) + 1)
-    return (f"The page was checked and is good; the video is being drawn now and will be at this link in about {minutes} "
+    return (f"The page was checked{'' if wrong else ' and is good'}; the video is being drawn now and will be at this link in about {minutes} "
             f"minutes: {videos.media_link(job_id, now())}\nThe link can be opened at once: the page shows the video by itself "
             "when it is ready, and works for 24 hours. Give the user this exact link and the time, and say in one or two "
-            "sentences what the video shows. Do not say it is finished, and do not make it again." + _without(missing))
+            "sentences what the video shows. Do not say it is finished, and do not make it again." + _without(missing) + _known(wrong))
+
+
+def _known(wrong: str) -> str:
+    """What the check found in a page that is drawn all the same, because the model has no more tries."""
+    return (f"\nThe picture does not look right: {wrong}. No more tries are left in this answer. Tell the user this honestly "
+            "and offer to make the video again; do not call it finished or good.") if wrong else ""
 
 
 async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
@@ -690,8 +699,7 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         wrong = ""
     if wrong:
         log.warning("motion video sent with a bad picture: %s", wrong[:80])
-        note += (f"\nThe picture does not look right: {wrong}. No more tries are left in this answer. Tell the user this "
-                 "honestly and offer to make the video again; do not call it finished or good.")
+        note += _known(wrong)
     try:
         errors = json.loads(resp.headers.get("x-console-errors") or "[]")
     except ValueError:
