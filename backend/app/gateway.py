@@ -581,20 +581,22 @@ async def _operation_stream(iterator, db, request_id, status):
             await _finish_operation(db, request_id, status if complete else 499)
 
 
-async def proxy(request: Request, endpoint: str):
+async def proxy(request: Request, endpoint: str, attempts=None):
+    """`attempts`: what answers in place of _proxy_attempts, once the key and the operation are known."""
+    attempts = attempts or _proxy_attempts
     t0 = time.monotonic()
     state = request.app.state
     request_id = getattr(request.state, "operation_request_id", None) or "req_" + uuid.uuid4().hex[:24]
     key = await run_in_threadpool(lookup_key, state.db, request)
     operation = request.headers.get("idempotency-key")
     if operation is None:
-        return await _proxy_attempts(request, endpoint, key, request_id, t0)
+        return await attempts(request, endpoint, key, request_id, t0)
     raw = await request.body()
     await run_in_threadpool(request_receipts.claim, state.db, key_id=key["id"], operation_key=operation,
                             endpoint=request.url.path, raw=raw, request_id=request_id, owner=state.instance_id)
     location = f"/v1/requests/{request_id}"
     try:
-        response = await _proxy_attempts(request, endpoint, key, request_id, t0)
+        response = await attempts(request, endpoint, key, request_id, t0)
     except ApiError as exc:
         await _finish_operation(state.db, request_id, exc.status)
         exc.headers = {**exc.headers, "Location": location}
@@ -2498,7 +2500,102 @@ async def _stream_body(resp: "httpx.Response | _Replayed", ticket: Ticket, wants
 # --- routes ----------------------------------------------------------------------------------------------------
 @router.post("/chat/completions")
 async def chat_completions(request: Request):
-    return await proxy(request, "chat/completions")
+    return await proxy(request, "chat/completions", _chat_attempts)
+
+
+async def _chat_attempts(request: Request, endpoint: str, key: dict, request_id: str, t0: float):
+    """/v1/chat/completions: when the user asks for a video or an animation, the gateway's media tools
+    answer as on /v1/messages and /v1/responses; anything else goes the ordinary way, untouched.
+    Without them a small model asked for a video made up a link to one (2026-12-28)."""
+    chat = await _media_chat(request)
+    if chat is not None:
+        from . import media_tools
+        media = await run_in_threadpool(media_tools.offer, request.app.state.db, chat)
+        if media:
+            return await _chat_tools_response(request, chat, media)
+    return await _proxy_attempts(request, endpoint, key, request_id, t0)
+
+
+async def _media_chat(request: Request) -> dict | None:
+    """The request's body when it asks for a video in a form the tools can answer, else None (what is
+    wrong with a body is said by _prepare)."""
+    from . import media_tools
+    cfg = request.app.state.config
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > max(cfg.max_body_bytes, cfg.max_multimodal_bytes):
+        return None
+    try:
+        chat = json.loads(await request.body())
+    except ValueError:
+        return None
+    if not isinstance(chat, dict) or not isinstance(chat.get("messages"), list):
+        return None
+    shape = chat.get("response_format")
+    if chat.get("functions") or (
+            shape is not None and (not isinstance(shape, dict) or shape.get("type") != "text")):
+        return None        # the older function calls, or JSON a link would break
+    return chat if media_tools.asked_for(chat) else None
+
+
+async def _chat_tools_response(request: Request, chat: dict, media: dict):
+    """/v1/chat/completions with the gateway's media tools: the turns run first, then the answer goes
+    out as an ordinary completion (or stream: a line when a slow tool starts, comments meanwhile)."""
+    request.state.agent_protocol = True
+    # A page of a motion video is longer than the default answer (as on /v1/responses)
+    request.state.output_unlimited = "max_tokens" not in chat and "max_completion_tokens" not in chat
+    if not chat.get("stream"):
+        data, _blocks, _links, _uses, _images = await _tool_turns(request, chat, search=None, media=media)
+        return JSONResponse(data)
+    progress = _Progress()
+    task = asyncio.create_task(_tool_turns(request, chat, search=None, media=media, progress=progress))
+    try:
+        # What fails at once (no balance, no such model) is still an HTTP error, not a broken stream
+        early = await progress.wait(task, SEARCH_PING_EVERY)
+        if task.done():
+            task.result()
+    except BaseException:
+        task.cancel()
+        raise
+    options = chat.get("stream_options")
+    wants_usage = isinstance(options, dict) and bool(options.get("include_usage"))
+    base = {"id": "chatcmpl-" + uuid.uuid4().hex[:24], "object": "chat.completion.chunk",
+            "created": int(time.time()), "model": chat.get("model")}
+
+    def say(text: str, **delta) -> bytes:
+        return f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {**delta, 'content': text}, 'finish_reason': None}]}, ensure_ascii=False)}\n\n".encode()
+
+    async def events():
+        try:
+            yield say("", role="assistant")
+            for line in early:
+                yield say(line)
+            while not task.done():
+                lines = await progress.wait(task, SEARCH_PING_EVERY)
+                for line in lines:
+                    yield say(line)
+                if not lines and not task.done():
+                    yield b": keepalive\n\n"
+            for line in progress.drain():
+                yield say(line)
+            try:
+                data = task.result()[0]
+            except ApiError as exc:
+                error = {"error": {"message": exc.body(english=True)["error"]["message"], "type": "server_error", "code": exc.code}}
+                yield f"data: {json.dumps(error, ensure_ascii=False)}\n\n".encode()
+                yield b"data: [DONE]\n\n"
+                return
+            u = data["usage"]
+            parts = _replay_stream({**data, "id": base["id"], "created": base["created"], "model": base["model"]},
+                                   wants_usage, (u["prompt_tokens"], u["completion_tokens"]))
+            next(parts)        # its role chunk: said above, and SDKs join a repeated one
+            for part in parts:
+                yield part
+        finally:
+            if not task.done():
+                task.cancel()
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 # --- Anthropic Messages and OpenAI Responses (Claude apps, Codex) ------------------------------------------------

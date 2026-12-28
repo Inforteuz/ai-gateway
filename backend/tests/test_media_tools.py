@@ -559,3 +559,92 @@ def test_an_unreachable_renderer_is_tried_once_and_then_not_offered(env, setup, 
     monkeypatch.setattr(media_tools, "_renderer_rests_until", 0.0)
     script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>"})]), _reply("Tayyor.")]
     assert LINK.search(_messages(env, key, "Birorta motion video yasab ber").json()["content"][-1]["text"])
+
+
+# --- /v1/chat/completions (2026-12-28): a bot asked there for a video, no tool was offered, and the model made up
+# a link to videos.example.com -------------------------------------------------------------------------------------
+def _chat_body(text, **more):
+    return {"model": "claude-x", "messages": [{"role": "user", "content": text}], **more}
+
+
+def _chat_chunks(raw: str) -> list[dict]:
+    return [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: ") and line != "data: [DONE]"]
+
+
+def test_chat_completions_gets_the_video_too(env, setup):
+    seen, script, key, _user = setup
+    script += [_reply(calls=[("render_motion_video", {"html": "<p>x</p>", "aspect_ratio": "9:16"})]), _reply("Tayyor.")]
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json=_chat_body("9:16 motion video yasab ber"))
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["object"] == "chat.completion" and data["choices"][0]["finish_reason"] == "stop"
+    assert LINK.search(data["choices"][0]["message"]["content"])
+    assert not data["choices"][0]["message"].get("tool_calls")
+    assert data["usage"] == {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220}     # both turns
+    assert {"generate_video", "render_motion_video"} <= set(_offered(seen["bodies"][0]))
+    assert seen["bodies"][0]["max_tokens"] > 4096           # a page is longer than the default answer
+
+
+def test_chat_completions_streams_the_line_then_the_answer(env, setup, monkeypatch):
+    from app import gateway
+    seen, script, key, _user = setup
+    monkeypatch.setattr(gateway, "SEARCH_PING_EVERY", 0.05)
+    monkeypatch.setattr(media_tools, "CLIP_POLL", 0.3)
+    script += [_reply(calls=[("generate_video", {"prompt": "waves", "status": "Making the waves..."})]), _reply("Done.")]
+    body = _chat_body("make a video of waves", stream=True, stream_options={"include_usage": True})
+    with env.client.stream("POST", "/v1/chat/completions", headers=bearer(key), json=body) as r:
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream")
+        raw = r.read().decode()
+    chunks = _chat_chunks(raw)
+    deltas = [c["choices"][0]["delta"] for c in chunks if c["choices"]]
+    text = "".join(d.get("content") or "" for d in deltas)
+    assert text.startswith("Making the waves...\n\n") and "Done." in text and LINK.search(text)
+    assert [d["role"] for d in deltas if "role" in d] == ["assistant"]
+    assert ": keepalive" in raw[raw.index("Making the waves"):]          # sent while the clip was being made
+    assert len({c["id"] for c in chunks}) == 1 and {c["model"] for c in chunks} == {"claude-x"}
+    assert chunks[-1]["choices"] == [] and chunks[-1]["usage"]["total_tokens"] == 220
+    assert raw.rstrip().endswith("data: [DONE]")
+
+
+def test_an_ordinary_chat_goes_the_ordinary_way(env, setup):
+    seen, script, key, _user = setup
+    for more, text in (({}, "Salom, qalaysan?"), ({"response_format": {"type": "json_object"}}, "video yasa, JSON qaytar"),
+                       ({"functions": [{"name": "f", "parameters": {}}]}, "make a video")):
+        script += [_reply("Salom.")]
+        r = env.client.post("/v1/chat/completions", headers=bearer(key), json=_chat_body(text, **more))
+        assert r.status_code == 200, r.text
+        assert _offered(seen["bodies"][-1]) == [] and r.json()["choices"][0]["message"]["content"] == "Salom."
+    assert len(seen["bodies"]) == 3
+    assert env.client.post("/v1/chat/completions", headers=bearer(key), content=b"{not json").status_code == 400
+    assert env.client.post("/v1/chat/completions", json=_chat_body("make a video")).status_code == 401
+
+
+def test_chat_client_calls_still_go_back_to_the_client(env, setup):
+    seen, script, key, _user = setup
+    script += [_reply(calls=[("send_message", {"text": "hi"})])]
+    tool = {"type": "function", "function": {"name": "send_message", "parameters": {"type": "object", "properties": {}}}}
+    with env.client.stream("POST", "/v1/chat/completions", headers=bearer(key),
+                           json=_chat_body("make a video and send it", stream=True, tools=[tool])) as r:
+        chunks = _chat_chunks(r.read().decode())
+    calls = [c["choices"][0]["delta"]["tool_calls"] for c in chunks if c["choices"][0]["delta"].get("tool_calls")]
+    assert calls[0][0]["function"]["name"] == "send_message" and calls[0][0]["index"] == 0
+    assert chunks[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    assert {"send_message", "render_motion_video"} <= set(_offered(seen["bodies"][0]))
+
+
+def test_a_chat_stream_that_cannot_start_is_an_http_error(env, setup):
+    _seen, _script, key, _user = setup
+    body = {**_chat_body("make a video", stream=True), "model": "no-such-model"}
+    r = env.client.post("/v1/chat/completions", headers=bearer(key), json=body)
+    assert r.status_code == 404 and r.json()["error"]["code"] == "model_not_found"
+
+
+def test_the_same_chat_operation_does_not_make_two_clips(env, setup):
+    seen, script, key, _user = setup
+    script += [_reply(calls=[("generate_video", {"prompt": "waves"})]), _reply("Done."),
+               _reply(calls=[("generate_video", {"prompt": "waves, again"})]), _reply("Done.")]
+    headers = {**bearer(key), "Idempotency-Key": "op-video-0001"}
+    first = env.client.post("/v1/chat/completions", headers=headers, json=_chat_body("make a video of waves"))
+    again = env.client.post("/v1/chat/completions", headers=headers, json=_chat_body("make a video of waves"))
+    assert first.status_code == 200 and "Location" in first.headers
+    assert again.status_code == 409 and len(seen["clips"]) == 1
