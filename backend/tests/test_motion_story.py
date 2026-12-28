@@ -257,3 +257,21 @@ def test_a_story_that_joined_during_the_look_is_counted_in_the_queue(monkeypatch
             return json.dumps({"html": f'import "{r.STUDIO_URL}studio.js"', "seconds": 2, "fps": 24, "later": "video_second01"}).encode()
     answer = asyncio.run(r.handle_render(Asked()))
     assert answer.status == 202 and json.loads(answer.text) == {"id": "video_second01", "ahead": 70}
+
+
+def test_every_surface_with_numbers_in_its_shader_has_its_own_program():
+    """Prod, 2026-12-28: three.js keeps programs by the text of onBeforeCompile, so the clothes were drawn with the
+    old man's hair and looked like straw."""
+    for name in ("actors.js", "studio.js"):
+        text = (FOLDER / name).read_text()
+        for at in [m.start() for m in re.finditer(r"onBeforeCompile = ", text)]:
+            body = text[at:text.index("\n    };", at) if "\n    };" in text[at:] else None][:4000]
+            written_in = [x for x in re.findall(r"\$\{([a-z_]+)", body) if x in ("scale", "depth", "tint", "sway", "amount", "length", "density", "comb", "thin", "gloss")]
+            if written_in:
+                assert "customProgramCacheKey" in text[max(0, at - 260):at], (name, written_in)
+
+
+def test_a_hug_brings_two_people_together():
+    plan = ACTORS[ACTORS.index('a.do === "hug" && !four'):]
+    assert "whoOf(a.at)" in plan[:60] and "segments.push" in plan[:2000]            # who stands walks up to the other
+    assert "steps up to him by itself" in motion_guide.GUIDE

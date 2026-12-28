@@ -52,13 +52,16 @@ export function actors(K) {
   // --- surfaces ------------------------------------------------------------------------------------------------------
   /** Pores, weave or strands from the rest position: a sculpted body has no picture wrapped round it. */
   function textured(m, { scale = 60, depth = 0.0006, weave = 0, streak = null, tint = 0.12, folds = 0 }) {
+    // three.js tells programs apart by the text of the function below, which is the same for skin, hair and cloth
+    m.customProgramCacheKey = () => `textured ${[scale, depth, weave, streak, tint, folds].join("|")}`;
     m.onBeforeCompile = (s) => {
       s.uniforms.uGrain = { value: grain };
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nvarying vec3 vRest,vRestN;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvRest=position; vRestN=normal;");
       const p = streak ? `vRest*vec3(${streak.join(",")})` : `vRest*${scale.toFixed(1)}`;
       s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vRest,vRestN; uniform sampler2D uGrain;
         float rough3(vec3 q){ vec3 w=abs(vRestN); w=w*w; w/=w.x+w.y+w.z; return texture2D(uGrain,q.zy*.1).r*w.x+texture2D(uGrain,q.xz*.1).r*w.y+texture2D(uGrain,q.xy*.1).r*w.z; }
-        float relief(){ float h=rough3(${p}); ${weave ? `h=h*.5+.25*(sin(vRest.y*${(weave * 6.283).toFixed(1)})*sin((vRest.x+vRest.z)*${(weave * 6.283).toFixed(1)}));` : ""} ${folds ? "h+=(rough3(vRest*vec3(8.,5.,8.))*.8+rough3(vRest*vec3(21.,14.,21.)+3.)*.2)*3.2;" : ""} return h; }`)
+        float folds3(vec3 q){ return .5*sin(q.x*17.+2.2*sin(q.y*5.+q.z*6.))+.5*sin(q.z*19.+q.y*3.+2.*sin(q.y*6.5-q.x*7.))+.3*sin(q.y*21.+3.*sin(q.x*8.+q.z*9.)); }
+        float relief(){ float h=rough3(${p}); ${weave ? `h=h*.5+.25*(sin(vRest.y*${(weave * 6.283).toFixed(1)})*sin((vRest.x+vRest.z)*${(weave * 6.283).toFixed(1)}));` : ""} ${folds ? "h=h*.5+folds3(vRest)*5.;" : ""} return h; }`)
         .replace("#include <color_fragment>", `#include <color_fragment>\ndiffuseColor.rgb*=1.+(rough3(${p})-.5)*${(tint * 2).toFixed(3)};`)
         .replace("#include <normal_fragment_maps>", `{ float h=relief(); vec2 dh=vec2(dFdx(h),dFdy(h))*${depth.toFixed(5)}; vec3 sx=dFdx(-vViewPosition), sy=dFdy(-vViewPosition), r1=cross(sy,normal), r2=cross(normal,sx); float det=dot(sx,r1)*faceDirection;
           vec3 g=sign(det)*(dh.x*r1+dh.y*r2); normal=normalize(abs(det)*normal-g); }`);
@@ -66,7 +69,7 @@ export function actors(K) {
     return m;
   }
   const flesh = (o) => textured(physical({ color: "#fff", vertexColors: true, roughness: 0.5, sheen: 0.7, sheenColor: new THREE.Color("#ff7a5c"), sheenRoughness: 0.45, ...o }), { scale: 260, depth: 0.00035, tint: 0.10 });
-  const fabric = (color, { weave = 0, ...o } = {}) => textured(physical({ color, roughness: 0.92, sheen: 0.6, sheenRoughness: 0.5, sheenColor: new THREE.Color(color).lerp(new THREE.Color("#fff"), 0.25), ...o }), { scale: 420, depth: 0.0006, weave, tint: 0.07, folds: 1 });
+  const fabric = (color, { weave = 0, ...o } = {}) => textured(physical({ color, roughness: 0.92, sheen: 0.6, sheenRoughness: 0.5, sheenColor: new THREE.Color(color).lerp(new THREE.Color("#fff"), 0.25), ...o }), { scale: 1500, depth: 0.0006, weave, tint: 0.10, folds: 1 });
 
   // --- a skeleton: bones by name, each with a rest position; pose() gives where it is now
   function rig(names, rest, hero) {
@@ -92,6 +95,7 @@ export function actors(K) {
   function coat(r, g, { shell = g, length = 0.03, density = 420, layers = 20, comb = [0, -0.5, -0.7], thin = 0.55, gloss = 0, root = 0.42 }) {
     const under = r.wear(g, physical({ vertexColors: true, color: new THREE.Color(root, root, root), roughness: 1 }));
     const many = { value: layers }, m = new THREE.MeshLambertMaterial({ vertexColors: true });
+    m.customProgramCacheKey = () => `coat ${[length, density, comb, thin, gloss].join("|")}`;      // two animals, two coats
     m.onBeforeCompile = (s) => {
       lit(s); Object.assign(s.uniforms, { uTime: time, uLayers: many });
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nattribute float fur; uniform float uTime,uLayers; varying float vL; varying vec3 vP;")
@@ -164,6 +168,8 @@ export function actors(K) {
     return at.length === 2 ? new THREE.Vector3(at[0], from ?? 0.8, at[1]) : V(at);
   };
 
+  const whoOf = (at) => (typeof at === "string" ? cast.find((a) => a.name === at) : at && at.eye ? at : null);
+
   function director(who, o) {
     const four = who.four, leg = who.leg, acts = [];
     let segments = [], turns = [], steps = [], ready = false, busy = false, stands = [];
@@ -209,6 +215,16 @@ export function actors(K) {
           return;
         }
         a.start = a.t;
+        const held = a.do === "hug" && !four ? whoOf(a.at) : null, low = (acts, t) => acts.filter((b) => b.group === "posture" && b.t <= t + 0.05).pop();
+        if (held && !["sit", "kneel", "lie", "sleep"].includes((low(acts, a.t) || {}).do)) {
+          const goal = held.at(a.t + 1), d = Math.hypot(goal.x - here.x, goal.z - here.z), his = (low(held.d.acts, a.t) || {}).do, gap = 0.088 * (who.height + held.height) + (his === "sit" ? 0.15 * held.height : his === "kneel" ? 0.05 * held.height : 0);
+          if (d > gap + 0.04) {
+            const from = here, dir = { x: (goal.x - from.x) / d, z: (goal.z - from.z) / d }, length = d - gap, way = Math.atan2(dir.x, dir.z), t0 = Math.abs(near(way - turn)) > 0.4 ? wheel(a.t, way) - 0.1 : Math.max(a.t, free);
+            const go = journey({ length, from: t0, to: t0 + Math.max(0.6, length / 1.1), leg, gait: "walk", feet: 2 });
+            segments.push({ from: t0, to: go.to, go, at: (q) => ({ x: from.x + dir.x * q, z: from.z + dir.z * q, turn: way }), first: turn });
+            here = { x: from.x + dir.x * length, z: from.z + dir.z * length }; turn = way; free = go.to; a.start = Math.max(a.t, go.to - 0.55);
+          }
+        }
         if (a.group === "turn") { a.end = wheel(a.t, facing(a.at ?? a.to ?? 0, here, a.t)); return; }
         const facesIt = a.at && (VERBS[a.do][2] || (a.group === "look" && a.body !== false)) && a.at !== "camera";
         if (facesIt) { const want = facing(a.at, here, a.t + 0.3), off = Math.abs(near(want - turn)); if (off > (a.group === "look" ? 1.25 : 0.55)) { const on = wheel(a.t, want); if (a.group !== "look") a.start = Math.max(a.t, on - 0.35); } }
@@ -283,6 +299,7 @@ export function actors(K) {
       if (["kneel", "crouch", "sit", "lie"].includes(a.do)) { P[a.do] = Math.max(P[a.do], w); if (a.do === "sit") P.seat = Number(a.seat ?? a.on) || 0; }
       if (a.do === "sleep") { P.lie = Math.max(P.lie, w); P.sleep = Math.max(P.sleep, w); }
       if (a.do === "bow") P.lean += 0.85 * w;
+      if (a.do === "hug" && whoOf(a.at)) { const q = whoOf(a.at), low = who.eye(t).y - q.eye(t).y; P.lean += w * clamp(0.05 + (P.sit > 0.5 ? 0.38 : 0) + clamp(low, 0, 0.6) * 0.55 + (q.lowered(t) > 0.2 ? 0.12 : 0), 0, 0.5); P.yaw += 0.30 * w; P.roll += 0.12 * w; }
       if (a.group === "look") { P.look = a.at === "camera" ? K.camera.position.clone() : a.at === "ahead" ? null : a.at ? pointOf(a.at, t, who.height * 0.8) : null; P.lookW = P.look ? w : 0; if (!a.at) { P.yaw += w * 0.7 * Math.sin(u * 1.5); P.nod -= w * 0.05; } if (a.at === "up") { P.look = null; P.nod -= 0.5 * w; } if (a.at === "down") { P.look = null; P.nod += 0.5 * w; } }
       else if (a.at && !P.look && ["hand", "talk", "head", "posture"].includes(a.group)) { const q = pointOf(a.at === "camera" ? K.camera.position : a.at, t, who.height * 0.8); if (q) { P.look = q; P.lookW = w; } }
       if (a.do === "nod") P.nod += w * 0.22 * Math.sin(u * 8.5);
@@ -372,7 +389,11 @@ export function actors(K) {
         if (a.do === "point" && main) to(S.clone().addScaledVector(aim, reachMax * 0.97), w, { palm: V(-s, -0.3, 0), curl: 0.9, dir: aim, pole: V(s * 0.6, -0.9, -0.2) });
         if (["reach", "give"].includes(a.do) && (main || a.both)) { const low = goal.clone(); low.y = Math.min(low.y - 0.04 * H, S.y + 0.02 * H); low.x += s * 0.012 * H; const d = low.clone().sub(S); if (at) d.setLength(Math.min(d.length() - 0.055 * H - (a.do === "give" ? 0.04 * H : 0), reachMax * 0.96)); else d.setLength(reachMax * 0.9); to(S.clone().add(d), w, { palm: V(0, 1, 0.1), curl: 0.16, dir: d.clone().normalize().add(V(0, 0.12, 0)), pole: V(s * 0.5, -1, -0.3) }); }
         if (a.do === "pet" && main) { const p = goal.clone().add(V(0, 0.045 * H, 0)), k = Math.sin(u * 3.4); p.z += 0.028 * H * k - 0.02 * H; p.y += 0.008 * H * Math.abs(k); const d = p.clone().sub(S); d.setLength(Math.min(d.length() - 0.03 * H, reachMax * 0.97)); to(S.clone().add(d), w, { palm: V(0, -1, -0.1), curl: 0.28, dir: V(-s * 0.15, -0.12, 1), pole: V(s * 0.8, -0.6, -0.3) }); }
-        if (a.do === "hug") { const near2 = at ? goal.clone().add(V(s * 0.05 * H, -0.1 * H, 0.07 * H)) : C(-0.03, 0.02, 0.17), d = near2.sub(S); d.setLength(Math.min(d.length(), reachMax * 0.9)); to(S.clone().add(d), w, { palm: V(-s, 0, -0.6), curl: 0.35, dir: V(-s * 0.9, 0.1, 0.3), pole: V(s, -0.5, 0) }); }
+        if (a.do === "hug") {
+          const q = whoOf(a.at); let p;
+          if (q && !q.four) { const back = q.at(t); back.y += 0.70 * q.height - q.lowered(t); p = local(back).add(V(s * 0.045 * q.height, (i ? -0.05 : 0.03) * q.height, 0.085 * q.height)); } else p = at ? goal.clone().add(V(s * 0.05 * H, -0.1 * H, 0.07 * H)) : C(-0.03, 0.02, 0.17);
+          const d = p.sub(S); d.setLength(Math.min(d.length(), reachMax * 0.97)); to(S.clone().add(d), w, { palm: V(-s * 0.3, 0, -1), curl: 0.3, dir: V(-s, 0.1, 0.15), pole: V(s, -0.35, 0.1) });
+        }
         if (["hold", "carry", "eat", "write"].includes(a.do) && (main || a.do === "carry" || a.both)) { const k = a.do === "eat" ? ramp(Math.sin(u * 2.2), 0, 0.9) : 0; to(C(a.do === "carry" ? 0.075 : 0.05, mix(-0.06, 0.13, k), mix(0.19, 0.12, k)), w, { palm: V(-s, 0.2, 0), curl: 0.75, pole: V(s * 0.7, -1, -0.3) }); }
         if (a.do === "think" && main) to(head.clone().add(V(s * 0.012 * H, -0.075 * m.hh / 0.16, 0.42 * m.hh).applyQuaternion(Rh)), w, { palm: V(-s * 0.3, 0.3, -1), curl: 0.8, pole: V(s * 0.3, -1, 0.1), dir: V(-s * 0.2, 1, 0) });
         if (a.do === "think" && !main) to(C(-0.06, -0.075, 0.13), w * 0.95, { palm: V(0, 0.4, -1), dir: V(-s, 0.1, 0.2) });
@@ -441,7 +462,7 @@ export function actors(K) {
       { a: h(0, 0.06, 0.318), b: h(0, -0.085, 0.392 + (child ? -0.02 : 0.012)), ra: 0.026 * hh, rb: (child ? 0.036 : female ? 0.036 : 0.044) * hh, bone: "head", color: shade(tone, 0.05, "#c33"), k: 0.05 * hh },
       { at: h(0, -0.250, 0.205), r: R(0.135, 0.088, 0.112), bone: "head", color: tone, k: 0.07 * hh },
       { a: [0, chin + 0.16 * hh, -0.06 * hh], b: [0, m.neck - 0.03 * H, -0.018 * H], ra: (female || child ? 0.145 : 0.175) * hh, rb: (female || child ? 0.155 : 0.190) * hh, bone: "neck", color: tone, k: 0.06 * hh },
-      { a: [0, m.neck - 0.015 * H, -0.012 * H], b: [0, m.neck - 0.045 * H, -0.010 * H], ra: 0.036 * H, rb: (child ? 0.036 : 0.044) * H, bone: "chest", color: tone, k: 0.04 * H },
+      { a: [0, m.neck - 0.015 * H, -0.012 * H], b: [0, m.neck - 0.045 * H, -0.002 * H], ra: 0.034 * H, rb: 0.034 * H, bone: "chest", color: tone, k: 0.04 * H },
     ];
     const faceG = r.geometry(face, Math.max(0.0032, hh * 0.0175), 0.05 * hh); r.wear(faceG, flesh());
     const lids = flesh({ vertexColors: false, color: shade(tone, 0.07, "#b03a2a") }); const inside = r.socket("head");
@@ -499,7 +520,7 @@ export function actors(K) {
     { const rib = fabric(shade(c.top, 0.16)), ring = new THREE.Mesh(new THREE.TorusGeometry(0.0360 * H * neckK, 0.0064 * H, 12, 48).rotateX(Math.PI / 2 + 0.16), rib); ring.position.set(0, m.neck - 0.012 * H, -0.0095 * H); ring.scale.set(1, 1.2, 1.08); ring.castShadow = ring.receiveShadow = true; r.socket("chest").add(ring);
       if (sleeve === 1) for (const n of ["L", "R"]) { const E = V(J["fore" + n]), W = V(J["hand" + n]), cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.0225 * H, 0.0215 * H, 0.020 * H, 32), rib); cuff.position.copy(E).lerp(W, 0.96); cuff.quaternion.setFromUnitVectors(UP, W.sub(E).normalize()); cuff.castShadow = cuff.receiveShadow = true; r.socket("fore" + n).add(cuff); } }
     r.skin(top.map((p) => ({ ...p, color: p.cut ? undefined : "#fff" })), fabric(c.top), H * 0.0078, 0.03 * H);
-    if (sleeve < 1) for (const n of ["L", "R"]) r.skin([{ a: J["arm" + n], b: J["fore" + n], ra: 0.026 * H, rb: 0.0225 * H, bone: "arm" + n, color: tone, k: 0.01 * H }, { a: J["fore" + n], b: J["hand" + n], ra: 0.0225 * H, rb: 0.0155 * H, bone: "fore" + n, color: tone, k: 0.012 * H }], flesh(), H * 0.0055, 0.01 * H);
+    if (sleeve < 1) for (const n of ["L", "R"]) r.skin([{ a: V(J["arm" + n]).lerp(V(J["fore" + n]), sleeve * 0.72).toArray(), b: J["fore" + n], ra: 0.0225 * H, rb: 0.0225 * H, bone: "arm" + n, color: tone, k: 0.01 * H }, { a: J["fore" + n], b: J["hand" + n], ra: 0.0225 * H, rb: 0.0155 * H, bone: "fore" + n, color: tone, k: 0.012 * H }], flesh(), H * 0.0055, 0.01 * H);
     const legs = [{ at: [0, m.hip + 0.012 * H, -0.004 * H], r: [(m.gap * 1.62 + 0.004 * H) * stout, 0.058 * H, chestR * 0.84], bone: "pelvis", k: 0.03 * H }, ...[[1, "L"], [-1, "R"]].flatMap(([s, n]) => [{ a: J["thigh" + n], b: J["shin" + n], ra: 0.0465 * H * Math.sqrt(stout), rb: 0.0335 * H, bone: "thigh" + n, k: 0.022 * H }, { a: J["shin" + n], b: V(J["foot" + n]).add(V(0, -0.012 * H, 0)).toArray(), ra: 0.0335 * H, rb: 0.0300 * H, bone: "shin" + n, k: 0.015 * H }, { at: V(J["shin" + n]).add(V(0, 0.012 * H, 0.012 * H)).toArray(), r: [0.030 * H, 0.034 * H, 0.030 * H], bone: "thigh" + n, k: 0.02 * H }])];
     r.skin(legs.map((p) => ({ ...p, color: "#fff" })), fabric(c.bottom), H * 0.0078, 0.02 * H);
     const leather = textured(physical({ color: c.shoes, roughness: 0.42, clearcoat: 0.25, clearcoatRoughness: 0.4 }), { scale: 160, depth: 0.0008, tint: 0.2 });

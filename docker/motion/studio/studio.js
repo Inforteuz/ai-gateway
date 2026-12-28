@@ -278,6 +278,7 @@ export async function studio(options = {}) {
   };
   /** Leaves, grass and anything thin that moves in the wind. */
   function foliage(material, sway) {
+    material.customProgramCacheKey = () => `foliage ${sway}`;      // or everything sways like the first plant drawn
     material.onBeforeCompile = (s) => {
       s.uniforms.uTime = time; lit(s);
       s.vertexShader = s.vertexShader.replace("#include <common>", "#include <common>\nuniform float uTime;")
@@ -455,7 +456,7 @@ export async function studio(options = {}) {
       }
     }));
     trunk.frustumCulled = false; scene.add(trunk); woods.push({ trunk, crown, spots, asked: o });
-    if (!o.at && o.forest !== false) {                      // the rest of the forest, far off
+    if (o.forest !== false && ground.kind !== "floor" && !woods.far && (woods.far = true)) {      // the rest of the forest, far off; behind a meadow with a few placed trees too
       const pine = kind === "pine", n2 = 520, board = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), up = board.attributes.normal; for (let i = 0; i < up.count; i++) up.setXYZ(i, 0, 1, 0);
       const paper = new THREE.MeshBasicMaterial({ map: painted(pine), alphaTest: 0.42, side: THREE.DoubleSide, color: C(look.sun).multiplyScalar(look.power * 0.17).add(C(look.top).lerp(C(look.horizon), 0.55).multiplyScalar(look.sky * 0.45)) });
       const far3 = new THREE.InstancedMesh(board, paper, n2);
@@ -499,6 +500,7 @@ export async function studio(options = {}) {
 
   /** Snow lying on whatever faces up. */
   function snowy(material, amount = 1) {
+    material.customProgramCacheKey = () => `snowy ${amount}`;
     material.onBeforeCompile = (s) => {
       s.fragmentShader = s.fragmentShader.replace("#include <color_fragment>", `#include <color_fragment>
         { float up=inverseTransformDirection(normalize(vNormal),viewMatrix).y; diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.86,.91,.97),smoothstep(.35,.62,up)*${amount.toFixed(2)}); }`);
