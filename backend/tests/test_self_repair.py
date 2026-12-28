@@ -344,3 +344,33 @@ def test_a_send_button_that_stays_disabled_ends_the_wait_once(monkeypatch):
     monkeypatch.setattr(ga.asyncio, "sleep", sleep)
     assert asyncio.run(ga.GeminiAdapter()._type_and_send(None, "hello")) is False
     assert sum(waits) <= ga.GeminiAdapter.SEND_ENABLE_WAIT and pressed == []
+
+
+# --- a page of an older version --------------------------------------------------------------------
+
+@pytest.mark.parametrize("alert,healed", [("There is a new version of Venice available. Reload", ["old_page"]),
+                                          ("Доступна новая версия. Обновите страницу", ["old_page"]),
+                                          ("Loading chats", []), ("", [])])
+def test_an_idle_page_that_asks_for_a_reload_gets_one(alert, healed):
+    @asynccontextmanager
+    async def connection():
+        yield object()
+
+    async def connect(open_timeout=5):
+        return connection()
+
+    async def check(ws, recover=True):
+        return True, "ok"
+
+    async def none(ws, timeout=4.0):
+        return None
+
+    async def why(ws):
+        return {"alert": alert} if alert else {}
+    w = pool_mod.WorkerTab(19892, "v", "venice", "ws://unused",
+                           SimpleNamespace(check_session=check, page_notice=none, page_trouble=why))
+    w.connect, got = connect, []
+    w.heal_soon = lambda why, gap=0: got.append(why)
+    pool = object.__new__(pool_mod.ClusterPool)
+    pool.workers = [w]
+    assert asyncio.run(pool.probe_sessions(force=True)) == {} and got == healed

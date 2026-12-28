@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 import threading
@@ -195,6 +196,12 @@ def effective_effort(adapter, confirmed: Optional[str], wanted: Optional[str]) -
     """Effort the page answers at: the confirmed setting, else the requested one, else the
     adapter's default (the page keeps its own default when its menu cannot be found)."""
     return confirmed or wanted or getattr(adapter, "DEFAULT_EFFORT", None) or None
+
+
+# "There is a new version of Venice available. Reload" (2026-12-28, both accounts): the page works until
+# one day it does not. Loaded anew while idle, before a request finds out.
+_OLD_PAGE = re.compile(r"new version\b.{0,60}\b(available|reload|refresh)|(reload|refresh) (the|this) page|"
+                       r"(доступна|вышла) новая версия|(обновите|перезагрузите) страницу", re.I)
 
 
 # Background page repairs; asyncio itself keeps only a weak reference to a task
@@ -1835,13 +1842,16 @@ class ClusterPool:
                         async with await w.connect(open_timeout=5) as ws:
                             healthy, reason = await w.adapter.check_session(ws)
                             # Same connection: a limit banner or an open dialog; an allowed one is closed at once
-                            return healthy, reason, await w.clear_dialog(ws, await read_notice(w.adapter, ws, w.notice))
+                            left = await w.clear_dialog(ws, await read_notice(w.adapter, ws, w.notice))
+                            trouble = await w.adapter.page_trouble(ws) if hasattr(w.adapter, "page_trouble") else {}
+                            return healthy, reason, left, str(trouble.get("alert") or "")
                     except Exception as e:
-                        return False, f"ws:{type(e).__name__}", w.notice
+                        return False, f"ws:{type(e).__name__}", w.notice, ""
 
+            alert = ""
             try:
                 # Bounded, lock wait included: one stuck tab must not stall the sweep.
-                healthy, reason, notice = await asyncio.wait_for(probe_tab(), cfg.SESSION_PROBE_TIMEOUT)
+                healthy, reason, notice, alert = await asyncio.wait_for(probe_tab(), cfg.SESSION_PROBE_TIMEOUT)
             except asyncio.TimeoutError:
                 if w.lock.locked():
                     # A real request took the tab meanwhile; it is not a probe failure.
@@ -1852,6 +1862,8 @@ class ClusterPool:
 
             w.apply_notice(notice)
             w.apply_probe(healthy, reason)
+            if healthy and _OLD_PAGE.search(alert):
+                w.heal_soon("old_page", gap=6 * 3600)
             if not healthy:
                 problems[key] = reason
         return problems

@@ -406,7 +406,8 @@ async def run(ws, model: str, adapter, site_ok, ai: dict | None = None) -> dict:
             break
         await cdp.click_at(ws, point["x"], point["y"], move=False)
         clicks.append({"label": item["label"], "by": by})
-        log.warning("autofix %s: clicked %r (%s)", model, item["label"], by)
+        log.warning("autofix %s: clicked %r (%s) on %r", model, item["label"], by,
+                    _plain(state.get("dialog_text") or "")[:120])
         await asyncio.sleep(STEP_WAIT)
         # Background tabs sometimes drop mouse input. The DOM retry runs the
         # same identity, permission and hit checks, with the original snapshot.
