@@ -95,7 +95,7 @@ MAX_HTML = 400_000
 MAX_3D_SECONDS = 24.0      # a page with the 3D kit
 # A story in 3D takes 5 to 15 minutes to draw, longer than a chat answer may last: the renderer looks at the page at
 # once (a broken one goes back to the model), draws it in the background, and the answer carries the link (2026-12-28).
-FRAME_SECONDS = 1.3        # a frame of the kit, for telling how long it takes
+FRAME_SECONDS = 1.9        # a frame of the kit, for telling how long it takes
 COLLECT_EVERY, COLLECT_FOR = 4.0, 3300.0
 LOST_AFTER = 180.0         # the renderer does not answer for this long: the video is not coming
 _PLAIN_3D = re.compile(r"three(?:\.module|\.core)?(?:\.min)?\.js|npm/three@|/three@|\bfrom\s*['\"]three['\"]|new\s+THREE\.")

@@ -114,7 +114,7 @@ console.log(JSON.stringify(out));""")
     day, thick, clear, golden, studio, night = json.loads(done.stdout)
     assert 0.01 < day["haze"] < 0.02 and thick["haze"] == 0.045
     assert clear["haze"] == 0 and clear["indoor"] is False          # a clear day is still outdoors
-    assert golden["haze"] == 0.014 and golden["power"] == 12 and golden["at"] == [0.7, 0.3, 0.35]
+    assert golden["haze"] == 0.014 and golden["power"] == 12 and golden["at"] == [0.7, 0.36, 0.35]
     assert studio["haze"] == 0 and studio["indoor"] is True
     assert night["haze"] == 0.02
     assert "leave `light` out" in motion_guide.GUIDE
@@ -210,3 +210,16 @@ def test_forest_land_grows_a_forest_around_a_placed_tree():
     start = KIT[KIT.index("function start(frame)"):]
     assert 'ground.kind === "forest" && woods.every((w) => w.asked.at && w.asked.forest !== false)' in start[:500]
     assert 'on "forest" land the rest grows by itself' in motion_guide.GUIDE
+
+
+def test_characters_are_drawn_in_every_pixel_of_the_picture():
+    """2026-12-28, owner: "personajlar nega xira bunaqa tiniq emas". A heavy scene was drawn at 922x518 and blown up to
+    1920x1080. Now only the land is drawn smaller; everything else has the size of the picture."""
+    assert "FW = Math.max(W, Math.round(width * devicePixelRatio))" in KIT and "main = layer(FW, FH)" in KIT
+    draw = KIT[KIT.index("  function draw() {"):KIT.index("  function start(frame)")]
+    first, second = draw.index("camera.layers.set(LAND)"), draw.index("camera.layers.set(0)")
+    assert first < second < draw.index("scene.add(under)") < draw.index("setRenderTarget(main)")
+    assert "shadows.autoUpdate = true" in draw[second:]                             # the next frame has shadows again
+    for thing in ("scenery(mesh)", "scenery(group)", "scenery(trunk)", "scenery(far3)", "scenery(fallen)", "scenery(f, heart)"):
+        assert thing in KIT, thing
+    assert "if (o.isLight) o.layers.enable(LAND)" in KIT                            # a page's own lamp lights the land too

@@ -60,8 +60,9 @@ export function actors(K) {
       const p = streak ? `vRest*vec3(${streak.join(",")})` : `vRest*${scale.toFixed(1)}`;
       s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vRest,vRestN; uniform sampler2D uGrain;
         float rough3(vec3 q){ vec3 w=abs(vRestN); w=w*w; w/=w.x+w.y+w.z; return texture2D(uGrain,q.zy*.1).r*w.x+texture2D(uGrain,q.xz*.1).r*w.y+texture2D(uGrain,q.xy*.1).r*w.z; }
-        float folds3(vec3 q){ return .5*sin(q.x*17.+2.2*sin(q.y*5.+q.z*6.))+.5*sin(q.z*19.+q.y*3.+2.*sin(q.y*6.5-q.x*7.))+.3*sin(q.y*21.+3.*sin(q.x*8.+q.z*9.)); }
-        float relief(){ float h=rough3(${p}); ${weave ? `h=h*.5+.25*(sin(vRest.y*${(weave * 6.283).toFixed(1)})*sin((vRest.x+vRest.z)*${(weave * 6.283).toFixed(1)}));` : ""} ${folds ? "h=h*.5+folds3(vRest)*5.;" : ""} return h; }`)
+        float crease(float x){ float r=.5+.5*sin(x); return r*r*r; }
+        float folds3(vec3 q){ float w=sin(q.y*5.+q.z*6.)+.5*sin(q.y*11.-q.x*8.); return .75*crease(q.x*19.+2.4*w)+.75*crease(q.z*21.+q.y*4.+2.2*w)+.55*crease(q.y*26.+3.4*sin(q.x*7.+q.z*8.)+w)*smoothstep(-.3,.7,sin(q.y*8.+q.x*4.))+.25*sin(q.x*9.+q.z*7.); }
+        float relief(){ float h=rough3(${p}); ${weave ? `h=h*.5+.25*(sin(vRest.y*${(weave * 6.283).toFixed(1)})*sin((vRest.x+vRest.z)*${(weave * 6.283).toFixed(1)}));` : ""} ${folds ? "h=h*.5+folds3(vRest)*17.;" : ""} return h; }`)
         .replace("#include <color_fragment>", `#include <color_fragment>\ndiffuseColor.rgb*=1.+(rough3(${p})-.5)*${(tint * 2).toFixed(3)};`)
         .replace("#include <normal_fragment_maps>", `{ float h=relief(); vec2 dh=vec2(dFdx(h),dFdy(h))*${depth.toFixed(5)}; vec3 sx=dFdx(-vViewPosition), sy=dFdy(-vViewPosition), r1=cross(sy,normal), r2=cross(normal,sx); float det=dot(sx,r1)*faceDirection;
           vec3 g=sign(det)*(dh.x*r1+dh.y*r2); normal=normalize(abs(det)*normal-g); }`);
@@ -106,6 +107,7 @@ export function actors(K) {
         .replace("#include <color_fragment>", `#include <color_fragment>
           { vec3 q=vP*${density.toFixed(1)}; q+=1.7*sin(q.yzx*.13+1.3*sin(q.zxy*.09)); vec3 c=floor(q); float r=h3(c), d=length(fract(q)-.5+.3*(vec3(h3(c+7.),h3(c+13.),h3(c+19.))-.5));
             if(d>mix(.72,${(0.10 + (1 - thin) * 0.2).toFixed(2)},vL)||vL>.5+.5*r) discard;
+            float coatTone=.5+.5*sin(vP.x*13.+2.*sin(vP.y*11.+vP.z*5.))*sin(vP.z*9.+1.7*sin(vP.y*7.)); diffuseColor.rgb=mix(vec3(dot(diffuseColor.rgb,vec3(.3,.59,.11))),diffuseColor.rgb,.86)*mix(.80,1.10,coatTone);
             float tuft=h3(floor(vP*${(density * 0.12).toFixed(1)})); diffuseColor.rgb*=mix(${root.toFixed(2)},1.06,smoothstep(0.,.8,vL))*(.80+.30*r)*(.90+.18*tuft); ${gloss ? `diffuseColor.rgb+=${gloss.toFixed(2)}*vL*r*r;` : ""} }`);
     };
     const shells = new THREE.InstancedBufferGeometry(); shells.index = shell.index;
@@ -172,7 +174,7 @@ export function actors(K) {
 
   function director(who, o) {
     const four = who.four, leg = who.leg, acts = [];
-    let segments = [], turns = [], steps = [], ready = false, busy = false, stands = [];
+    let segments = [], turns = [], steps = [], shifts = [], ready = false, busy = false, stands = [];
     const start = { x: (o.at || [0, 0])[0], z: (o.at || [0, 0]).length === 3 ? o.at[2] : (o.at || [0, 0])[1], turn: 0 };
     const facing = (a, p, t) => { if (typeof a === "number") return a; const q = pointOf(a, t); return q ? Math.atan2(q.x - p.x, q.z - p.z) : 0; };
     const play = (list) => {
@@ -187,11 +189,16 @@ export function actors(K) {
     };
     function compile() {
       if (ready || busy) return; busy = true;
-      segments = []; turns = []; steps = [];
+      segments = []; turns = []; steps = []; shifts = [];
+      const chair = (a) => !four && a && a.do === "sit" && Number(a.seat ?? a.on) > 0.2, reachOut = who.thigh || 0; let seated = null;
+      const nextPose = (n) => { for (let i = n + 1; i < acts.length; i++) { if (acts[i].group === "posture") return acts[i]; if (acts[i].group === "go") return null; } return null; };
+      const rise = (t) => { if (!seated) return; const t0 = Math.max(t, free), dx = Math.sin(turn) * reachOut, dz = Math.cos(turn) * reachOut; seated.end = t0 + 0.9; seated.risen = true; shifts.push({ from: t0 + 0.3, to: t0 + 0.9, dx, dz }); here = { x: here.x + dx, z: here.z + dz }; free = t0 + 0.9; seated = null; };
       let here = { x: start.x, z: start.z }, turn = o.face === undefined ? (start.turn = four ? 0.9 : 0.35) : (start.turn = facing(o.face, start, 0)), free = -1;
+      { const first = acts.find((a) => a.group === "posture" || a.group === "go"); if (chair(first)) { if (first.face !== undefined) turn = start.turn = facing(first.face, start, 0); if (first.t > 0.05) { here = { x: start.x + Math.sin(turn) * reachOut, z: start.z + Math.cos(turn) * reachOut }; first.place = { x: start.x, z: start.z }; first.way = turn; start.stand = here; } } }
       const wheel = (t, to) => { const d = near(to - turn); if (Math.abs(d) < 0.12) return t; const long = clamp(Math.abs(d) * 0.42, 0.3, 1.2), a = Math.max(t, free); turns.push({ from: a, to: a + long, a: turn, b: turn + d, x: here.x, z: here.z }); turn += d; free = a + long; return free; };
       acts.forEach((a, n) => {
         const later = (f) => acts.slice(n + 1).find(f), usual = VERBS[a.do][1] || 0;
+        if (seated && (["go", "jump", "dance"].includes(a.group) || (a.group === "posture" && !chair(a)))) rise(a.t);
         if (a.group === "go") {
           let to = a.path ? a.path.map((p) => (Array.isArray(p) ? p : [p.x, p.z])) : null;
           if (!to) {
@@ -199,6 +206,12 @@ export function actors(K) {
             if (!goal) throw new Error(`${who.name}: "${a.do}" needs to: [x, z], a character, or path: [[x, z], ...]`);
             if (other) { const d = Math.hypot(goal.x - here.x, goal.z - here.z), gap = a.gap ?? (who.radius + other.radius + 0.12); if (d <= gap + 0.05) return; goal.x = mix(goal.x, here.x, gap / d); goal.z = mix(goal.z, here.z, gap / d); }
             to = [[goal.x, goal.z]];
+          }
+          const seat = nextPose(n);
+          if (chair(seat)) {       // he stops in front of the chair, not in it
+            const end = to[to.length - 1], was = to.length > 1 ? to[to.length - 2] : [here.x, here.z], back2 = { x: end[0], z: end[1] };
+            seat.place = back2; seat.way = seat.face !== undefined ? facing(seat.face, back2, seat.t) : Math.atan2(was[0] - end[0], was[1] - end[1]);
+            to = [...to.slice(0, -1), [end[0] + Math.sin(seat.way) * reachOut, end[1] + Math.cos(seat.way) * reachOut]];
           }
           const pts = [[here.x, here.z], ...to.filter((p, i) => i || Math.hypot(p[0] - here.x, p[1] - here.z) > 0.05)];
           if (pts.length < 2) return;
@@ -215,6 +228,7 @@ export function actors(K) {
           return;
         }
         a.start = a.t;
+        if (chair(a)) { if (a.place) a.start = Math.max(a.t, free, Math.abs(near(a.way - turn)) > 0.12 ? wheel(Math.max(a.t, free), a.way) : 0); seated = a; }
         const held = a.do === "hug" && !four ? whoOf(a.at) : null, low = (acts, t) => acts.filter((b) => b.group === "posture" && b.t <= t + 0.05).pop();
         if (held && !["sit", "kneel", "lie", "sleep"].includes((low(acts, a.t) || {}).do)) {
           const goal = held.at(a.t + 1), d = Math.hypot(goal.x - here.x, goal.z - here.z), his = (low(held.d.acts, a.t) || {}).do, gap = 0.088 * (who.height + held.height) + (his === "sit" ? 0.15 * held.height : his === "kneel" ? 0.05 * held.height : 0);
@@ -230,11 +244,13 @@ export function actors(K) {
         if (facesIt) { const want = facing(a.at, here, a.t + 0.3), off = Math.abs(near(want - turn)); if (off > (a.group === "look" ? 1.25 : 0.55)) { const on = wheel(a.t, want); if (a.group !== "look") a.start = Math.max(a.t, on - 0.35); } }
         const next = later((b) => b.group === a.group || (a.group === "posture" && ["go", "jump", "dance"].includes(b.group)) || (["hand", "head"].includes(a.group) && !["hold", "carry"].includes(a.do) && !a.for && (b.group === "go" || (b.do === "stand" && a.do !== "wave"))) || (a.group === "dance" && ["go", "posture"].includes(b.group)));
         a.end = a.for ? a.start + a.for : a.until ?? (usual ? a.start + usual : 1e9); if (next) a.end = Math.min(a.end, Math.max(next.t + 0.25, a.start + 0.3));
+        if (chair(a) && a.place) { shifts.push({ from: a.start, to: a.start + Math.min(0.75, (a.end - a.start) / 2), dx: a.place.x - here.x, dz: a.place.z - here.z }); here = { ...a.place }; free = Math.max(free, a.start + 0.75); }
       });
       // Feet between the walks: they step after every turn and come to rest side by side
       stands = []; const all = [...segments].sort((p, q) => p.from - q.from);
       for (let i = 0; i <= all.length; i++) stands.push({ from: i ? all[i - 1].to : -1e3, to: all[i] ? all[i].from : 1e9, before: all[i - 1], after: all[i] });
       for (const s of all) for (const l of s.go.landings) { const b = s.at(l.d + (four ? who.hips[l.foot].z : 0)), k = who.hips[l.foot].x * (four ? 1 : 0.8); steps.push({ t: l.t, foot: l.foot, x: b.x + Math.cos(b.turn) * k, z: b.z - Math.sin(b.turn) * k, turn: b.turn, power: s.go.jump ? 1 : s.sneak ? 0.3 : 0.8 }); }
+      if (seated && seated.end < 1e8) rise(seated.end - 0.25);
       const spots = steps.length ? steps : [start];
       openPrints(Math.min(...spots.map((s) => s.x)) - 0.5, Math.min(...spots.map((s) => s.z)) - 0.5, Math.max(...spots.map((s) => s.x)) + 0.5, Math.max(...spots.map((s) => s.z)) + 0.5); again();
       for (const s of spots) ways.push([s.x, s.z]); clearWay();
@@ -242,12 +258,14 @@ export function actors(K) {
       for (const s of steps) if (s.t >= 0) window.__studioSteps.push({ t: Math.round(s.t * 1000) / 1000, name: who.name, power: s.power });
       who.steps = steps; busy = false; ready = true;
     }
+    const moved = (t, since) => shifts.reduce(([x, z], s) => { const k = !since || s.from >= since.from ? ramp(t, s.from, s.to) : 0; return [x + s.dx * k, z + s.dz * k]; }, [0, 0]);
     /** Where he is at second t: { x, z, turn }, without the sway of the walk. */
     const base = (t) => {
-      compile(); let p = { x: start.x, z: start.z, turn: start.turn };
+      compile(); let p = { x: (start.stand || start).x, z: (start.stand || start).z, turn: start.turn };
       for (const s of segments) { if (t < s.from) break; const q = s.at(s.go.dist(t)); p = q; const f = ramp(t, s.from, s.from + 0.35); p.turn = s.first + near(q.turn - s.first) * (s.from <= 0 ? 1 : f); }
       let latest = segments.filter((s) => t >= s.from).pop();
       for (const w of turns) if (t >= w.from && (!latest || w.from >= latest.to - 0.2)) p.turn = w.a + (w.b - w.a) * ramp(t, w.from, w.to);
+      const [dx, dz] = moved(t, latest); p.x += dx; p.z += dz;
       return p;
     };
     const walking = (t) => segments.find((s) => t >= s.from && t <= s.to);
@@ -264,11 +282,12 @@ export function actors(K) {
       for (const w of turns) if (w.from >= st.from - 0.2 && w.from <= st.to) { const n = Math.max(1, Math.ceil(Math.abs(w.b - w.a) / 0.75)), long = (w.to - w.from + 0.15) / n; for (let k = 0; k < n; k++) moves.push([w.from - 0.05 + (k + (order % 2) * 0.45) * long, long * 0.52, (at) => home(i, at + long * 0.9)]); }
       if (st.after && st.after.from > 0.3) moves.push([st.after.from - 0.3 + (order % 2) * 0.12, 0.18, () => striding(st.after, i, st.after.from)]);
       moves.sort((a, b) => a[0] - b[0]);
-      let p = st.before ? striding(st.before, i, st.before.to) : home(i, Math.max(-1, Math.min(...turns.map((w) => w.from), 0) - 0.5));
+      let since = st.before ? st.before.to : Math.max(-1, Math.min(...turns.map((w) => w.from), 0) - 0.5), p = st.before ? striding(st.before, i, since) : home(i, since);
       for (const [at, long, goal] of moves) {
         if (t < at) break; const q = goal(at), u = clamp((t - at) / long), e = ease(u);
-        p = { x: mix(p.x, q.x, e), z: mix(p.z, q.z, e), turn: p.turn + near(q.turn - p.turn) * e, up: Math.sin(Math.PI * u) * leg * 0.11, pitch: Math.sin(Math.PI * u) * 0.25, down: u >= 1 };
+        p = { x: mix(p.x, q.x, e), z: mix(p.z, q.z, e), turn: p.turn + near(q.turn - p.turn) * e, up: Math.sin(Math.PI * u) * leg * 0.11, pitch: Math.sin(Math.PI * u) * 0.25, down: u >= 1 }; since = Math.min(t, at + long);
       }
+      const now2 = moved(t, st.before), then = moved(since, st.before); p = { ...p, x: p.x + now2[0] - then[0], z: p.z + now2[1] - then[1] };      // on the way up from a chair
       return { up: 0, pitch: 0, down: true, ...p };
     };
     const still = { cycle: 0, moving: 0, pitch: 0, sway: 0, up: 0, squash: 0 };
@@ -715,7 +734,7 @@ export function actors(K) {
     const hero = new THREE.Group(); scene.add(hero);
     const four = KINDS[k] === "beast", who = { kind: k, four, name: o.name || `${k}${cast.length + 1}`, hero, grip: [new THREE.Vector3(), new THREE.Vector3()], headPos: new THREE.Vector3(), seed: cast.length * 1.7 + 0.4, pressed: 0, tempo: o.tempo };
     const made = { robot, person, beast }[KINDS[k]]({ ...o, kind: k }, who), { r, m } = made;
-    who.leg = four ? m.leg : m.hip; who.height = four ? m.J.head[1] + m.hs * 0.5 : m.H; who.radius = four ? m.S * 0.62 : m.H * 0.16; who.hips = who.hips || [new THREE.Vector3(m.gap, m.hip, 0), new THREE.Vector3(-m.gap, m.hip, 0)];
+    who.leg = four ? m.leg : m.hip; who.height = four ? m.J.head[1] + m.hs * 0.5 : m.H; who.thigh = four ? 0 : m.l1 * 0.98; who.radius = four ? m.S * 0.62 : m.H * 0.16; who.hips = who.hips || [new THREE.Vector3(m.gap, m.hip, 0), new THREE.Vector3(-m.gap, m.hip, 0)];
     who.slot = cast.reduce((n, c) => n + c.hips.length + 1, travellers.reduce((n, w) => n + (w.cast ? 0 : w.hips + 1), 0));
     who.sink = () => Math.min(0.05, who.leg * 0.09) * (SOFT[ground.kind] || 0);
     who.d = director(who, o); who.play = who.d.play; who.bones = r; who.size = m;
@@ -729,7 +748,8 @@ export function actors(K) {
     who.eye = (t) => { const p = who.at(t), y = four ? m.J.head[1] : m.chin + 0.5 * m.hh; p.y += y - who.lowered(t); if (four) { const a = who.facing(t); p.x += Math.sin(a) * m.J.head[2]; p.z += Math.cos(a) * m.J.head[2]; } return p; };
     const pressAll = (t) => { const list = who.d.steps, size = four ? [m.foot * 1.7, m.foot * 2.2] : [0.060 * m.H, 0.155 * m.H]; for (; who.pressed < list.length && list[who.pressed].t <= t; who.pressed++) { const s = list[who.pressed]; if (!SOFT[ground.kind]) continue; press(s.x, s.z, s.turn, size[0], size[1], four); if (s.t >= 0) kick(s, who.leg, s.power); } };
     who.update = (t) => { (four ? poseFour : poseTwo)(who, r, m, t); pressAll(t); for (const h of held) if (h.who === who) h.move(t); };
-    who.hold = (thing, h = {}) => { held.push({ who, move: (t) => { const from2 = h.t ?? -1, to = h.until ?? 1e9; if (t < from2 || t > to) return; const g = who.grip[h.hand === "left" ? 0 : 1]; if (h.both) thing.position.copy(who.grip[0]).add(who.grip[1]).multiplyScalar(0.5); else thing.position.copy(g); if (h.offset) thing.position.add(V(h.offset).applyAxisAngle(UP, hero.rotation.y)); thing.rotation.y = hero.rotation.y + (h.turn || 0); } }); return who; };
+    who.hold = (thing, h = {}) => { if (!thing.parent) scene.add(thing); held.push({ who, thing, from: h.t ?? -1, move: (t) => { const from2 = h.t ?? -1, to = h.until ?? 1e9; if (t < from2) return;
+      if (t > to) { if (held.some((q) => q.thing === thing && q.from >= to - 0.6 && q.from <= t)) return; const u = t - to; thing.position.y = Math.max(ground.y(thing.position.x, thing.position.z) + 0.03, (thing.userData.last ?? thing.position.y) - 4.9 * u * u); return; } const g = who.grip[h.hand === "left" ? 0 : 1]; if (h.both) thing.position.copy(who.grip[0]).add(who.grip[1]).multiplyScalar(0.5); else thing.position.copy(g); if (h.offset) thing.position.add(V(h.offset).applyAxisAngle(UP, hero.rotation.y)); thing.rotation.y = hero.rotation.y + (h.turn || 0); thing.userData.last = thing.position.y; } }); return who; };
     who.cast = true; cast.push(who); travellers.push(who);
     return who;
   }

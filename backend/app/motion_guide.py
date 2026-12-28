@@ -55,7 +55,7 @@ s.start();
 ## Acting: `actor.play([{t, do, at, to, for, until}])`
 `t` is the second it begins. `at` is whom or what it is done to: an actor, [x,y,z], an object or "camera". `for` is how long, `until` is the second it ends; without them it lasts as long as it should, or until the next one of its sort. Things of different sorts go on together: he walks, looks at her, talks and smiles.
 - Going, with `to:[x,z]` or `to: actor` (stops in front of him) or `path:[[x,z],...]`: walk, run, trot, hop, sneak. Feet stay where they land. A person walks about 1.2 m a second and runs 3.
-- Body: stand, sit, kneel, crouch, lie, sleep, bow, turn, jump, dance, tremble. Sitting is on the ground; `seat: .45` puts him on a chair or bench of that height.
+- Body: stand, sit, kneel, crouch, lie, sleep, bow, turn, jump, dance, tremble. Sitting is on the ground; `seat: .45` puts him on a chair or bench of that height: `at`, or where the walk before it ends, is the middle of the seat, and `face` (in sit) is where the chair looks. He stops in front of it, sits down, and rises to stand in front of it.
 - Hands: wave, point, reach, give, pet, hug, hold, carry, drop, think, clap, cheer, shrug, cry, cover face, hands on hips, cross arms, pray, eat, write, wipe tears. `hug` with `at: actor` steps up to him by itself; give it to both.
 - Head: look, nod, shake head, tilt, sniff, nuzzle, howl. Animals: bark, wag.
 - Feelings stay until the next one: calm, smile, happy, laugh, love, sad, angry, surprised, scared, sleepy.

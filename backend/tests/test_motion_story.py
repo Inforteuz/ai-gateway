@@ -180,7 +180,7 @@ def test_a_story_is_answered_with_its_link_at_once_and_appears_there(env, setup,
     told = _told(env, setup, 20)
     link = re.search(r"\S*/v1/media/\S+", told)[0]
     path = link[link.index("/v1/media/"):]
-    assert "is being drawn now" in told and "in about 13 minutes" in told and "Do not say it is finished" in told
+    assert "is being drawn now" in told and "in about 18 minutes" in told and "Do not say it is finished" in told
     assert _job(env)["status"] == "in_progress"
     page = env.client.get(path, headers={"accept": "text/html,*/*", "accept-language": "uz,ru;q=0.8"})
     assert page.status_code == 202 and "Video tayyorlanmoqda" in page.text and 'http-equiv="refresh"' in page.text
@@ -275,3 +275,26 @@ def test_a_hug_brings_two_people_together():
     plan = ACTORS[ACTORS.index('a.do === "hug" && !four'):]
     assert "whoOf(a.at)" in plan[:60] and "segments.push" in plan[:2000]            # who stands walks up to the other
     assert "steps up to him by itself" in motion_guide.GUIDE
+
+
+def test_nobody_stands_inside_the_chair_he_sat_on():
+    """2026-12-28, owner: the grandfather rose with his legs in the bench. The place of someone seated is the middle of the
+    seat; to stand, he comes forward by the length of a thigh, and who walks to a chair stops as far in front of it."""
+    plan = ACTORS[ACTORS.index("  function director(who, o)"):ACTORS.index("/** Where he is at second t")]
+    assert "who.thigh = four ? 0 : m.l1" in ACTORS
+    assert "shifts.push({ from: t0 + 0.3, to: t0 + 0.9, dx, dz })" in plan                      # up and forward
+    assert "if (seated && ([\"go\", \"jump\", \"dance\"].includes(a.group)" in plan                # also when he simply walks off
+    assert "to = [...to.slice(0, -1), [end[0] + Math.sin(seat.way) * reachOut" in plan          # and in front, before sitting
+    assert "const now2 = moved(t, st.before)" in ACTORS                                         # the feet go with the body
+
+
+def test_a_thing_in_the_hand_is_seen_and_falls_when_let_go():
+    """The rose of the same story was never added to the scene, so nobody saw it."""
+    hold = ACTORS[ACTORS.index("who.hold = (thing"):]
+    assert hold.index("if (!thing.parent) scene.add(thing)") < hold.index("held.push(")
+    assert "4.9 * u * u" in hold
+
+
+def test_a_shot_of_a_place_is_not_taken_for_a_person():
+    """An array has `.at` too: a camera pointed at [x, y, z] stopped the whole page."""
+    assert "who.filter((w) => w.at && !Array.isArray(w))" in (FOLDER / "studio.js").read_text()

@@ -33,7 +33,7 @@ float fbm(vec2 p){ float a=.5,s=0.; for(int i=0;i<6;i++){ s+=a*vnoise(p); p=mat2
 const LOOKS = {
   day: { top: "#2f6fc4", horizon: "#bcd9ee", sun: "#fff1dc", at: [0.55, 0.62, 0.45], power: 4.2, sky: 0.9, clouds: 0.55, exposure: 0.95, haze: 0.010 },
   sunrise: { top: "#4a78b8", horizon: "#ffcf9e", sun: "#ffbe7d", at: [-0.62, 0.26, -0.55], power: 5.0, sky: 0.85, clouds: 0.5, exposure: 1.0, haze: 0.018 },
-  golden: { top: "#5b86bd", horizon: "#ffd7a3", sun: "#ffc27a", at: [0.7, 0.30, 0.35], power: 5.2, sky: 0.8, clouds: 0.45, exposure: 0.98, haze: 0.014 },
+  golden: { top: "#5b86bd", horizon: "#efdcc4", sun: "#ffcb8c", at: [0.7, 0.36, 0.35], power: 6.0, sky: 0.72, clouds: 0.45, exposure: 0.98, haze: 0.014 },
   overcast: { top: "#9fb0bf", horizon: "#dfe5e8", sun: "#ffffff", at: [0.2, 0.9, 0.35], power: 1.4, sky: 1.25, clouds: 0.95, exposure: 1.0, haze: 0.022 },
   night: { top: "#070d22", horizon: "#22345e", sun: "#a9c4ff", at: [-0.4, 0.6, 0.45], power: 1.3, sky: 0.55, clouds: 0.3, exposure: 1.35, haze: 0.020, stars: 1 },
   studio: { top: "#d9dce2", horizon: "#f3f4f6", sun: "#fff6ea", at: [0.55, 0.85, 0.6], power: 3.0, sky: 0.85, clouds: 0, exposure: 0.92, haze: 0 },
@@ -101,10 +101,11 @@ export function lightOf(options) {
 export async function studio(options = {}) {
   window.__studio = true; window.__studioStarted = false;
   const look = lightOf(options);
-  // The scene is drawn at `ratio` with 4 samples a pixel; the last pass brings it to the full size and sharpens it
-  // (the renderer sets a lower one when the scene is too slow for its time limit).
+  // Two layers: characters and props are drawn in every pixel of the picture; the land and what grows on it at `ratio`
+  // (the renderer sets a lower one when the scene is too slow for its time limit), and mostly out of focus anyway.
   const width = innerWidth, height = innerHeight, ratio = window.__studioRatio || options.ratio || 1;
-  const W = Math.round(width * ratio), H = Math.round(height * ratio);
+  const W = Math.round(width * ratio), H = Math.round(height * ratio), FW = Math.max(W, Math.round(width * devicePixelRatio)), FH = Math.max(H, Math.round(height * devicePixelRatio));
+  const LAND = 1, scenery = (...list) => { for (const o of list) o.traverse((x) => x.layers.set(LAND)); return list[0]; };
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: true });
   renderer.setPixelRatio(devicePixelRatio);
   renderer.setSize(width, height);
@@ -178,6 +179,9 @@ export async function studio(options = {}) {
   sun.shadow.normalBias = 0.025;
   const rim = new THREE.DirectionalLight(C(look.sun).lerp(C("#fff"), 0.4), look.power * 0.28);
   scene.add(sun, sun.target, rim, rim.target);
+  // Both layers cast shadows, whichever of them is being drawn
+  const castShadows = renderer.shadowMap.render;
+  renderer.shadowMap.render = function (lights, world, eye) { const kept = eye.layers.mask; eye.layers.enableAll(); castShadows.call(this, lights, world, eye); eye.layers.mask = kept; };
   const reach = options.reach || 14;                      // metres around the target that get sun shadows
   Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 120 });
 
@@ -345,9 +349,11 @@ export async function studio(options = {}) {
       s.fragmentShader = s.fragmentShader.replace("#include <common>", `#include <common>\nvarying vec3 vW; uniform vec3 uA,uB,uP; uniform float uW,uBend,uShine; uniform sampler2D uN,uPrint; uniform vec4 uPrintAt; uniform vec4 uC[24]; uniform int uCn;
         float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
         float printed(vec2 p){ vec2 u=(p-uPrintAt.xy)/uPrintAt.z+.5; return uPrintAt.w>0.&&u.x>0.&&u.y>0.&&u.x<1.&&u.y<1.?texture2D(uPrint,u).r-.502:0.; }
+        float grit(vec2 p,float k){ p*=k; vec2 g=floor(p); float r=hash(g); vec2 q=fract(p)-.5-(vec2(hash(g+7.),hash(g+3.))-.5)*.55; q.x*=.75+.5*r; return smoothstep(.09+.17*r,.05+.10*r,length(q))*step(.45,r)*(r*1.6-.3); }
+        float stones(vec2 p){ return grit(p,17.)+grit(p+3.7,41.)*.6; }
         float bumps(vec2 p){ return texture2D(uN,p*.11).r*.62+texture2D(uN,p.yx*.43).r*.26+texture2D(uN,p*1.9).r*.12; }`)
         .replace("#include <map_fragment>", `float n=texture2D(uN,vW.xz*.045).r*.6+texture2D(uN,vW.zx*.21).r*.4, f=texture2D(uN,vW.xz*1.3).r; vec3 c=mix(uA,uB,smoothstep(.3,.7,n))*(${kind === "snow" ? ".90+.2*f" : ".62+.76*f"});
-          if(uW>0.){ float e=abs(vW.z-sin(vW.x*.22)*uBend)+(n-.5)*.7; c=mix(uP*(.60+.75*f)*(.8+.4*n),c,smoothstep(uW*.42,uW*.62,e)); }
+          if(uW>0.){ float e=abs(vW.z-sin(vW.x*.22)*uBend)+(n-.5)*.7; float st=stones(vW.xz)*smoothstep(16.,5.,length(vViewPosition)), fine=texture2D(uN,vW.xz*5.).r; c=mix(uP*(.60+.75*f)*(.72+.56*n)*(.80+.40*fine)*(1.+st*.42),c,smoothstep(uW*.42,uW*.62,e)); }
           diffuseColor.rgb=${kind === "floor" ? "uA" : "c"};
           float pr=printed(vW.xz); diffuseColor.rgb*=mix(vec3(1.),${kind === "snow" ? "vec3(.46,.56,.76)" : "vec3(.52)"},clamp(-pr*2.6,0.,1.)*uPrintAt.w);
           float under=0.; for(int i=0;i<24;i++){ if(i>=uCn) break; vec2 q=(vW.xz-uC[i].xz)/uC[i].w; under+=exp(-dot(q,q)*1.4)*exp(-max(uC[i].y,0.)/uC[i].w*1.6); }
@@ -359,7 +365,7 @@ export async function studio(options = {}) {
         .replace("#include <emissivemap_fragment>", `if(uShine>0.){ vec2 g=floor(vW.xz*130.); float s=hash(g), a=hash(g+floor(cameraPosition.xz*9.)); totalEmissiveRadiance+=vec3(.9,.95,1.)*step(.9965,s)*step(.55,a)*uShine*smoothstep(7.,2.,length(vViewPosition)); }`);
     };
     ground.path = path;
-    const mesh = new THREE.Mesh(g, m); mesh.receiveShadow = true; scene.add(mesh);
+    const mesh = new THREE.Mesh(g, m); mesh.receiveShadow = true; scene.add(scenery(mesh));
     return mesh;
   }
   const offPath = (x, z, gap = 0.6) => !ground.path || Math.abs(z - Math.sin(x * 0.22) * ground.path[2]) > ground.path[1] * 0.5 + gap;
@@ -374,7 +380,7 @@ export async function studio(options = {}) {
       ms.forEach((x, i) => { m.setMatrixAt(i, x); m.setColorAt(i, cs[i]); });
       m.castShadow = cast; m.receiveShadow = true; m.computeBoundingSphere(); m.boundingSphere.radius += 0.3; group.add(m);
     }
-    scene.add(group);
+    scene.add(scenery(group));
     return group;
   };
 
@@ -407,7 +413,7 @@ export async function studio(options = {}) {
         const y = ground.y(x, z) + height * rnd(0.8, 1.3), s = rnd(0.035, 0.06), ry = rnd(6.283), rx = rnd(-0.4, 0.4);
         place(f, i, x, y, z, s, ry, rx); place(heart, i, x, y + s * 0.1, z, s, ry, rx); f.setColorAt(i, tones[i % tones.length]);
       }
-      f.castShadow = true; scene.add(f, heart);
+      f.castShadow = true; scene.add(f, heart); scenery(f, heart);
     }
     return mesh;
   }
@@ -455,19 +461,19 @@ export async function studio(options = {}) {
         put(t, D.matrix, c);
       }
     }));
-    trunk.frustumCulled = false; scene.add(trunk); woods.push({ trunk, crown, spots, asked: o });
+    trunk.frustumCulled = false; scene.add(scenery(trunk)); woods.push({ trunk, crown, spots, asked: o });
     if (o.forest !== false && ground.kind !== "floor" && !woods.far && (woods.far = true)) {      // the rest of the forest, far off; behind a meadow with a few placed trees too
       const pine = kind === "pine", n2 = 520, board = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0), up = board.attributes.normal; for (let i = 0; i < up.count; i++) up.setXYZ(i, 0, 1, 0);
       const paper = new THREE.MeshBasicMaterial({ map: painted(pine), alphaTest: 0.42, side: THREE.DoubleSide, color: C(look.sun).multiplyScalar(look.power * 0.17).add(C(look.top).lerp(C(look.horizon), 0.55).multiplyScalar(look.sky * 0.45)) });
       const far3 = new THREE.InstancedMesh(board, paper, n2);
       for (let i = 0; i < n2; i++) { const q = i / n2 * TAU * 3 + rnd(0.05), r = far + 2 + 36 * Math.pow(rnd(), 0.8), x = Math.cos(q) * r, z = Math.sin(q) * r, h = height * rnd(0.8, 1.45), w2 = h * (pine ? 0.55 : 0.85) * (rnd() < 0.5 ? -1 : 1); place(far3, i, x, ground.y(x, z) - 0.15, z, [w2, h, 1], Math.atan2(-x, -z)); far3.setColorAt(i, c.copy(a).lerp(b, rnd()).multiplyScalar(rnd(0.75, 1.15))); }
-      far3.frustumCulled = false; scene.add(far3);
+      far3.frustumCulled = false; scene.add(scenery(far3));
     }
     if (kind !== "pine" && ground.kind !== "snow" && ground.kind !== "asphalt" && o.litter !== 0) {
       const leaf = new THREE.BufferGeometry(); leaf.setAttribute("position", new THREE.Float32BufferAttribute([0, 0, -1, 0.5, 0.12, -0.1, 0, 0.02, 1, -0.5, 0.12, -0.1], 3)); leaf.setAttribute("normal", new THREE.Float32BufferAttribute([0, 1, 0, 0.3, 1, 0, 0, 1, 0, -0.3, 1, 0], 3)); leaf.setIndex([0, 3, 1, 1, 3, 2]);
-      const N = o.litter ?? 1500, fallen = new THREE.InstancedMesh(leaf, foliage(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), ".0"), N), dry = C("#8a5a2a");
-      for (let i = 0; i < N; i++) { const q = rnd(6.283), r = Math.pow(rnd(), 0.6) * 12, x = Math.cos(q) * r, z = Math.sin(q) * r; place(fallen, i, x, ground.y(x, z) + 0.008 + rnd(0.01), z, rnd(0.016, 0.034), rnd(6.283), rnd(-0.35, 0.35), rnd(-0.35, 0.35)); fallen.setColorAt(i, c.copy(a).lerp(b, rnd()).lerp(dry, rnd(0.1, 0.8))); }
-      fallen.receiveShadow = true; fallen.frustumCulled = false; scene.add(fallen);
+      const N = o.litter ?? 4200, fallen = new THREE.InstancedMesh(leaf, foliage(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), ".0"), N), dry = C("#8a5a2a");
+      for (let i = 0; i < N; i++) { const q = rnd(6.283), r = Math.pow(rnd(), 0.6) * 12, x = Math.cos(q) * r, z = Math.sin(q) * r; place(fallen, i, x, ground.y(x, z) + 0.008 + rnd(0.01), z, rnd(0.013, 0.036), rnd(6.283), rnd(-0.6, 0.6), rnd(-0.6, 0.6)); fallen.setColorAt(i, c.copy(a).lerp(b, rnd()).lerp(dry, rnd(0.1, 0.8))); }
+      fallen.receiveShadow = true; fallen.frustumCulled = false; scene.add(scenery(fallen));
     }
     return { trunk, crown, spots };
   }
@@ -515,7 +521,7 @@ export async function studio(options = {}) {
     g.computeVertexNormals();
     const mesh = solid(new THREE.InstancedMesh(g, ground.kind === "snow" ? snowy(mat.stone(color)) : mat.stone(color), count));
     for (let i = 0; i < count; i++) { let x, z, k = 0; do { const q = rnd(6.283), r = rnd(1.5, radius); x = Math.cos(q) * r; z = Math.sin(q) * r; } while (!offPath(x, z, 0.1) && k++ < 30); place(mesh, i, x, ground.y(x, z), z, size * rnd(0.3, 1.4), rnd(6.283), rnd(-0.2, 0.2)); }
-    scene.add(mesh); stones.push(mesh); clearWay();
+    scene.add(scenery(mesh)); stones.push(mesh); clearWay();
     return mesh;
   }
 
@@ -566,7 +572,7 @@ export async function studio(options = {}) {
     film = list.map((s) => ({ ...s, t: Number(s.t) || 0 })).sort((a, b) => a.t - b.t).map((s, i, all) => {
       const end = all[i + 1] ? all[i + 1].t : s.t + Math.max(3, window.__studioSeconds ? window.__studioSeconds - s.t : 5), middle = (s.t + end) / 2;
       const who = (Array.isArray(s.on) && !(typeof s.on[0] === "number") ? s.on : [s.on]).filter(Boolean).map((w) => (typeof w === "string" ? travellers.find((x) => x.name === w) || cast.cast.find((x) => x.name === w) : w)).filter(Boolean);
-      const [share, up, lens] = SIZES[s.size] || SIZES.full, people = who.filter((w) => w.at), place = who.find((w) => Array.isArray(w) || w.isVector3);
+      const [share, up, lens] = SIZES[s.size] || SIZES.full, people = who.filter((w) => w.at && !Array.isArray(w)), place = who.find((w) => Array.isArray(w) || w.isVector3);
       const tall = people.length ? Math.max(...people.map((w) => w.height || w.leg * 2.2)) : (s.height3 || 1.6), fov = s.fov || lens;
       const aim = (t) => {                                  // the middle of everybody in the shot, at the height the size looks at
         if (!people.length) return place ? V(place) : new THREE.Vector3(0, 0.8, 0);
@@ -727,10 +733,14 @@ export async function studio(options = {}) {
   });
 
   // --- picture: scene, ambient occlusion, depth of field, bloom, grading
-  const main = target(W, H, { samples: options.samples ?? 4, depthBuffer: true });
-  main.depthTexture = new THREE.DepthTexture(W, H, THREE.UnsignedIntType);
+  // R11F: half the bytes to average, a fifth off every frame
+  const layer = (w, h) => { const t = target(w, h, { samples: options.samples ?? 4, depthBuffer: true, format: THREE.RGBFormat, type: THREE.HalfFloatType, internalFormat: "R11F_G11F_B10F" }); t.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType); return t; };
+  const back = layer(W, H), main = layer(FW, FH);
+  const lay = Quad.mat(`varying vec2 vUv; uniform sampler2D tC,tD; void main(){ gl_FragColor=texture2D(tC,vUv); gl_FragDepth=texture2D(tD,vUv).x; }`, { tC: { value: back.texture }, tD: { value: back.depthTexture } });
+  const under = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), lay); under.renderOrder = -1e9; under.frustumCulled = false; under.matrixAutoUpdate = false;
+  Object.assign(lay, { depthTest: true, depthWrite: true, depthFunc: THREE.AlwaysDepth });
   const half = [W / 2, H / 2], quarter = [W / 4, H / 4];
-  const ao = target(...half, { type: THREE.UnsignedByteType }), soft = target(...half), soft2 = target(...half);
+  const ao = target(...half, { type: THREE.UnsignedByteType }), ao2 = target(...half, { type: THREE.UnsignedByteType }), soft = target(...half), soft2 = target(...half);
   const glow = [target(...quarter), target(...quarter), target(W / 12, H / 12), target(W / 12, H / 12)];
   const near = { value: camera.near }, far = { value: camera.far }, proj = { value: camera.projectionMatrix }, inv = { value: camera.projectionMatrixInverse };
   const depth = { value: main.depthTexture }, focus = { value: 8 }, aperture = { value: within(options.blur, 0, 2, 1) };
@@ -748,25 +758,28 @@ export async function studio(options = {}) {
     void main(){ float c0=coc(z(vUv)); vec3 s=min(texture2D(tC,vUv).rgb,vec3(9.)); float w=1.; 
       for(int i=0;i<18;i++){ float k=sqrt((float(i)+.5)/18.), a=float(i)*2.39996; vec2 u=vUv+vec2(cos(a),sin(a))*k*max(c0,.6)*px; float c=coc(z(u)), m=step(k*max(c0,.6)-1.2,c); s+=min(texture2D(tC,u).rgb,vec3(9.))*m; w+=m; }
       gl_FragColor=vec4(s/w,1.); }`, { tC: { value: main.texture }, tD: depth, near, far, focus, aperture, px: { value: new THREE.Vector2(2 / W, 2 / H) } });
+  const half1 = { value: new THREE.Vector2(2 / W, 2 / H) };
+  const smooth = Quad.mat(`varying vec2 vUv; uniform sampler2D tC; uniform vec2 px; ${DEPTH} void main(){ float d=z(vUv), s=0., w=0.; for(int y=0;y<4;y++) for(int x=0;x<4;x++){ vec2 u=vUv+(vec2(float(x),float(y))-1.5)*px; float k=exp(-abs(z(u)-d)/(d*.02+.02))+1e-3; s+=texture2D(tC,u).r*k; w+=k; } gl_FragColor=vec4(vec3(s/w),1.); }`, { tC: { value: ao.texture }, tD: depth, near, far, px: half1 });
+  const melt = Quad.mat(`varying vec2 vUv; uniform sampler2D tC; uniform vec2 px; ${DEPTH} ${COC} void main(){ float c0=min(coc(z(vUv)),4.)*.55; vec3 s=texture2D(tC,vUv).rgb; float w=1.; for(int i=0;i<8;i++){ float a=float(i)*.7854+.39; vec2 u=vUv+vec2(cos(a),sin(a))*c0*px; float m=step(.35*c0,coc(z(u))+.01); s+=texture2D(tC,u).rgb*m; w+=m; } gl_FragColor=vec4(s/w,1.); }`, { tC: { value: soft.texture }, tD: depth, near, far, focus, aperture, px: half1 });
   const bright = Quad.mat(`varying vec2 vUv; uniform sampler2D tC; void main(){ vec3 c=min(texture2D(tC,vUv).rgb,vec3(14.)); float l=max(c.r,max(c.g,c.b)); gl_FragColor=vec4(c*smoothstep(.95,2.2,l),1.); }`, { tC: { value: soft.texture } });
   const blur = Quad.mat(`varying vec2 vUv; uniform sampler2D tC; uniform vec2 d; void main(){ vec3 s=texture2D(tC,vUv).rgb*.1964; s+=(texture2D(tC,vUv+d*1.41).rgb+texture2D(tC,vUv-d*1.41).rgb)*.2969; s+=(texture2D(tC,vUv+d*3.29).rgb+texture2D(tC,vUv-d*3.29).rgb)*.0945; s+=(texture2D(tC,vUv+d*5.2).rgb+texture2D(tC,vUv-d*5.2).rgb)*.0104; gl_FragColor=vec4(s,1.); }`, { tC: { value: null }, d: { value: new THREE.Vector2() } });
-  const grade = Quad.mat(`varying vec2 vUv; uniform sampler2D tC,tS,tA,tB,tG; uniform vec2 px; uniform float exposure,uTime,saturation,contrast,fade; ${DEPTH} ${COC}
+  const grade = Quad.mat(`varying vec2 vUv; uniform sampler2D tC,tS,tA,tB,tG; uniform vec2 px,fine; uniform float exposure,uTime,saturation,contrast,fade; ${DEPTH} ${COC}
     vec3 aces(vec3 v){ v=mat3(.59719,.07600,.02840,.35458,.90834,.13383,.04823,.01566,.83777)*v; v=(v*(v+.0245786)-.000090537)/(v*(.983729*v+.4329510)+.238081); return clamp(mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602)*v,0.,1.); }
     vec3 soft(vec2 u){ vec2 e=px*.75; return (texture2D(tS,u+e).rgb+texture2D(tS,u-e).rgb+texture2D(tS,u+vec2(e.x,-e.y)).rgb+texture2D(tS,u+vec2(-e.x,e.y)).rgb)*.25; }
     vec3 T(vec2 u){ return min(texture2D(tC,u).rgb,vec3(30.)); }
-    void main(){ float d=z(vUv); vec2 e=px*.32; vec3 m=T(vUv), near4=(T(vUv+vec2(e.x,0.))+T(vUv-vec2(e.x,0.))+T(vUv+vec2(0.,e.y))+T(vUv-vec2(0.,e.y)))*.25;
+    void main(){ float d=z(vUv); vec2 e=fine; vec3 m=T(vUv), near4=(T(vUv+vec2(e.x,0.))+T(vUv-vec2(e.x,0.))+T(vUv+vec2(0.,e.y))+T(vUv-vec2(0.,e.y)))*.25;
       vec3 c=mix(clamp(m+(m-near4)*.55,min(m,near4)*.8,max(m,near4)*1.2),soft(vUv),smoothstep(.5,1.6,coc(d)));
-      float a=0.; for(int i=0;i<4;i++) a+=texture2D(tA,vUv+(vec2(float(i-(i/2)*2),float(i/2))-.5)*2.*px).r;      /* the 4x4 pattern of the pass averages out */
-      c*=mix(vec3(1.),mix(vec3(.16,.15,.19),vec3(1.),a*.25),.72);
+      float a=texture2D(tA,vUv).r;
+      c*=mix(vec3(1.),mix(vec3(.16,.15,.19),vec3(1.),a),.72);
       c+=texture2D(tB,vUv).rgb*.10+texture2D(tG,vUv).rgb*.13;
       c=aces(c*exposure*1.75); float l=dot(c,vec3(.2126,.7152,.0722)); c=mix(vec3(l),c,saturation); c=mix(c,c*c*(3.-2.*c),contrast);
       vec2 q=vUv-.5; c*=1.-dot(q,q)*.55; c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(.41666))-.055,step(.0031308,c));
       c*=fade; c+=(fract(sin(dot(gl_FragCoord.xy+uTime*61.,vec2(12.9898,78.233)))*43758.5453)-.5)*.007; gl_FragColor=vec4(c,1.); }`,
-    { tC: { value: main.texture }, tS: { value: soft2.texture }, tA: { value: ao.texture }, tB: { value: glow[0].texture }, tG: { value: glow[2].texture }, tD: depth, near, far, focus, aperture,
-      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, exposure: { value: within(options.exposure, 0.3, 2.5, look.exposure) }, uTime: time, saturation: { value: within(options.saturation, 0, 1.6, 1.08) }, contrast: { value: within(options.contrast, 0, 1, 0.35) }, fade: { value: 1 } });
+    { tC: { value: main.texture }, tS: { value: soft2.texture }, tA: { value: ao2.texture }, tB: { value: glow[0].texture }, tG: { value: glow[2].texture }, tD: depth, near, far, focus, aperture,
+      px: { value: new THREE.Vector2(1 / W, 1 / H).multiplyScalar(2) }, fine: { value: new THREE.Vector2(0.7 / FW, 0.7 / FH) }, exposure: { value: within(options.exposure, 0.3, 2.5, look.exposure) }, uTime: time, saturation: { value: within(options.saturation, 0, 1.6, 0.94) }, contrast: { value: within(options.contrast, 0, 1, 0.35) }, fade: { value: 1 } });
   const blurInto = (from, tmp, to, w, h, k) => { blur.uniforms.tC.value = from.texture; blur.uniforms.d.value.set(k / w, 0); quad.draw(blur, tmp); blur.uniforms.tC.value = tmp.texture; blur.uniforms.d.value.set(0, k / h); quad.draw(blur, to); };
 
-  grade.uniforms.tS.value = soft.texture;
+  grade.uniforms.tS.value = soft2.texture;
   function draw() {
     standing.value = contacts.reduce((n, c, i) => (c.w > 0 ? i + 1 : n), 0);
     const texel = reach * 2 / 2048, sx = focusAt.dot(sunX), sy = focusAt.dot(sunY);      // whole steps of the shadow map, or its edges crawl
@@ -775,8 +788,12 @@ export async function studio(options = {}) {
     rim.target.position.copy(focusAt); rim.position.copy(camera.position).add(new THREE.Vector3(-3, 4, 0));
     camera.updateMatrixWorld(); for (const f of furs) f();
     focus.value = Math.max(0.3, camera.position.distanceTo(focusAt));
-    renderer.setRenderTarget(main); renderer.render(scene, camera);
-    quad.draw(aoMat, ao); quad.draw(dofMat, soft);
+    const sky = scene.background, shadows = renderer.shadowMap;
+    camera.layers.set(LAND); renderer.setRenderTarget(back); renderer.render(scene, camera);
+    // the land is the first thing drawn in the same pass: every pass into a smoothed picture is averaged again, and that is the dearest step
+    camera.layers.set(0); scene.background = null; shadows.autoUpdate = false; scene.add(under); renderer.setRenderTarget(main); renderer.render(scene, camera);
+    scene.remove(under); scene.background = sky; shadows.autoUpdate = true;
+    quad.draw(aoMat, ao); quad.draw(smooth, ao2); quad.draw(dofMat, soft); quad.draw(melt, soft2);
     quad.draw(bright, glow[0]); blurInto(glow[0], glow[1], glow[0], W / 4, H / 4, 1.2); blurInto(glow[0], glow[3], glow[2], W / 12, H / 12, 2.2);
     quad.draw(grade, null);
   }
@@ -785,6 +802,7 @@ export async function studio(options = {}) {
   function start(frame) {
     // A forest has trees all round, also when the page placed only the one its story needs
     if (ground.kind === "forest" && woods.every((w) => w.asked.at && w.asked.forest !== false)) trees({ ...(woods[0] || {}).asked, at: undefined });
+    scene.traverse((o) => { if (o.isLight) o.layers.enable(LAND); });
     window.__studioStarted = true; if (film) window.__studioShots = film.map((s) => (s.t + Math.min(s.end, window.__studioSeconds || s.end)) / 2);
     const from = performance.now();
     const tick = () => {
