@@ -57,7 +57,7 @@ RENDER_TIMEOUT = 420.0
 LOAD_TIMEOUT = 20_000            # ms for the page and its CDN scripts to load
 CONCURRENCY = int(os.getenv("MOTION_CONCURRENCY", "1"))
 FFMPEG = os.getenv("MOTION_FFMPEG", "ffmpeg")
-CLOCK_START = 1767225600000     # 2026-01-01T00:00:00Z
+CLOCK_START = 1767225600        # 2026-01-01T00:00:00Z, in seconds: Playwright's clock reads a bare number as seconds
 # Libraries and fonts a page may load. Everything else (other sites, private addresses, other
 # methods) is refused, so a page cannot reach anything inside the network.
 CDN_HOSTS = frozenset({
@@ -596,14 +596,14 @@ async def _open(browser, job: dict, scale: float, ratio: float, console: list[st
         await context.add_init_script(f"window.__studioSeconds = {job['seconds']:.3f};")
         if ratio:
             await context.add_init_script(f"window.__studioRatio = {ratio};")
+        # Fake time, the same for every render, that moves only when a frame is taken. It is stopped before the page
+        # exists, so the page's scripts start at performance.now() == 0. On an open page pause_at winds the clock
+        # forward instead: a page that draws by requestAnimationFrame's own argument, and half of them do, was
+        # recorded from its 1000th second, empty or with its last scene blown up (2026-12-28).
+        await context.clock.pause_at(CLOCK_START)
         page = await context.new_page()
         page.on("console", lambda m: console.append(m.text[:300]) if m.type == "error" and len(console) < 20 else None)
         page.on("pageerror", lambda e: console.append(str(e)[:300]) if len(console) < 20 else None)
-        # Fake time, the same for every render, that moves only when a frame is taken. Installed
-        # clocks keep flowing with real time until paused; then a slow machine drew the animation
-        # ahead of its frames (a 3 s clip showed 6 s of a canvas animation).
-        await page.clock.install(time=CLOCK_START)
-        await page.clock.pause_at(CLOCK_START + 1000)
         try:
             await page.set_content(job["html"], wait_until="load", timeout=LOAD_TIMEOUT)
         except PlaywrightError as e:
@@ -624,6 +624,7 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
     try:
         page = context.pages[0]
         step = 1000.0 / job["fps"]
+        await page.clock.run_for(TICK)          # a page that draws only in requestAnimationFrame is blank until its first tick
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "clip.mp4")
             ffmpeg = await asyncio.create_subprocess_exec(
