@@ -1004,3 +1004,12 @@
   .console .metric > .metric-ico { grid-row: auto; grid-column: 1 / -1; width: 36px; height: 36px; border-radius: 10px; margin-bottom: 4px; }
   .console .metric > :not(.metric-ico) { grid-column: 1 / -1; }
 }
+
+/* Four and six numbers in a strip: auto-fit left the last one alone on its own row */
+@media (min-width: 561px) {
+  .console .metric-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .console .metric-grid--6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (min-width: 1200px) {
+  .console .metric-grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}

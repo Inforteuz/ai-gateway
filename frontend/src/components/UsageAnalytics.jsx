@@ -19,6 +19,7 @@ function Breakdown({ rows, metric, onSelect, selected, admin = false }) {
         <span className="key-analytics-label"><b>{title}</b>{row.id != null && <small>#{row.id} · {tr(row.status === 'active' ? 'Faol' : 'Bekor qilingan')}{admin && row.email && ` · ${row.email}`}</small>}</span>
         <span className="key-analytics-track"><span style={{ width: `${n ? Math.max(1, n / max * 100) : 0}%` }} /></span>
         <span className="key-analytics-value"><b>{metric === 'cost' ? fmtSom(n) : fmtInt(n)}</b><small>{fmtInt(row.prompt_tokens)} ↑ / {fmtInt(row.completion_tokens)} ↓</small>
+          {row.writing_speed > 0 && <small>{fmtInt(row.writing_speed)} {tr('token/s')}</small>}
           {row.prompt_cache_read_tokens > 0 && <small>{t('promptCache.readCount', { n: fmtInt(row.prompt_cache_read_tokens) })}</small>}
           {row.prompt_cache_write_tokens > 0 && <small>{t('promptCache.writeCount', { n: fmtInt(row.prompt_cache_write_tokens) })}</small>}
         </span>
@@ -62,6 +63,7 @@ export default function UsageAnalytics({ admin = false, keyId, onKeyChange }) {
     {data && <>
       <div className="key-analytics-summary"><strong>{selected ? `${selected.name} · #${selected.id}` : tr('Barcha kalitlar')}</strong>
         <span>{fmtInt(data.totals.prompt_tokens)} ↑ / {fmtInt(data.totals.completion_tokens)} ↓</span><span>{fmtSom(data.totals.cost)}</span>
+        {data.totals.writing_speed > 0 && <span>{tr('Javob yozish tezligi')}: {fmtInt(data.totals.writing_speed)} {tr('token/s')}</span>}
         {data.totals.prompt_cache_read_tokens > 0 && <span>{t('promptCache.readCount', { n: fmtInt(data.totals.prompt_cache_read_tokens) })}</span>}
         {data.totals.prompt_cache_write_tokens > 0 && <span>{t('promptCache.writeCount', { n: fmtInt(data.totals.prompt_cache_write_tokens) })}</span>}
         {data.totals.estimated_tokens > 0 && <span className="dim">{tr('Taxminiy tokenlar')}: {fmtInt(data.totals.estimated_tokens)}</span>}

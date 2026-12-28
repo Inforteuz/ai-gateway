@@ -120,3 +120,26 @@ def test_dashboards_count_todays_scoped_cache_and_handle_missing_measurements(en
     assert admin["prompt_tokens"] == 10299 and admin["prompt_cache_read_tokens"] == 9060
     assert admin["prompt_cache_measured_input_tokens"] == 10099
     assert admin["prompt_cache_write_reports"] == 2
+
+
+def test_writing_speed_is_the_middle_of_real_chat_answers(env):
+    """A picture's invented tokens, a failure and a few-word answer say nothing about speed."""
+    uid = add_user(env, email="keys@example.com"); _, a = add_key(env, uid, name="Speed"); login(env)
+    url = "/portal/usage/analytics?days=7"
+    assert env.client.get(url).json()["totals"]["writing_speed"] is None
+    with env.db.tx() as c:
+        for i, (model, endpoint, tokens, ms, code) in enumerate([
+                ("sable-3.5", "chat/completions", 800, 4000, 200), ("sable-3.5", "chat/completions", 4000, 20000, 200),
+                ("sable-4", "chat/completions", 300, 3000, 200), ("sable-4", "chat/completions", 15, 1000, 200),
+                ("sable-4", "chat/completions", 900, 1000, 502), ("sable-4", "chat/completions", 900, 0, 200),
+                ("sable-image", "images/generations", 1000000, 1000, 200)]):
+            c.execute("""INSERT INTO usage_logs(request_id,user_id,key_id,model,endpoint,prompt_tokens,completion_tokens,cost,
+                status_code,stream,estimated,created_at,latency_ms,attribution) VALUES (?,?,?,?,?,10,?,1,?,0,0,?,?,'{}')""",
+                (f"s{i}", uid, a, model, endpoint, tokens, code, now(), ms))
+    d = env.client.get(url).json()
+    speed = {m["label"]: m["writing_speed"] for m in d["dimensions"]["model"]}
+    assert speed == {"sable-3.5": 200, "sable-4": 100, "sable-image": None}
+    assert d["totals"]["writing_speed"] == 200 and d["keys"][0]["writing_speed"] == 200
+    assert d["daily"][-1]["writing_speed"] == 200 and d["daily"][0]["writing_speed"] is None
+    daily = env.client.get("/portal/usage/daily?days=2").json()["items"]
+    assert [x["writing_speed"] for x in daily] == [None, 200]

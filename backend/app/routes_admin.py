@@ -994,13 +994,14 @@ def usage_analytics(days: int = 30, user_id: int | None = None, key_id: int | No
 
 @router.get("/stats")
 async def stats(request: Request, days: int = 30, db: Database = Depends(get_db)):
+    from .usage_analytics import writing_speed
     days = max(1, min(days, 90))
     ms = month_start_ts()
     since = int(datetime.now(TASHKENT).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()) - (days - 1) * 86400
-    total = db.one("""SELECT COUNT(*) n, COALESCE(SUM(cost),0) cost, COALESCE(SUM(prompt_tokens),0) pt,
+    total = db.one(f"""SELECT COUNT(*) n, COALESCE(SUM(cost),0) cost, COALESCE(SUM(prompt_tokens),0) pt,
                              COALESCE(SUM(completion_tokens),0) ct,
                              COALESCE(SUM(CASE WHEN status_code>=400 THEN 1 ELSE 0 END),0) errors,
-                             COALESCE(AVG(CASE WHEN status_code=200 THEN latency_ms END),0) latency
+                             COALESCE(AVG(CASE WHEN status_code=200 THEN latency_ms END),0) latency, {writing_speed()}
                       FROM usage_logs WHERE created_at>=?""", (since,))
     top = db.all("""SELECT u.id, u.email, u.name, COUNT(*) n, COALESCE(SUM(l.cost),0) cost
                     FROM usage_logs l JOIN users u ON u.id=l.user_id WHERE l.created_at>=?
@@ -1017,7 +1018,8 @@ async def stats(request: Request, days: int = 30, db: Database = Depends(get_db)
     return {
         "days": days,
         "totals": {"requests": total["n"], "cost": total["cost"], "prompt_tokens": total["pt"],
-                   "completion_tokens": total["ct"], "errors": total["errors"], "avg_latency_ms": int(total["latency"])},
+                   "completion_tokens": total["ct"], "errors": total["errors"], "avg_latency_ms": int(total["latency"]),
+                   "writing_speed": total["writing_speed"]},
         "balances": {"total": db.scalar("SELECT COALESCE(SUM(balance),0) FROM wallets"),
                      "month_cost": db.scalar("SELECT COALESCE(SUM(cost),0) FROM usage_logs WHERE created_at>=?", (ms,)),
                      "month_topups": db.scalar("SELECT COALESCE(SUM(amount),0) FROM ledger WHERE kind='topup' AND created_at>=?", (ms,))},

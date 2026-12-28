@@ -11,7 +11,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from . import attribution, security
-from .usage_analytics import cache_sums
+from .usage_analytics import cache_sums, writing_speed
 from .billing import MICRO, free_quota, month_start_ts, TASHKENT
 from . import capacity, catalog, model_gate, model_probe, monitor, oauth, paybot, topup_telegram, topups
 from .common import MAX_HOPS, ApiError, FALLBACK_SUFFIX, csrf_guard, get_db, optional_user, require_user
@@ -520,7 +520,7 @@ def daily_series(db: Database, where: str, args: list, days: int) -> list[dict]:
     cache = cache_sums("CAST(attribution AS jsonb)")
     rows = db.all(
         f"""SELECT to_char(to_timestamp(created_at + 18000) AT TIME ZONE 'UTC', 'YYYY-MM-DD') d, COUNT(*) n, COALESCE(SUM(cost),0) cost,
-                   COALESCE(SUM(prompt_tokens),0) pt, COALESCE(SUM(completion_tokens),0) ct, {cache}
+                   COALESCE(SUM(prompt_tokens),0) pt, COALESCE(SUM(completion_tokens),0) ct, {cache}, {writing_speed()}
             FROM usage_logs WHERE created_at >= ? AND {where} GROUP BY d""", [int(start.timestamp())] + args)
     by_day = {r["d"]: r for r in rows}
     out = []
@@ -532,7 +532,8 @@ def daily_series(db: Database, where: str, args: list, days: int) -> list[dict]:
                     "prompt_cache_read_tokens": r["prompt_cache_read_tokens"] if r else 0,
                     "prompt_cache_write_tokens": r["prompt_cache_write_tokens"] if r else 0,
                     "prompt_cache_measured_input_tokens": r["prompt_cache_measured_input_tokens"] if r else 0,
-                    "prompt_cache_write_reports": r["prompt_cache_write_reports"] if r else 0})
+                    "prompt_cache_write_reports": r["prompt_cache_write_reports"] if r else 0,
+                    "writing_speed": r["writing_speed"] if r else None})
     return out
 
 

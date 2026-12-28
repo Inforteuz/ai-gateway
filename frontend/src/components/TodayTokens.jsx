@@ -1,6 +1,6 @@
 import { useId } from 'react'
 import { fmtInt, fmtNumber } from '../format.js'
-import { useT } from '../i18n/index.jsx'
+import { translateText as tr, useT } from '../i18n/index.jsx'
 
 export default function TodayTokens({ day }) {
   const t = useT()
@@ -16,7 +16,7 @@ export default function TodayTokens({ day }) {
   return (
     <section className="panel block token-today" aria-labelledby={title}>
       <div className="panel-head"><h2 id={title}>{t('dash.tokensToday')}</h2></div>
-      <div className="metric-grid">
+      <div className="metric-grid metric-grid--4">
         <div className="metric">
           <span className="label">{t('usage.totalTokens')}</span>
           <b>{fmtInt(total)}</b>
@@ -35,6 +35,11 @@ export default function TodayTokens({ day }) {
           <span className="label">{t('promptCache.write')}</span>
           <b>{writesReported ? fmtInt(writes) : '—'}</b>
           {!writesReported && <span className="trend">{t('promptCache.unreported')}</span>}
+        </div>
+        <div className="metric">
+          <span className="label">{tr('Javob yozish tezligi')}</span>
+          <b>{day.writing_speed ? <>{fmtInt(day.writing_speed)}<small>{` ${tr('token/s')}`}</small></> : '—'}</b>
+          <span className="trend">{tr('bugungi chat javoblari medianasi')}</span>
         </div>
       </div>
     </section>

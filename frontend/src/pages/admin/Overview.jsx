@@ -26,12 +26,13 @@ export default function Overview() {
       {!d && !error && <Loading rows={4} />}
       {d && (
         <>
-          <div className="metric-grid" style={{ marginBottom: 18 }}>
+          <div className="metric-grid metric-grid--6" style={{ marginBottom: 18 }}>
             <div className="metric"><span className="label">{tr("Jami yechildi")}</span><b>{fmtSom(d.totals.cost, { unit: false })}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{moneyUnit()}</small></b></div>
             <div className="metric"><span className="label">{tr("So'rovlar")}</span><b>{fmtInt(d.totals.requests)}</b></div>
             <div className="metric"><span className="label">{tr("Tokenlar")}</span><b>{fmtInt(d.totals.prompt_tokens + d.totals.completion_tokens)}</b><span className="trend">{fmtInt(d.totals.prompt_tokens)}↑ / {fmtInt(d.totals.completion_tokens)}↓</span></div>
             <div className="metric"><span className="label">{tr("Xatolar")}</span><b className={d.totals.errors > 0 ? 'is-bad' : ''}>{fmtInt(d.totals.errors)}</b></div>
             <div className="metric"><span className="label">{tr("O'rtacha javob")}</span><b>{(d.totals.avg_latency_ms / 1000).toFixed(1)}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr("s")}</small></b></div>
+            <div className="metric"><span className="label">{tr('Javob yozish tezligi')}</span><b>{d.totals.writing_speed ? <>{fmtInt(d.totals.writing_speed)}<small style={{ fontSize: '0.5em', marginLeft: 4, fontWeight: 500 }}>{tr('token/s')}</small></> : '—'}</b></div>
           </div>
           <TodayTokens day={d.daily.at(-1)} />
           <div className="cols block">
