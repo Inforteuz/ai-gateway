@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Sequence
 import websockets
 import websockets.exceptions
 
-from . import cdp, logs
+from . import autofix, cdp, logs
 from . import runmeta
 from . import settings as cfg
 from .adapters import get_adapter
@@ -195,6 +195,12 @@ def effective_effort(adapter, confirmed: Optional[str], wanted: Optional[str]) -
     """Effort the page answers at: the confirmed setting, else the requested one, else the
     adapter's default (the page keeps its own default when its menu cannot be found)."""
     return confirmed or wanted or getattr(adapter, "DEFAULT_EFFORT", None) or None
+
+
+# Background page repairs; asyncio itself keeps only a weak reference to a task
+_HEALING: set = set()
+# A clip that could not start rests its tab for 30 minutes; a repaired page ends that rest early
+_HEALABLE_RESTS = ("flow:generation_not_started", "flow:flow_unavailable")
 
 
 async def read_notice(adapter, ws, previous: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
@@ -691,6 +697,75 @@ class WorkerTab:
                 self.warm_since = 0.0
                 log.debug("prewarm skipped model=%s: %s", self.model_name, e)
 
+    async def clear_dialog(self, ws, notice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Closes a window over the page when the rules (cluster/autofix.py) allow it; returns the notice left.
+
+        Here and not only in the owner's minute-by-minute watch: a "Got it" window opened by a new page
+        took the account out until that watch came by. No language model is asked from here.
+        """
+        if not (notice and notice.get("kind") == "dialog" and notice.get("modal")):
+            return notice
+        try:
+            res = await asyncio.wait_for(autofix.run(
+                ws, self.model_name, self.adapter, lambda url: detect_model_from_url(url) == self.model_name), 25)
+        except Exception as e:
+            log.info("dialog stays model=%s port=%d: %s", self.model_name, self.browser_port, type(e).__name__)
+            return notice
+        return await read_notice(self.adapter, ws, notice) if res["clicks"] else notice
+
+    async def _unblock_send(self, ws, notice: Optional[Dict[str, Any]], took: float) -> bool:
+        """After a message that did not go out: is a second try on this page worth its time?
+
+        Yes when what stood in the way was just removed, or when the page was simply not ready (the first
+        try ended at once). Otherwise the second try repeated the first: 36 s, then 36 s again, and only
+        then the next account, which sent in 2 s (2026-12-26).
+        """
+        trouble = await self.adapter.page_trouble(ws) if hasattr(self.adapter, "page_trouble") else {}
+        log.warning("send blocked model=%s port=%d after %.0fs: %s dialog=%s", self.model_name, self.browser_port, took,
+                    trouble, (notice or {}).get("text", "")[:80] if (notice or {}).get("kind") == "dialog" else None)
+        if notice and notice.get("kind") == "dialog" and await self.clear_dialog(ws, notice) is not notice:
+            return True
+        if trouble.get("send") == "covered" and await self.adapter.dismiss_overlays(ws):
+            return True
+        return took < cfg.SEND_RETRY_WITHIN
+
+    def heal_soon(self, why: str, gap: float = cfg.HEAL_GAP) -> None:
+        """Repairs the page in the background after a failed request, once per `gap` seconds and reason.
+
+        The request goes on with another account meanwhile. Chrome is never restarted and nothing is signed
+        in to: the page is loaded anew, an allowed notice is closed and the session is checked.
+        """
+        now = time.time()
+        healed = self.__dict__.setdefault("_healed_at", {})
+        if getattr(self, "browser_port", 0) <= 0 or now - healed.get(why, 0.0) < gap:
+            return
+        healed[why] = now
+        task = asyncio.get_running_loop().create_task(self._heal(why))
+        _HEALING.add(task)
+        task.add_done_callback(_HEALING.discard)
+
+    async def _heal(self, why: str) -> bool:
+        try:
+            async with asyncio.timeout(cfg.HEAL_TIMEOUT):
+                async with self.lock, await self.connect(open_timeout=8) as ws:
+                    self.warm_since = 0.0
+                    await self.adapter.freshen(ws)
+                    healthy, reason = await self.adapter.check_session(ws, recover=False)
+                    notice = await self.clear_dialog(ws, await read_notice(self.adapter, ws, self.notice))
+        except Exception as e:
+            log.warning("page repair failed model=%s port=%d after=%s: %s", self.model_name, self.browser_port, why,
+                        f"{type(e).__name__}: {e}"[:120])
+            return False
+        self.apply_notice(notice)
+        # A fresh page proves that typing works again, not that a slow or silent account answers: those
+        # ("timeout", "empty") keep their rest, and only come back to a clean page.
+        self.apply_probe(healthy, reason, reloaded=why in ("send_failed", "attach_failed"))
+        ok = healthy and not self.dialog_blocked
+        if ok and self.cooldown_reason.startswith(_HEALABLE_RESTS) and self.cooldown_reason.endswith(why):
+            self._cooldown_until = min(self._cooldown_until, time.time() + cfg.HEALED_REST)
+        log.info("page repaired model=%s port=%d after=%s ok=%s (%s)", self.model_name, self.browser_port, why, ok, reason)
+        return ok
+
     async def _require_clean_chat(self, ws) -> None:
         """Refuses to send into a page that still shows another conversation.
 
@@ -863,8 +938,10 @@ class WorkerTab:
             # A used-up picture limit shows as a composer banner ("Limit reached · Resets 08:40").
             # Read it BEFORE sending: otherwise the request waits ~50 s for an empty answer per
             # limited account, and four of them ran into the 200 s deadline (prod 2026-12-02/03).
+            notice = await read_notice(self.adapter, ws)
+            # A window that opened with this page: closed now, not after a send that it swallows
+            await self.clear_dialog(ws, notice)
             if want_images:
-                notice = await read_notice(self.adapter, ws)
                 if notice and notice.get("kind") == "limit":
                     self.apply_notice(notice)
                     self._record_outcome(False)
@@ -913,6 +990,7 @@ class WorkerTab:
                     # bogus, so the request does not continue.
                     self.last_error = "attach_failed"
                     self._record_outcome(False, transient=True)
+                    self.heal_soon("attach_failed")
                     raise RuntimeError(f"{self.model_name}: could not attach file")
 
             mark("prepare")
@@ -938,6 +1016,7 @@ class WorkerTab:
                     if reset_pref:
                         reset_pref(token)
 
+            t_send = time.monotonic()
             sent = await send_once()
             mark("send")
             if not sent:
@@ -951,12 +1030,15 @@ class WorkerTab:
                 # input field is not ready yet. Wait and retry once
                 # (measured: after a new chat ChatGPT sometimes stays
                 # non-writable for up to 10 seconds).
-                await asyncio.sleep(3.0)
-                await self.adapter.wait_for_input(ws, timeout=15)
-                sent = await send_once()
+                if await self._unblock_send(ws, notice, time.monotonic() - t_send):
+                    await asyncio.sleep(3.0)
+                    await self.adapter.wait_for_input(ws, timeout=15)
+                    sent = await send_once()
+                    mark("send")
             if not sent:
                 self.last_error = "send_failed"
                 self._record_outcome(False)
+                self.heal_soon("send_failed")
                 raise RuntimeError(f"{self.model_name}: could not type into the input field")
 
             images: List[tuple[str, str]] = []
@@ -1179,6 +1261,7 @@ class WorkerTab:
             # A bot check may be why no answer came
             if await self._challenge_now():
                 raise RuntimeError(f"{self.model_name}: provayder bot tekshiruvini ko'rsatdi — operator kerak")
+            self.heal_soon("timeout")
             raise
 
         if not raw:
@@ -1198,6 +1281,7 @@ class WorkerTab:
                     f"{self.model_name}: daily quota exhausted, retrying in {cfg.QUOTA_COOLDOWN // 60} minutes")
             self.last_error = "empty"
             self._record_outcome(False)
+            self.heal_soon("empty")
             return None, []
 
         # 1. Is this a real answer or a service message (quota/login/rate-limit)?
@@ -1750,8 +1834,8 @@ class ClusterPool:
                     try:
                         async with await w.connect(open_timeout=5) as ws:
                             healthy, reason = await w.adapter.check_session(ws)
-                            # Same connection, read only: a limit banner or an open dialog
-                            return healthy, reason, await read_notice(w.adapter, ws, w.notice)
+                            # Same connection: a limit banner or an open dialog; an allowed one is closed at once
+                            return healthy, reason, await w.clear_dialog(ws, await read_notice(w.adapter, ws, w.notice))
                     except Exception as e:
                         return False, f"ws:{type(e).__name__}", w.notice
 

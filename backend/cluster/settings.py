@@ -267,6 +267,12 @@ SESSION_PROBE_RETRY_INTERVAL = int(os.getenv("SF_CLUSTER_SESSION_PROBE_RETRY", "
 # hung CDP call (or a long request holding the lock) stopped the watchdog: on
 # 2026-11-30 no tab was probed for 20 h and broken Flow tabs were never noticed.
 # A recovering probe may reload the home page (15 s) and check again.
+# --- Page repair after a failed request (pool.WorkerTab.heal_soon) ---
+HEAL_GAP = int(os.getenv("SF_CLUSTER_HEAL_GAP", "300"))          # one repair per tab and reason in this time
+HEAL_TIMEOUT = float(os.getenv("SF_CLUSTER_HEAL_TIMEOUT", "90"))
+HEALED_REST = 60                                                  # a repaired Flow tab waits this long, not 30 min
+# A send that failed faster than this met a page that was not ready yet: worth a second try there
+SEND_RETRY_WITHIN = float(os.getenv("SF_CLUSTER_SEND_RETRY_WITHIN", "8"))
 SESSION_PROBE_TIMEOUT = float(os.getenv("SF_CLUSTER_SESSION_PROBE_TIMEOUT", "60"))
 
 # Approximate tokenization (not real, but matches the backend's CHARS_PER_TOKEN_EST=2.5)

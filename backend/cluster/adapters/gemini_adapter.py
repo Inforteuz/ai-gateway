@@ -399,6 +399,9 @@ class GeminiAdapter(BaseAIAdapter):
 
     QUESTION_WAIT = 4.0
 
+    SEND_ENABLE_WAIT = 15      # seconds
+    SEND_SELECTOR = GEMINI_SEND
+
     async def send_prompt(self, ws, prompt_text: str) -> bool:
         """Sends the text and makes sure the page kept it.
 
@@ -496,7 +499,8 @@ class GeminiAdapter(BaseAIAdapter):
         }})()"""
         btn_js = f"""(() => {{
             const b = document.querySelector({json.dumps(GEMINI_SEND)});
-            if (!b || b.disabled || b.getAttribute('aria-disabled') === 'true') return null;
+            if (!b) return null;
+            if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
             const r = b.getBoundingClientRect();
             return {{ x: r.left + r.width / 2, y: r.top + r.height / 2 }};
         }})()"""
@@ -509,11 +513,16 @@ class GeminiAdapter(BaseAIAdapter):
 
         for attempt in range(2):
             pos = None
-            for _ in range(20):                       # wait for the button to become enabled (large text)
+            for i in range(self.SEND_ENABLE_WAIT * 2):    # wait for the button to become enabled (large text, upload)
                 pos = await cdp.evaluate(ws, btn_js, timeout=8)
-                if isinstance(pos, dict):
+                if isinstance(pos, dict) or (pos != "disabled" and i >= 19):
                     break
                 await asyncio.sleep(0.5)
+            if pos == "disabled":
+                # The page itself refuses to send (an upload that never ends): Enter is refused as well.
+                # 2026-12-26: Enter and 10 s of waiting, four times over, kept a photo edit on one account for 76 s.
+                log.warning("gemini: the send button stayed disabled for %d s", self.SEND_ENABLE_WAIT)
+                return False
             if isinstance(pos, dict):
                 await cdp.click_at(ws, pos["x"], pos["y"])
             else:

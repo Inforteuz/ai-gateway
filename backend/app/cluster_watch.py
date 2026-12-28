@@ -202,12 +202,18 @@ AUTOFIX_RETRY = 1800
 # A last attempt that found a login, a bot check or a restriction is not repeated every
 # AUTOFIX_RETRY: only the owner can clear those, and each attempt reloaded the tab (2026-12-06: a
 # Flow tab needing a login was clicked every 30 min and the alert flapped all evening).
-AUTOFIX_OWNER_REASONS = ("login", "captcha", "restricted", "sensitive_dialog")
+AUTOFIX_OWNER_REASONS = ("login", "captcha", "restricted", "sensitive_dialog", "asks_owner")
+# A window nobody could name, or one without a button the rules allow, is tried again when another window
+# is there. One Flow tab was tried 323 times on the same one, every half hour for a week (December 2026).
+AUTOFIX_SAME_SCREEN = ("unknown_screen", "no_allowed_action", "no_effect")
+# Asked in turn when the chosen model does not answer (its monthly limit was used up, found 2026-12-28)
+AUTOFIX_AI_BACKUPS = ("claude-haiku-5-5", "gpt-6-luna")
 AUTOFIX_OWNER_RETRY = 6 * 3600
 AUTOFIX_PARALLEL = 4
 AUTOFIX_REASON = {"login": "login kerak", "captcha": "bot tekshiruvi", "restricted": "akkaunt cheklangan",
                   "off_site": "sahifa boshqa saytda", "too_many_steps": "ekranlar tugamadi",
-                  "unknown_screen": "ekran tanilmadi", "sensitive_dialog": "egasining tasdig‘i kerak",
+                  "unknown_screen": "ekran tanilmadi", "asks_owner": "rozilik yoki tanlov so‘rayapti",
+                  "ai_unavailable": "tekshiruvchi model javob bermadi", "sensitive_dialog": "egasining tasdig‘i kerak",
                   "element_changed_or_covered": "tugma o‘zgargan yoki yopilib qolgan",
                   "timeout": "tiklash vaqti tugadi"}
 
@@ -218,12 +224,24 @@ def _autofix_ai(db: Database, s: dict) -> dict:
     url, key = (s.get("omni_base_url") or "").strip(), (s.get("omni_api_key") or "").strip()
     if not (name and url and key):
         return {}
-    row = db.one("SELECT upstream_name FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
-    return {"ai_url": url, "ai_key": key, "ai_model": row["upstream_name"]} if row else {}
+    names = []
+    for model in dict.fromkeys((name, *AUTOFIX_AI_BACKUPS)):
+        row = db.one("SELECT upstream_name FROM models WHERE id=? AND enabled=1 AND provider='omni'", (model,))
+        if row and row["upstream_name"] not in names:
+            names.append(row["upstream_name"])
+    return {"ai_url": url, "ai_key": key, "ai_model": names[0], "ai_backups": names[1:]} if names else {}
+
+
+def _screen_words(screen: dict | None) -> str:
+    """A window as one line for the admin journal, so that a new kind can be added to the rules later."""
+    if not (screen or {}).get("text"):
+        return ""
+    buttons = ", ".join(str(b) for b in screen.get("buttons") or [])
+    return f" «{str(screen['text'])[:160]}»" + (f" [{buttons[:120]}]" if buttons else "")
 
 
 async def _attempt_autofix(app, db, base, headers, settings, instance, model, code):
-    ok, clicks, reason = False, "", "cancelled"
+    ok, clicks, reason, seen = False, "", "cancelled", ""
     try:
         timeout = 60 if code == "flow_missing" else 75
         async with asyncio.timeout(timeout):
@@ -240,6 +258,7 @@ async def _attempt_autofix(app, db, base, headers, settings, instance, model, co
             ok = response.status_code == 200 and bool(result.get("ok"))
             reason = "ok" if ok else next(
                 (str(tab.get("reason")) for tab in tabs if not tab.get("ok")), f"http_{response.status_code}")
+            seen = _screen_words(next((tab.get("screen") for tab in tabs if tab.get("screen")), None))
             clicks = " → ".join(click.get("label", "") for tab in tabs for click in tab.get("clicks") or [])
     except (TimeoutError, httpx.TimeoutException):
         ok, reason = False, "timeout"
@@ -248,7 +267,7 @@ async def _attempt_autofix(app, db, base, headers, settings, instance, model, co
     finally:
         await run_in_threadpool(
             audit.record, db, admin=AUTO_ADMIN, action="instance_autofix", target=f"instance:{instance}", ok=ok,
-            detail=f"{model or '-'} {code}: {clicks or 'bosilmadi'} ({reason})"[:500])
+            detail=f"{model or '-'} {code}: {clicks or 'bosilmadi'} ({reason}){seen}"[:500])
     return ok, clicks, reason
 
 
@@ -257,6 +276,7 @@ class Autofix:
 
     def __init__(self):
         self.pending: dict[str, asyncio.Task] = {}
+        self.window: dict[str, str] = {}        # what each pending attempt found open
 
     async def close(self):
         for task in self.pending.values():
@@ -286,7 +306,7 @@ class Autofix:
                 instance, model, code = key.split(":", 2)
                 label = _attention_label(int(instance), {"model": model, "code": code})
                 messages.append(f"O'zi tuzatdi: {label}" + (f" ({clicks})" if clicks else ""))
-            tried[key] = {"ts": now_ts, "why": "" if ok else AUTOFIX_REASON.get(reason, "o'zi tuzata olmadi"),
+            tried[key] = {"ts": now_ts, "window": self.window.pop(key, ""), "why": "" if ok else AUTOFIX_REASON.get(reason, "o'zi tuzata olmadi"),
                           "reason": "" if ok else str(reason)}
 
         enabled = str(settings.get("instance_autofix", "1")).strip() == "1"
@@ -302,13 +322,21 @@ class Autofix:
                     continue
                 owner_needed = (last.get("reason") in AUTOFIX_OWNER_REASONS
                                 or last.get("why") in {AUTOFIX_REASON[r] for r in AUTOFIX_OWNER_REASONS if r in AUTOFIX_REASON})
-                if now_ts - int(last.get("ts") or 0) < (AUTOFIX_OWNER_RETRY if owner_needed else AUTOFIX_RETRY):
+                window = str((item.get("dialog") or {}).get("text") or "")[:120]
+                wait = AUTOFIX_OWNER_RETRY if owner_needed else AUTOFIX_RETRY
+                if window and "window" in last:
+                    if window != last["window"]:
+                        wait = 0                        # another window: it gets a try of its own at once
+                    elif last.get("reason") in AUTOFIX_SAME_SCREEN:
+                        wait = AUTOFIX_OWNER_RETRY
+                if now_ts - int(last.get("ts") or 0) < wait:
                     if last.get("why"):
                         item["autofix"] = last["why"]
                     continue
                 if enabled and str(instance) not in busy and len(busy) < AUTOFIX_PARALLEL:
                     busy.add(str(instance))
-                    tried[key] = {"ts": now_ts, "why": ""}
+                    tried[key] = {"ts": now_ts, "why": "", "window": window}
+                    self.window[key] = window
                     start.append((key, instance, model, code))
 
         if tried != stored:

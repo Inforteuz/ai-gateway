@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import logging
 import math
 import re
 import time
@@ -188,6 +189,7 @@ async def session_watchdog(app: FastAPI, interval: int = 300) -> None:
     """
     await asyncio.sleep(30)  # give startup a moment
     retry_workers = None
+    last_problems: dict[str, str] = {}
     while True:
         try:
             pool: ClusterPool = app.state.pool
@@ -201,11 +203,13 @@ async def session_watchdog(app: FastAPI, interval: int = 300) -> None:
             SESSION_WATCHDOG.update(ts=int(time.time()), took=round(time.monotonic() - t0, 1),
                                     probed=len(targets), problems=len(problems))
             if problems:
-                log.warning("session watchdog: %d problematic workers: %s",
-                            len(problems), problems)
+                # Loud once: one restricted tab wrote the same warning 368 times in two days
+                log.log(logging.INFO if problems == last_problems else logging.WARNING,
+                        "session watchdog: %d problematic workers: %s", len(problems), problems)
             else:
                 # Heartbeat: a silent log must mean "all healthy", never "watchdog dead".
                 log.info("session watchdog: %d workers ok (%.1fs)", len(targets), time.monotonic() - t0)
+            last_problems = dict(problems)
             # None, never []: an empty list made every later sweep probe zero
             # workers, and no tab was checked for 20 h (2026-11-30).
             retry_workers = [
@@ -575,13 +579,14 @@ class AutofixBody(BaseModel):
     ai_url: Optional[str] = None
     ai_key: Optional[str] = None
     ai_model: Optional[str] = None
+    ai_backups: Optional[List[str]] = None      # asked in turn when that model does not answer
 
 
 @app.post("/cluster/instances/{n}/autofix", dependencies=[Depends(_auth)])
 async def instance_autofix(n: int, request: Request, body: Optional[AutofixBody] = None):
     """Click through first-run screens and notices by itself; never signs in or types."""
     b = body or AutofixBody()
-    ai = {"url": b.ai_url, "key": b.ai_key, "model": b.ai_model} if b.ai_url and b.ai_key and b.ai_model else None
+    ai = {"url": b.ai_url, "key": b.ai_key, "model": b.ai_model, "backups": (b.ai_backups or [])[:3]} if b.ai_url and b.ai_key and b.ai_model else None
     return await inst.autofix(request.app.state.pool, n, model=b.model, ai=ai)
 
 
@@ -2024,6 +2029,8 @@ async def videos_generations(req: VideoRequest, request: Request):
                             worker.set_cooldown(rest, "quota")
                         elif e.code in _VIDEO_RETRY_ELSEWHERE:
                             worker.set_cooldown(1800, f"flow:{e.code}")
+                            # Once an hour: a tab that fails again after its repair rests the full time
+                            worker.heal_soon(f"flow:{e.code}", gap=3600)
                         log.warning("video failed port=%d code=%s detail=%s", worker.browser_port, e.code, e)
                         # Used-up credits show before anything is drawn, so every account may be asked
                         unstarted += e.code in _VIDEO_RETRY_ELSEWHERE

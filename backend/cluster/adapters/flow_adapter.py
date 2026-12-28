@@ -203,6 +203,13 @@ class FlowAdapter(BaseAIAdapter):
         await self.skip_tour(ws)
         return url
 
+    async def freshen(self, ws) -> None:
+        """After a clip that could not start: from the home page back into a project with its composer.
+        Raises FlowError when the page still offers no way to work."""
+        await self.goto(ws, FLOW_HOME)
+        await asyncio.sleep(1.5)
+        await self.ensure_project(ws)
+
     async def _show_projects(self, ws) -> None:
         """Opens the home page's "Projects" tab; the older page shows its projects without one."""
         await self.wait_until(ws, f"!!({PROJECT_LINK_JS} || {PROJECTS_TAB_JS})", 10, interval=0.25)

@@ -488,7 +488,7 @@ async def autofix(pool: ClusterPool, instance: int, model: Optional[str] = None,
             await asyncio.sleep(1.0)
             probe = await _probe_one(w)
             tabs.append({"model": w.model_name, "ok": probe["ok"], "reason": res["reason"] if not probe["ok"] else "ok",
-                         "clicks": res["clicks"]})
+                         "clicks": res["clicks"], **({"screen": res["screen"]} if res.get("screen") else {})})
         ok = bool(tabs) and all(t["ok"] for t in tabs)
         done = [f"{t['model']}: " + " → ".join(c["label"] for c in t["clicks"]) for t in tabs if t["clicks"]]
         return {"ok": ok, "tabs": tabs,

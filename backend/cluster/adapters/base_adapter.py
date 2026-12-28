@@ -885,6 +885,48 @@ class BaseAIAdapter(ABC):
             out["modal"] = bool(val.get("modal"))
         return out
 
+    SEND_SELECTOR = ('button[data-testid="send-button"], button[aria-label*="send" i], button[aria-label*="отправ" i], '
+                     'button.send-button, .chat-prompt-send-button, button[type="submit"]')
+
+    async def page_trouble(self, ws) -> dict:
+        """Why a message could not be sent, as far as the page shows it. Reads only; {} when it cannot tell.
+
+        The typed text itself is never returned, only its length: this goes to the log. Until 2026-12-28 a
+        failed send left one line ("send not confirmed") and nobody could say what had stopped it.
+        """
+        try:
+            val = await cdp.evaluate(ws, r"""((SEND, INPUT) => {
+                const vis = e => { const r = e.getBoundingClientRect(); return r.width > 4 && r.height > 4 && e.offsetParent !== null; };
+                const input = [...document.querySelectorAll(INPUT)].filter(vis).pop();
+                const send = [...document.querySelectorAll(SEND)].filter(vis).pop();
+                const out = {visible: document.visibilityState === 'visible', online: navigator.onLine, input: !!input,
+                    typed: input ? (input.value || input.innerText || '').trim().length : 0, send: send ? 'ready' : 'missing',
+                    busy: document.querySelectorAll('[role="progressbar"], mat-spinner, mat-progress-spinner, [aria-busy="true"]').length};
+                if (send) {
+                    const r = send.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                    if (send.disabled || send.getAttribute('aria-disabled') === 'true') out.send = 'disabled';
+                    else if (hit && !send.contains(hit) && !hit.contains(send)) {
+                        out.send = 'covered';
+                        out.by = (hit.tagName + '.' + String(hit.className && hit.className.baseVal === undefined ? hit.className : '')).slice(0, 60);
+                    }
+                }
+                const alert = [...document.querySelectorAll('[role="alert"], [role="status"], .error-message, mat-snack-bar-container')]
+                    .filter(vis).map(e => (e.innerText || '').replace(/\s+/g, ' ').trim()).find(t => t.length > 3);
+                if (alert) out.alert = alert.slice(0, 120);
+                return out;
+            })(""" + f"{self.SEND_SELECTOR!r}, {INPUT_SELECTOR!r})", timeout=5)
+        except Exception:
+            return {}
+        return val if isinstance(val, dict) else {}
+
+    async def freshen(self, ws) -> None:
+        """Loads the page anew after a failed request, so that the next one meets a working page."""
+        url = _HOME_URLS.get(self.name)
+        if url:
+            await self.goto(ws, url)
+            await asyncio.sleep(1.0)
+            await self.wait_for_input(ws, timeout=15)
+
     async def check_session(self, ws, timeout: float = 5.0,
                             recover: bool = True) -> tuple[bool, str]:
         """Whether the session is alive — checked WITHOUT sending a prompt (no quota used).
