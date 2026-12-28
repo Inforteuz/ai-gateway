@@ -182,7 +182,7 @@ def video_object(job: dict) -> dict:
 def insert_job(db: Database, job: dict, *, monthly_limit: int | None, max_active: int) -> None:
     """Writes the job and holds its price in one transaction (wallet and monthly limit as in billing.reserve)."""
     with db.tx() as c:
-        active = c.execute("SELECT COUNT(*) FROM video_jobs WHERE key_id=? AND status IN ('queued','in_progress')",
+        active = c.execute("SELECT COUNT(*) FROM video_jobs WHERE key_id=? AND status IN ('queued','in_progress') AND model<>'motion'",
                            (job["key_id"],)).fetchone()[0]
         if active >= max_active:
             raise billing.BillingError("too_many_concurrent",
@@ -203,7 +203,7 @@ def claim(db: Database, owner: str, limit: int) -> dict | None:
     if db.one("SELECT 1 FROM video_jobs WHERE status='queued' LIMIT 1") is None:
         return None   # the common case, answered without taking the write lock
     with db.tx() as c:
-        if c.execute("SELECT COUNT(*) FROM video_jobs WHERE status='in_progress'").fetchone()[0] >= limit:
+        if c.execute("SELECT COUNT(*) FROM video_jobs WHERE status='in_progress' AND model<>'motion'").fetchone()[0] >= limit:
             return None
         row = c.execute("SELECT id FROM video_jobs WHERE status='queued' ORDER BY seq LIMIT 1").fetchone()
         if row is None:
@@ -253,13 +253,34 @@ def store_render(db: Database, *, job_id: str, user_id: int, key_id: int | None,
     """Keeps a clip made outside the queue (the motion renderer, app/media_tools.py) as a finished,
     free job: same storage, expiry, /v1/videos listing and usage row as a queued clip. The row is
     written as in_progress under this process, so the queue worker never claims it."""
+    start_render(db, job_id=job_id, user_id=user_id, key_id=key_id, model=model, source_chars=source_chars, seconds=seconds,
+                 size=size, owner=owner, ip=ip)
+    return finish_job(db, job_id, status_code=200, clip=clip, seconds=seconds, size=size, latency_ms=latency_ms)
+
+
+def start_render(db: Database, *, job_id: str, user_id: int, key_id: int | None, model: str, source_chars: int, seconds: str,
+                 size: str, owner: str, ip: str | None) -> None:
+    """The row of a clip that is being made outside the queue; finish_job() ends it."""
     ts = now()
     with db.tx() as c:
         c.execute("""INSERT INTO video_jobs(id, user_id, key_id, model, public_model, upstream, prompt_chars, status,
                          progress, seconds, size, free, price, hold, owner, ip, created_at, started_at)
                      VALUES (?,?,?,?,?,?,?,'in_progress',0,?,?,1,0,0,?,?,?,?)""",
                   (job_id, user_id, key_id, model, model, model, source_chars, seconds, size, owner, ip, ts, ts))
-    return finish_job(db, job_id, status_code=200, clip=clip, seconds=seconds, size=size, latency_ms=latency_ms)
+
+
+def set_progress(db: Database, job_id: str, percent: int) -> None:
+    with db.tx() as c:
+        c.execute("UPDATE video_jobs SET progress=? WHERE id=? AND status='in_progress'", (percent, job_id))
+
+
+def adopt_renders(db: Database, owner: str) -> list[dict]:
+    """The motion videos whose app process is gone (a restart), taken over: the renderer still draws them."""
+    with db.tx() as c:
+        return [dict(r) for r in c.execute(
+            """UPDATE video_jobs SET owner=? WHERE model='motion' AND status='in_progress' AND NOT EXISTS (
+                   SELECT 1 FROM app_instances i WHERE i.owner = video_jobs.owner AND i.last_seen >= ?)
+               RETURNING id, created_at""", (owner, now() - billing.LEASE_STALE_SECONDS)).fetchall()]
 
 
 def recover(db: Database) -> int:
@@ -268,10 +289,10 @@ def recover(db: Database) -> int:
     ts = now()
     rows = db.all(
         """SELECT id, status FROM video_jobs v
-           WHERE (status='in_progress' AND NOT EXISTS (
+           WHERE (status='in_progress' AND (model<>'motion' OR created_at < ?) AND NOT EXISTS (
                      SELECT 1 FROM app_instances i WHERE i.owner = v.owner AND i.last_seen >= ?))
               OR (status='queued' AND created_at < ?)""",
-        (ts - billing.LEASE_STALE_SECONDS, ts - QUEUE_LIMIT))
+        (ts - QUEUE_LIMIT, ts - billing.LEASE_STALE_SECONDS, ts - QUEUE_LIMIT))
     for r in rows:
         if r["status"] == "in_progress":
             finish_job(db, r["id"], status_code=503, label="video_interrupted",
@@ -665,6 +686,25 @@ def media_link(job_id: str, completed_at: int) -> str:
     return f"{branding.API_URL or '/v1'}/media/{job_id}.mp4?e={expires}&s={_media_sig(job_id, expires)}"
 
 
+_SOON = {"uz": ("Video tayyorlanmoqda", "Bu sahifa video tayyor bo'lishi bilan uni o'zi ochadi."),
+         "ru": ("Видео готовится", "Страница сама откроет видео, как только оно будет готово."),
+         "en": ("Your video is being made", "This page opens the video by itself as soon as it is ready.")}
+
+
+def _soon(request: Request) -> Response:
+    """What a browser shows for a link opened early: a page that turns into the video."""
+    wanted = request.headers.get("accept-language", "").lower()
+    language = min(_SOON, key=lambda k: wanted.find(k) if k in wanted else 999)
+    title, text = _SOON[language if language in wanted else "uz"]
+    return Response(f"""<!doctype html><html lang="{language}"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="refresh" content="15"><title>{title}</title><style>body{{margin:0;min-height:100vh;display:grid;place-content:center;
+text-align:center;font:17px/1.5 system-ui,sans-serif;background:#14171c;color:#e9ecf1;padding:24px}}h1{{font-size:24px;margin:22px 0 6px}}
+p{{margin:0;color:#a7b0bd}}i{{width:38px;height:38px;margin:auto;border:3px solid #3a424e;border-top-color:#e9ecf1;border-radius:50%;
+animation:a 1s linear infinite}}@keyframes a{{to{{transform:rotate(1turn)}}}}@media(prefers-reduced-motion:reduce){{i{{animation-duration:6s}}}}</style>
+<i></i><h1>{title}</h1><p>{text}</p></html>""", status_code=202, media_type="text/html",
+                    headers={"Cache-Control": "no-store", "Retry-After": "15"})
+
+
 @router.get("/media/{name}")
 async def media_file(name: str, request: Request, e: str = "", s: str = ""):
     match = _MEDIA_NAME.fullmatch(name)
@@ -678,6 +718,8 @@ async def media_file(name: str, request: Request, e: str = "", s: str = ""):
     row = await run_in_threadpool(db.one, "SELECT mime, length(data) AS size FROM video_files WHERE job_id=?", (match[1],))
     if row is None:
         job = await run_in_threadpool(db.one, "SELECT status FROM video_jobs WHERE id=?", (match[1],))
+        if job is not None and job["status"] in ACTIVE and "text/html" in request.headers.get("accept", ""):
+            return _soon(request)
         if job is not None and job["status"] in ACTIVE:
             raise ApiError(409, "video_not_ready", "Video hali tayyorlanmoqda. Bir necha daqiqadan keyin qayta oching.",
                            headers={"Retry-After": "60"},

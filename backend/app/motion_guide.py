@@ -2,72 +2,91 @@
 
 Chat models wrote bare three.js scenes: flat colours, ball trees, hard edges (2026-12-26, owner: "bunaqa sifatsiz
 motion 3d video qilmasdan tiniq va realistic"). The renderer now has a kit with the light, materials, nature and film
-grading (docker/motion/studio/studio.js); this tells the model how to use it. Keep the two in step:
+grading (docker/motion/studio/studio.js); this tells the model how to use it. Since 2026-12-28 it also has ready characters that act out a script (actors.js), film cuts
+and speech that moves the lips. Keep the two in step:
 tests/test_motion_studio.py checks that every name used here is in the kit.
 """
 
 STUDIO = "https://studio.local/studio.js"
 
 GUIDE = """# 3D videos with the studio kit
-render_motion_video has a built-in 3D kit at https://studio.local/studio.js. It gives cinematic light, sky reflections, soft shadows, ambient occlusion, depth of field, bloom and film grading, recorded at 1920x1080. Do not write your own renderer, lights, sky, tone mapping, post-processing or animation loop, and do not load three.js from a CDN: import THREE from the kit.
+render_motion_video has a built-in 3D kit at https://studio.local/studio.js: ready characters that act, nature, cinematic light, soft shadows, depth of field and film grading, recorded at 1920x1080. Do not write your own renderer, lights, sky, post-processing or animation loop, do not load three.js from a CDN, and do not build people or animals from spheres: use s.actor().
 
-## Page
+## First turn the request into a script
+Read the user's words again and list, in their order: who is in it (age, clothes, colours, as told), the place, season and time of day, every event, every feeling, every line that is said. Each event becomes one action of a character and one shot that shows it. Leave nothing out and change nothing; what the user did not say, choose so that it fits. A story, a script or described events always get a narrator: write one short sentence per event in the user's language, and give the characters their own lines with `by`. Then fit it into 12 to 24 seconds.
+
+## Example
+The user: "A robot has been alone for a hundred years. In the autumn forest he meets a little fox. He kneels and holds out his hand, the fox comes, and he smiles."
+render_motion_video gets `voiceover`: [{"text":"For a hundred years Bolt had been alone."},{"text":"But that day somebody was waiting for him."},{"text":"Do not be afraid, little one.","by":"Bolt","voice":"male"},{"text":"And for the first time, he smiled."}], `effects`: [{"text":"metal boot stepping on dry leaves","on":"Bolt"},{"text":"quiet autumn forest, light wind, a few birds","ambience":true}], `seconds`: 17 and this `html`:
 ```html
 <!doctype html><html><body>
 <script type="module">
 import { studio, THREE } from "https://studio.local/studio.js";
-const s = await studio({ look: "golden", fov: 30 });
-s.land("forest", { path: { width: 1.9 } }); s.grass({ flowers: 120 }); s.trees({ count: 34 }); s.rocks(); s.motes();
-
-const hero = new THREE.Group(); s.scene.add(hero);              // stands on y=0, faces +z, WITHOUT legs: travel() adds them
-const shell = s.mat.plastic("#eceae4"), accent = s.mat.paint("#1e8f95"), dark = s.mat.rubber("#2a2d33"), steel = s.mat.metal();
-s.sphere(.25, shell, [0, .70, 0], hero).scale.set(1, 1.08, .9);  // (radius, material, [x,y,z], parent)
-s.capsule(.14, .1, dark, [0, .46, 0], hero).rotation.z = Math.PI / 2;                     // hips, where the legs begin
-s.capsule(.06, .1, dark, [0, .97, 0], hero);                    // neck: parts overlap, nothing floats
-const head = new THREE.Group(); head.position.set(0, .98, 0); hero.add(head);
-s.box(.44, .34, .36, .13, shell, [0, .16, 0], head); s.eye(.05, "#3a7bd5", [-.09, .18, .17], head); s.eye(.05, "#3a7bd5", [.09, .18, .17], head);
-const arms = [1, -1].map(k => { const a = new THREE.Group(); a.position.set(k * .27, .84, 0); hero.add(a); s.sphere(.075, accent, [0, 0, 0], a); s.capsule(.045, .3, dark, [k * .02, -.2, 0], a); s.sphere(.06, accent, [k * .03, -.4, .03], a); return a; });
-const walk = s.travel(hero, { name: "bolt", path: [[-3.4, .2], [0, .5], [3.6, .1]], t: [0, 9], arms, head,
-  legs: { height: .44, gap: .22, r: .06, mat: dark, joint: steel, foot: [.15, .1, .25], footMat: accent } });
-
-const pet = new THREE.Group(); s.scene.add(pet); const coat = { color: "#c9611c", tip: "#f0a35c", length: .05 };
-s.fur(s.add(new THREE.SphereGeometry(.13, 48, 32).scale(1, .95, 1.55), null, [0, .25, 0], pet), coat);       // body, long along z
-const face = new THREE.Group(); face.position.set(0, .4, .2); pet.add(face); s.fur(s.sphere(.105, null, [0, 0, 0], face), { ...coat, length: .035 });
-s.sphere(.017, dark, [0, -.015, .14], face); s.eye(.024, "#5b3412", [-.045, .03, .1], face); s.eye(.024, "#5b3412", [.045, .03, .1], face);
-const tail = new THREE.Group(); tail.position.set(0, .29, -.19); pet.add(tail); s.fur(s.add(new THREE.SphereGeometry(.06, 32, 24).scale(1, 1, 2.6), null, [0, .05, -.14], tail), coat);
-s.travel(pet, { name: "momiq", path: [[-2.7, 1], [.6, 1.25], [4.2, .8]], t: [0, 9], gait: "hop", head: face, tail,
-  legs: { height: .19, gap: .13, length: .24, r: .026, mat: s.mat.cloth("#4a2413") } });       // length: four legs
-
-s.follow(walk, { from: [1.5, .75, 4.4], to: [2.3, .65, 3.6], look: [.35, .62, .3] });
-s.start(t => { /* t = seconds; what else moves, from t: a turning head, a lamp, a falling leaf */ });
+const s = await studio({ look: "golden" });
+s.land("forest", { path: { width: 2 } }); s.grass({ color: "#8a7a34", color2: "#c39a45" }); s.trees({ color: "#c4571b", color2: "#e6a02f" }); s.rocks(); s.motes();
+const fox = s.actor("fox", { name: "Momiq", at: [1.6, -.4], face: [-3, 0] });
+const bolt = s.actor("robot", { name: "Bolt", at: [-4, .3] });
+const met = s.line(1, 4), says = s.line(2, 8), end = s.line(3, 12);          // the seconds at which voiceover lines 1, 2, 3 begin
+bolt.play([
+  { t: 0, do: "walk", to: [.35, .2], until: met + 1 }, { t: 0, do: "sad" },
+  { t: met + .6, do: "look", at: fox }, { t: met + 1, do: "surprised" },
+  { t: says - 1, do: "kneel", at: fox }, { t: says - .2, do: "reach", at: fox }, { t: says, do: "smile" },
+  { t: end, do: "pet", at: fox }, { t: end, do: "happy" }]);
+fox.play([
+  { t: 0, do: "sit" }, { t: 0, do: "scared" }, { t: met, do: "look", at: bolt },
+  { t: s.lineEnd(2, 10) - .6, do: "stand" }, { t: s.lineEnd(2, 10), do: "sneak", to: bolt, for: 1.8 },
+  { t: end, do: "nuzzle", at: bolt }, { t: end, do: "happy" }]);
+s.film([
+  { t: 0, on: bolt, size: "wide" }, { t: 2, on: bolt, size: "medium", side: "left" },
+  { t: met, on: fox, size: "full", move: "push" }, { t: met + 1.4, on: [bolt, fox], size: "full" },
+  { t: says, on: bolt, size: "close" }, { t: s.lineEnd(2, 10), on: fox, size: "medium" },
+  { t: end, on: [bolt, fox], size: "medium", move: "push" }, { t: end + 1.6, on: bolt, size: "close" }]);
+s.fade();
+s.start();
 </script></body></html>
 ```
 
-## Kit
-- `studio({look, fov, exposure, blur, saturation, reach, light})`: look is "day", "sunrise", "golden" (late sun), "overcast", "night", "studio" (light backdrop, products) or "dark studio" (premium products). `blur` is the strength of the depth of field (1; 0 = off). `light` overrides the look: {sun:"#fff", at:[x,y,z], power 1-6, sky 0.5-1.3, clouds 0-1, top, horizon, haze 0-0.03 (0.01 is a clear day; more hides the hero)}. The looks are already balanced: change only what the scene needs.
-- Land: `s.land("grass"|"forest"|"sand"|"snow"|"asphalt"|"floor", {color, color2, hills, path:{width,color,bend}})`. A path runs along x near z=0. `s.groundY(x,z)` is the height there. In the two studio looks use "floor" with the backdrop's colour.
-- Nature: `s.grass({count,radius,height,color,color2,flowers,flowerColors})`, `s.trees({count,near,far,kind:"leaf"|"pine",height,color,color2,at:[[x,z,height]]})`, `s.rocks({count,radius,size})`, `s.motes({count,color,size,fall})` (dust, fireflies; `fall:.7` is snow).
-- Shapes, all cast shadows: `s.sphere(r,mat,at,parent)`, `s.capsule(r,length,mat,at,parent)`, `s.box(w,h,d,cornerRadius,mat,at,parent)`, `s.add(geometry,mat,at,parent)` for any THREE geometry (LatheGeometry, TubeGeometry, ExtrudeGeometry with bevels, TorusGeometry). Each returns the mesh.
-- Materials: `s.mat.plastic|paint|metal|rubber|cloth|skin|glass|screen|wood|stone(color, options)`, `s.mat.glow(color, power)` for lamps and lit eyes (power 3-6).
-- `s.eye(r, irisColor, at, parent)` looks along +z. `s.fur(mesh, {color, tip, length, density})` grows fur on a sphere, capsule or cone.
-- `s.travel(group, {name, path:[[x,z],...], t:[from,to], gait, legs, arms:[left,right], head, tail, ears:[...], height})` is the ONLY way anyone walks, runs or hops. It builds the legs, bends the knees, keeps each foot where it landed, moves and turns the body along the path, swings the arms, and leaves prints and kicked-up snow or sand. gait: "walk", "run", "trot", "hop" (`height` = metres of a jump). legs: {height: hip height, gap, r, mat, joint, foot:[w,h,l], footMat, length: front to hind, which makes four legs}. Never move that group, its arms, head, tail or ears yourself, never build legs, never swing legs with sin(t). `t` may start above 0 (he stands, then goes) and end before the end (he stops). A comfortable walk is about 0.8 m a second for legs of .45, a run or hop about 1.5 to 2.5.
-- `s.follow(walk, {from, to, look, fov})`: the camera goes along with a character; the numbers are relative to him.
-- `s.shot([{t, from, look, fov}])` moves the camera smoothly; the picture is in focus at `look`, so aim it at the hero. `s.focus(objectOrPoint)` inside start() overrides the focus.
-- Helpers: `ramp(t,a,b)` is 0 before a, 1 after b, smooth between; `ease(x)`; `rnd(a,b)` repeats the same numbers every time.
+## Characters: `s.actor(kind, {name, at:[x,z], face, ...})`
+- People: "man", "woman", "boy", "girl", "old man", "old woman". Options: skin, eyes, hair ("short", "long", "bun", "ponytail", "braids", "curly", "bald"), hairColor, beard (true or "long"), hat ("doppi", "scarf", "cap", "straw"), hatColor, glasses, height (metres), build (1 is slim, 1.5 stout), clothes: {top, bottom, shoes, belt: colours, style: "shirt", "dress", "robe", "coat" or "chopon", sleeves: "long" or "short"}.
+- "robot": color, accent, light, height. Animals: "fox", "wolf", "dog", "cat", "rabbit", "bear", "lion", "deer", "horse", "sheep": color, under, height at the shoulder.
+- `face` is where he looks at the start: [x,z], another actor or an angle (0 is toward the camera side, +z). Two people who talk stand 1 to 1.4 m apart, a person and a small animal .8 to 1.
+- For other beings and machines build a Group from the shapes below; s.travel() gives it legs.
 
-## What makes it look good
-1. Scale is metres: a character is 1 to 1.8 high, stands on y=0 and faces +z, toward the camera. fov 26-35, camera at the character's chest height, 4 to 7 away. Let the hero fill a third to a half of the picture's height.
-2. Build characters from 15 to 40 overlapping rounded parts: body, belly, neck, joints, hands with fingers, ears, eyelids, mouth, buttons, seams. Joints overlap, so nothing floats. Rest things on the ground.
-3. Show walking from the side or three quarters: path along x, camera beside it with follow(), the ground passing by. Someone who walks straight at the camera while it moves in seems to slide or go backwards. Arms hang in Groups placed at the shoulder. Add life: blinking every 3 seconds, a look at the other character. Start and end movements with ramp().
-4. Two or three main colours, one accent. Muted natural tones, not pure #f00 or #0f0. Different materials next to each other (matt, shiny, metal).
-5. Something close to the camera, the hero, and depth behind. One slow camera move, no cuts, or two at most.
-6. Titles are HTML above the scene: `<div style="position:fixed;z-index:2;...">` with a Google font and a CSS animation. Keep them clear of the hero's face.
-7. Everything is a function of t: no `x += speed`, no Math.random() (use rnd), no Date, no setTimeout.
+## Acting: `actor.play([{t, do, at, to, for, until}])`
+`t` is the second it begins. `at` is whom or what it is done to: an actor, [x,y,z], an object or "camera". `for` is how long, `until` is the second it ends; without them it lasts as long as it should, or until the next one of its sort. Things of different sorts go on together: he walks, looks at her, talks and smiles.
+- Going, with `to:[x,z]` or `to: actor` (stops in front of him) or `path:[[x,z],...]`: walk, run, trot, hop, sneak. Feet stay where they land. A person walks about 1.2 m a second and runs 3.
+- Body: stand, sit, kneel, crouch, lie, sleep, bow, turn, jump, dance, tremble. Sitting is on the ground; `seat: .45` puts him on a chair or bench of that height.
+- Hands: wave, point, reach, give, pet, hug, hold, carry, drop, think, clap, cheer, shrug, cry, cover face, hands on hips, cross arms, pray, eat, write, wipe tears.
+- Head: look, nod, shake head, tilt, sniff, nuzzle, howl. Animals: bark, wag.
+- Feelings stay until the next one: calm, smile, happy, laugh, love, sad, angry, surprised, scared, sleepy.
+- Speech: a voiceover line with `by` equal to the actor's `name` moves his lips by itself. Do not add talk for it.
+- `actor.hold(object, {hand: "right", t, until, both, offset})` puts a thing you built (a cup, a book, a flower, a letter) into his hand.
+An unknown action comes back as an error with the list.
 
-8. Sound sells the picture: in render_motion_video give `effects` with footsteps `on` each character's name ("a boot pressing into fresh crunchy snow"), one `ambience` ("light winter wind in a pine forest") and a sound for each visible event.
+## Film: `s.film([{t, on, size, side, height, move}])`
+A cut at every `t`. `on`: an actor, [actor, actor] or [x,y,z]. size: "wide" (the place), "full" (head to foot), "medium" (waist up), "close" (the face), "detail". side: "three quarter" (default), "front", "left", "right", "back", "over shoulder". height: "eye", "low", "high" or metres. move: "push", "pull", "orbit", "rise", "still". The camera finds its own place, follows whoever walks and keeps trees out of the way. Begin wide, show each event in its own shot of 1.5 to 4 seconds, go close for feelings and for who is speaking, show both when they touch.
+- `s.line(n, other)` and `s.lineEnd(n, other)`: the second at which voiceover line n (from 0) begins and ends; `other` is used when there is no such line. The real length of the speech is known only here, so hang actions and cuts on these, not on guesses.
+- `s.fade({in, out})` opens from black and closes to black. `s.seconds` is the video's length.
 
-## Checks
-Before recording, the page is looked at in three places, and the finished video again. A flat, fogged or still picture, or a character outside the frame, comes back as an error that says what is wrong: fix that and call again.
+## Place
+- `studio({look, blur, saturation, light})`: look is "day", "sunrise", "golden" (late sun), "overcast", "night", "studio" (light backdrop, products) or "dark studio" (premium products). `blur` is the depth of field (1; 0 = off). The looks are balanced: leave `light` out.
+- `s.land("grass"|"forest"|"sand"|"snow"|"asphalt"|"floor", {color, color2, path:{width,color,bend}})`. The path runs along x near z=0. `s.groundY(x,z)` is the height there.
+- `s.grass({count,radius,height,color,color2,flowers,flowerColors})`, `s.trees({count,near,kind:"leaf"|"pine",height,color,color2,at:[[x,z,height]]})` (a forest all round with leaves on the ground; `forest:false` for a few trees only), `s.rocks({count,radius,size})`, `s.motes({count,color,size,fall})` (dust, fireflies; `fall:.7` is snow). Autumn, spring and winter are made with the colours of the leaves and grass, and with snow.
+- Houses, rooms, furniture, cars and things are yours to build, in metres, with bevelled boxes and good materials: `s.box(w,h,d,cornerRadius,mat,at,parent)`, `s.sphere(r,mat,at,parent)`, `s.capsule(r,length,mat,at,parent)`, `s.add(geometry,mat,at,parent)` for any THREE geometry. Each returns the mesh and casts a shadow. A room is a floor, two or three walls 3 to 4 m away, a window, a lamp, furniture, with look "studio" or "golden".
+- Materials: `s.mat.plastic|paint|metal|rubber|cloth|skin|glass|screen|wood|stone(color, options)`, `s.mat.glow(color, power)` for lamps (power 3-6). `s.fur(mesh, {color, tip, length, density})`, `s.eye(r, irisColor, at, parent)`.
+
+## Without a story (a product, a logo, your own creature)
+- `s.shot([{t, from, look, fov}])` moves the camera smoothly without cuts; `s.focus(objectOrPoint)` inside start() sets the focus; `s.follow(walk, {from, to, look, fov})` goes along with a traveller.
+- `s.travel(group, {name, path:[[x,z],...], t:[from,to], gait, legs, arms:[left,right], head, tail, height})` walks a Group you built, without legs, standing on y=0 and facing +z. gait: "walk", "run", "trot", "hop". legs: {height, gap, r, mat, joint, foot:[w,h,l], footMat, length: front to hind, which makes four legs}. Never move its legs or arms with sin(t).
+- `s.start(t => { ... })`: what else moves, from t in seconds. Everything is a function of t: no `x += speed`, no Math.random(), no Date, no setTimeout. Helpers to import: `ramp(t,a,b)` is 0 before a, 1 after b; `ease(x)`; `rnd(a,b)`.
+- Titles are HTML above the scene: `<div style="position:fixed;z-index:2;...">` with a Google font and a CSS animation, clear of the faces.
+
+## Before you send it
+1. Every event of the user's text has an action and a shot, in the same order, and every character looks as described.
+2. Whoever acts on somebody has `at`, and stands close enough to touch when they touch.
+3. The voiceover has the narrator and every spoken line; footsteps are `on` each one who walks; one `ambience` for the place; a sound for each thing that happens. Music soft or none.
+4. Two or three main colours, muted natural tones, not pure #f00 or #0f0.
+The page is looked at in every shot before it is recorded; a mistake or somebody outside the picture comes back as an error that says what is wrong: fix that and call again.
 
 ## Limits
-Always 24 fps. 4 to 8 seconds is best, 10 at most: a frame takes 1 to 2 seconds to draw, so 6 seconds take about 4 minutes. At most 34 trees, 20000 blades of grass, 2 or 3 furry bodies, 2 point lights without shadows. The kit makes stylised, film-like 3D. People, real animals and real places that must look filmed belong to generate_video."""
+Always 24 fps, at most 24 seconds and 5 characters, of them 3 with fur. A second of video takes about half a minute to draw, so a video over 7 seconds is answered at once with a link where it appears. The kit makes stylised, film-like 3D. What must look filmed with a real camera belongs to generate_video."""

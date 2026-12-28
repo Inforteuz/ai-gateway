@@ -71,6 +71,12 @@ STUDIO = {p.name: p.read_bytes() for p in (Path(__file__).parent / "studio").glo
 # out as 1920x1080. A page too slow for that is recorded again at its own size.
 SHARP = 1.5
 SHARP_BUDGET = 270.0             # seconds the frames may take at SHARP
+LATER_TIMEOUT = 1700.0           # a render nobody waits for (`later`), its place in the queue not counted
+LATER_BUDGET = 620.0             # and what its frames may take at SHARP
+KEEP = 900.0                     # seconds a finished one is kept for the gateway to fetch
+MAX_LOOKS = 9                    # small pictures taken of a 3D page before it is recorded
+VOICE_BYTES = 16_000             # a second of the gateway's speech (mp3 at 128 kbit/s)
+_ID = re.compile(r"[a-z0-9_]{8,64}")
 LIGHTER = 0.72                   # a slow 3D kit page is recorded again with this many pixels each way inside, not smaller
 _LOCAL_SCHEMES = ("data:", "blob:", "about:")
 MAX_WAITING = int(os.getenv("MOTION_MAX_WAITING", "4"))     # renders waiting for a slot; more get 503
@@ -139,7 +145,10 @@ def parse(body) -> dict:
     frames = round(seconds * fps)
     if frames > MAX_FRAMES:
         raise RenderError(400, "too_many_frames", f"seconds x fps must be at most {MAX_FRAMES} frames.")
-    return {"audio": parse_audio(body.get("audio")), "accept_picture": body.get("accept_picture") is True, "html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
+    later = body.get("later")
+    if later is not None and (not isinstance(later, str) or not _ID.fullmatch(later)):
+        raise RenderError(400, "invalid_later", "`later` must be the job's id.")
+    return {"later": later, "audio": parse_audio(body.get("audio")), "accept_picture": body.get("accept_picture") is True, "html": html, "seconds": seconds, "fps": fps, "frames": max(1, frames),
             "width": _even(body.get("width", 1280), "width"), "height": _even(body.get("height", 720), "height")}
 
 
@@ -161,7 +170,8 @@ def parse_audio(given) -> list[dict]:
         size += len(data)
         if not data or size > MAX_AUDIO:
             raise RenderError(400, "invalid_audio", f"The sound must be from 1 to {MAX_AUDIO} bytes in all.")
-        out.append({"kind": t["kind"], "at": float(at), "on": str(t.get("on") or "")[:60], "data": data})
+        out.append({"kind": t["kind"], "at": float(at), "on": str(t.get("on") or "")[:60], "by": str(t.get("by") or "")[:60],
+                    "pitch": min(max(float(t["pitch"]), 0.7), 1.5) if isinstance(t.get("pitch"), (int, float)) else 1.0, "data": data})
     return out
 
 
@@ -194,6 +204,8 @@ def audio_filter(tracks: list[dict], seconds: float, steps=None) -> str:
     parts, names = [], []
     for i, t in enumerate(tracks, 1):
         chain, level = f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo", t.get("level") or {}
+        if t["kind"] == "voice" and abs(t.get("pitch", 1.0) - 1) > 0.01:       # a child: higher, and as long as before
+            chain += f",asetrate={round(44100 * t['pitch'])},aresample=44100,atempo={1 / t['pitch']:.4f}"
         if t["kind"] == "music":
             out_at = max(0.0, seconds - 1.5)
             # One loudness whatever the track: some came out 10 dB quieter than others
@@ -252,6 +264,25 @@ async def level_of(path: str) -> dict:
         return {}
     found = dict(re.findall(r"(max|mean)_volume: (-?[\d.]+) dB", err.decode(errors="replace")))
     return {k: float(v) for k, v in found.items()}
+
+
+def envelope(pcm: bytes, each: int = 320) -> list[float]:
+    """How open a mouth is while these words are heard: loudness 0..1, 25 values a second (8 kHz, 16 bit, mono)."""
+    words = memoryview(pcm[:len(pcm) - len(pcm) % 2]).cast("h")
+    loud = [(sum(v * v for v in words[i:i + each]) / each) ** 0.5 for i in range(0, len(words) - each + 1, each)]
+    top = sorted(loud)[int(len(loud) * 0.92)] if loud else 0
+    return [round(min(1.0, max(0.0, v / top - 0.08)), 2) for v in loud] if top > 60 else []
+
+
+async def speech(tracks: list[dict]) -> list[dict]:
+    """The spoken lines as the page sees them (window.__studioVoice): when each is heard, whose it is, how loud."""
+    async def line(t: dict) -> dict:
+        try:
+            _, pcm, _ = await _ffmpeg(["-loglevel", "error", "-f", "mp3", "-i", "-", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], 20, t["data"])
+        except asyncio.TimeoutError:
+            pcm = b""
+        return {"at": t["at"], "end": round(t["at"] + (len(pcm) / 16_000 or len(t["data"]) / VOICE_BYTES), 2), "by": t.get("by") or "", "level": envelope(pcm)}
+    return list(await asyncio.gather(*(line(t) for t in tracks if t["kind"] == "voice")))
 
 
 async def add_sound(folder: str, clip: str, tracks: list[dict], seconds: float, steps=None) -> str | None:
@@ -376,12 +407,13 @@ def lost(seen: list[tuple[float, list]]) -> str:
     """A character of the kit that is outside the picture, or a speck in it, in most of the moments looked at."""
     names = dict.fromkeys(str(c.get("name")) for _, all_ in seen for c in all_ if isinstance(c, dict))
     for name in names:
+        asked = sum(1 for _, all_ in seen for c in all_ if c.get("name") == name)      # a shot of somebody else does not count
         out = [t for t, all_ in seen for c in all_ if c.get("name") == name and not c.get("seen")]
         small = [t for t, all_ in seen for c in all_ if c.get("name") == name and c.get("seen") and (c.get("tall") or 0) < 0.05]
-        if len(out) * 2 > len(seen):
-            return (f"the character \"{name}\" is outside the picture at {', '.join(f'{t:.1f}' for t in out)} s: use s.follow(), or "
+        if len(out) * 2 > asked:
+            return (f"the character \"{name}\" is outside the picture at {', '.join(f'{t:.1f}' for t in out)} s: name that character in `on` of the shot, use s.follow(), or "
                     "keep the path inside what the camera sees")
-        if len(small) * 2 > len(seen):
+        if len(small) * 2 > asked:
             return f"the character \"{name}\" is too small to see: bring the camera closer"
     return ""
 
@@ -393,8 +425,11 @@ async def look_ahead(browser, job: dict) -> None:
     try:
         page = context.pages[0]
         now, pictures, seen = 0.0, [], []
-        for share in (0.12, 0.5, 0.88):
-            t = job["seconds"] * 1000 * share
+        started = await page.evaluate("window.__studioStarted !== false")
+        moments = await page.evaluate("window.__studioShots || []") or [job["seconds"] * k for k in (0.12, 0.5, 0.88)]
+        moments = sorted({round(float(t), 2) for t in moments if 0 <= float(t) < job["seconds"]})
+        for t in moments[::max(1, -(-len(moments) // MAX_LOOKS))]:
+            t *= 1000
             await page.evaluate("window.__motionSkip = true")
             await page.clock.run_for(max(TICK, round(t - now) - TICK))
             await page.evaluate("window.__motionSkip = false")
@@ -407,14 +442,17 @@ async def look_ahead(browser, job: dict) -> None:
         await context.close()
     code, raw, _ = await _ffmpeg(["-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-i", "-", "-vf", _SMALL, "-f", "rawvideo", "-"],
                                  20, b"".join(pictures))
+    broken = [c for c in console if "ERR_BLOCKED" not in c]
     wrong = (judge(_cut(raw), True, whole=False) if code == 0 else "") or lost(seen)
+    if not started:
+        wrong = f"the page stopped before s.start(): {broken[0] if broken else 'nothing was drawn'}"
     if wrong:
         raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
 
 
 async def render(browser, job: dict) -> tuple[bytes, list[str], str, str, str]:
     """The clip's bytes, the page's console errors, how its sound went, its size, and what looks wrong in it."""
-    if STUDIO_URL in job["html"] and not job["accept_picture"]:
+    if STUDIO_URL in job["html"] and not job["accept_picture"] and not job["later"]:
         await look_ahead(browser, job)
     if max(job["width"], job["height"]) * SHARP <= MAX_SIDE:
         try:
@@ -437,6 +475,9 @@ async def _open(browser, job: dict, scale: float, ratio: float, console: list[st
         await context.route_web_socket("**/*", _close_socket)
         await context.add_init_script(_NO_SOCKETS)
         await context.add_init_script(_DRAW_ONCE)
+        if job.get("speech"):
+            await context.add_init_script(f"window.__studioVoice = {json.dumps(job['speech'])};")
+        await context.add_init_script(f"window.__studioSeconds = {job['seconds']:.3f};")
         if ratio:
             await context.add_init_script(f"window.__studioRatio = {ratio};")
         page = await context.new_page()
@@ -482,8 +523,9 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
                 for i in range(job["frames"]):
                     if i == 2:
                         began = time.monotonic()        # the first two also build shaders and fonts
-                    elif i == 6 and scale > 1 and not ratio and (time.monotonic() - began) / 4 * job["frames"] > SHARP_BUDGET:
+                    elif i == 6 and scale > 1 and not ratio and (time.monotonic() - began) / 4 * job["frames"] > (LATER_BUDGET if job["later"] else SHARP_BUDGET):
                         raise _TooSlow(await page.evaluate("!!window.__studio"))
+                    job["done"] = i
                     await page.evaluate(_SEEK, i * step)
                     # JPEG: packing a 1920x1080 PNG took 1.2 s a frame, this 0.17 s (2026-12-26)
                     shot = await page.screenshot(type="jpeg", quality=98, animations="allow", caret="hide")
@@ -510,7 +552,7 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
             if code != 0:
                 raise RenderError(500, "encode_failed", f"ffmpeg failed: {err.decode(errors='replace')[:200]}", console)
             wrong = await look_at(out, job["frames"] / job["fps"], STUDIO_URL in job["html"])
-            if wrong and not job["accept_picture"]:
+            if wrong and not job["accept_picture"] and not job["later"]:
                 raise RenderError(422, "bad_picture", f"{wrong[0].upper()}{wrong[1:]}.", console)
             sound = "none"
             if job["audio"]:
@@ -523,12 +565,54 @@ async def record(browser, job: dict, scale: float, ratio: float = 0) -> tuple[by
         await context.close()
 
 
+async def _browser(app):
+    if not app["browser"].is_connected():       # it crashed on an earlier page
+        log.warning("the browser is gone, starting it again")
+        app["browser"] = await _launch(app["playwright"])
+    return app["browser"]
+
+
+async def _later(app, job: dict) -> None:
+    """Records a clip nobody waits for. What becomes of it is asked with GET /render/{id}."""
+    try:
+        async with app["slow"]:                 # beside the quick ones: a title card does not wait ten minutes for a story
+            t0 = time.monotonic()
+            job["state"] = "drawing"
+            job["result"] = await asyncio.wait_for(render(await _browser(app), job), LATER_TIMEOUT)
+            log.info("rendered %d frames %s later in %.1fs", job["frames"], job["result"][3], time.monotonic() - t0)
+    except RenderError as e:
+        job["error"] = {"code": e.code, "message": e.message, "console": e.console}
+    except asyncio.TimeoutError:
+        job["error"] = {"code": "render_timeout", "message": f"Rendering took longer than {int(LATER_TIMEOUT)} s."}
+    except Exception as e:                      # the gateway is told, whatever it was
+        log.warning("render failed: %s", (str(e).splitlines() or [type(e).__name__])[0][:200])
+        job["error"] = {"code": "render_failed", "message": (str(e).splitlines() or [type(e).__name__])[0][:200]}
+    job["state"], job["ended"], job["html"], job["audio"] = "ended", time.monotonic(), "", []
+
+
+def _clip(job: dict, clip: bytes, console: list[str], sound: str, size: str, wrong: str) -> web.Response:
+    return web.Response(body=clip, content_type="video/mp4",
+                        headers={"X-Frames": str(job["frames"]), "X-Size": size, "X-Console-Errors": json.dumps(console)[:2000],
+                                 "X-Audio": sound, "X-Picture": json.dumps(wrong[:300])})
+
+
+async def handle_later(request: web.Request) -> web.Response:
+    jobs = request.app["later"]
+    for k in [k for k, j in jobs.items() if j.get("ended") and time.monotonic() - j["ended"] > KEEP]:
+        jobs.pop(k)
+    job = jobs.get(request.match_info["id"])
+    if job is None:
+        return web.json_response({"error": {"code": "not_found", "message": "No such render."}}, status=404)
+    if job["state"] != "ended":
+        return web.json_response({"state": job["state"], "done": job.get("done", 0), "frames": job["frames"]}, status=202)
+    if job.get("error"):
+        return web.json_response({"error": job["error"]}, status=422)
+    return _clip(job, *job["result"])
+
+
 async def _in_slot(app, job: dict) -> tuple[bytes, list[str], str, str, str]:
     async with app["slots"]:
-        if not app["browser"].is_connected():       # it crashed on an earlier page
-            log.warning("the browser is gone, starting it again")
-            app["browser"] = await _launch(app["playwright"])
-        return await render(app["browser"], job)
+        return await render(await _browser(app), job)
 
 
 async def handle_render(request: web.Request) -> web.Response:
@@ -540,6 +624,21 @@ async def handle_render(request: web.Request) -> web.Response:
             raise RenderError(400, "invalid_json", "The body must be JSON.")
         job = parse(body)
         t0 = time.monotonic()
+        job["speech"] = await speech(job["audio"])
+        if job["later"]:
+            queued = [j for j in app["later"].values() if not j.get("ended")]
+            if job["later"] in app["later"]:
+                return web.json_response({"id": job["later"]}, status=202)
+            if len(queued) >= MAX_WAITING:
+                raise RenderError(503, "busy", "The renderer is busy. Try again in a few minutes.")
+            if STUDIO_URL in job["html"] and not job["accept_picture"]:
+                async with app["looks"]:
+                    await asyncio.wait_for(look_ahead(await _browser(app), job), 150)
+            app["later"][job["later"]] = job
+            job["state"], job["task"] = "waiting", asyncio.create_task(_later(app, job))
+            ahead = sum(j["frames"] - j.get("done", 0) for j in queued if not j.get("ended"))
+            log.info("a later render of %d frames, %d frames before it, looked at in %.1fs", job["frames"], ahead, time.monotonic() - t0)
+            return web.json_response({"id": job["later"], "ahead": ahead}, status=202)
         if app["waiting"] >= MAX_WAITING:
             raise RenderError(503, "busy", "The renderer is busy. Try again in a minute.")
         app["waiting"] += 1
@@ -549,10 +648,7 @@ async def handle_render(request: web.Request) -> web.Response:
         finally:
             app["waiting"] -= 1
         log.info("rendered %d frames %s in %.1fs", job["frames"], size, time.monotonic() - t0)
-        return web.Response(body=clip, content_type="video/mp4",
-                            headers={"X-Frames": str(job["frames"]), "X-Size": size,
-                                     "X-Console-Errors": json.dumps(console)[:2000],
-                                     "X-Audio": sound, "X-Picture": json.dumps(wrong[:300])})
+        return _clip(job, clip, console, sound, size, wrong)
     except RenderError as e:
         return web.json_response({"error": {"code": e.code, "message": e.message, "console": e.console}}, status=e.status)
     except asyncio.TimeoutError:
@@ -582,8 +678,11 @@ async def _lifespan(app: web.Application):
     app["playwright"] = pw
     app["browser"] = await _launch(pw)
     app["slots"] = asyncio.Semaphore(CONCURRENCY)
+    app["slow"], app["looks"], app["later"] = asyncio.Semaphore(CONCURRENCY), asyncio.Semaphore(1), {}
     app["waiting"] = 0
     yield
+    for job in app["later"].values():
+        job["task"].cancel()
     await app["browser"].close()
     await pw.stop()
 
@@ -592,6 +691,7 @@ def make_app() -> web.Application:
     app = web.Application(client_max_size=MAX_HTML * 4 + MAX_AUDIO * 4 // 3 + 8192)
     app.cleanup_ctx.append(_lifespan)
     app.router.add_post("/render", handle_render)
+    app.router.add_get("/render/{id}", handle_later)
     app.router.add_get("/health", handle_health)
     return app
 

@@ -1,0 +1,235 @@
+"""3D stories (2026-12-28, owner: "Ssenariy berilsa hattoki diktor ham bo'lishi va voqealik tasvirlansa yaxshi bajara olishi
+kerak"): ready characters that act (docker/motion/studio/actors.js), a narrator and the characters' own voices, and clips
+drawn in the background, because a story takes longer to draw than a chat answer may last."""
+import asyncio
+import base64
+import json
+import math
+import re
+import shutil
+import struct
+import subprocess
+import time
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+
+from app import media_tools, motion_guide, videos, voice
+
+from .test_media_tools import _messages, _reply, setup  # noqa: F401
+from .test_motion_sound import _renderer
+from .test_motion_studio import FOLDER, KIT, PAGE
+
+ACTORS = (FOLDER / "actors.js").read_text()
+CLIP = b"\0\0\0\x18ftypmp42"
+
+
+# --- the guide and the characters -------------------------------------------------------------------------------------
+def test_every_action_and_character_of_the_guide_exists():
+    verbs = set(re.findall(r'(?:^|[{,])\s*"?([a-z][a-z ]*?)"?: \["', ACTORS[ACTORS.index("const VERBS"):ACTORS.index("const SAME")], re.M))
+    acting = motion_guide.GUIDE.split("## Acting")[1].split("## Film")[0]
+    told = set(re.findall(r'do: "([a-z ]+)"', motion_guide.GUIDE))
+    for line in ("Going", "Body", "Hands", "Head", "Feelings"):
+        words = re.search(rf"^- {line}[^\n]*?: ([a-z, ]+)\.", acting, re.M)[1]
+        told |= {w.strip() for w in words.split(",")}
+    assert len(told) > 45 and told <= verbs, told - verbs
+    people = motion_guide.GUIDE.split("## Characters")[1].split("## Acting")[0]
+    for kind in re.findall(r'"([a-z ]+)"', people.split("Options:")[0] + people.split("Animals:")[1].split(": color")[0]):
+        assert re.search(rf'"?\b{kind}"?: \{{', ACTORS), kind
+    for option in ("doppi", "scarf", "cap", "straw", "ponytail", "braids", "bun", "curly", "bald", "chopon", "robe", "coat", "dress"):
+        assert f'"{option}"' in people and f'"{option}"' in ACTORS, option
+    film = KIT[KIT.index("const SIZES"):KIT.index("let film = null")]
+    for word in ("wide", "full", "medium", "close", "detail", "three quarter", "front", "left", "right", "back", "over shoulder"):
+        assert f'"{word}"' in motion_guide.GUIDE and re.search(rf'"?\b{word}"?: ', film), word
+
+
+def test_all_parts_of_the_kit_are_valid_javascript(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    for file in FOLDER.glob("*.js"):
+        copy = tmp_path / (file.stem + ".mjs")
+        copy.write_text(file.read_text())
+        done = subprocess.run([node, "--check", str(copy)], capture_output=True, text=True, timeout=20)
+        assert done.returncode == 0, (file.name, done.stderr)
+
+
+def test_a_body_is_one_closed_skin(tmp_path):
+    """Sculpted from parts: no holes, and every point follows bones with weights that add up."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    (tmp_path / "sculpt.mjs").write_text((FOLDER / "sculpt.js").read_text())
+    (tmp_path / "t.mjs").write_text("""import { sculpt } from "./sculpt.mjs";
+        const m = sculpt([{ a: [0, 0, 0], b: [0, 1, 0], ra: .2, rb: .15, bone: 0, color: [1, 0, 0] }, { a: [0, 1, 0], b: [.5, 1.4, 0], ra: .15, rb: .1, bone: 1, color: [0, 1, 0] }], .03, .08);
+        const e = new Map(); for (let i = 0; i < m.index.length; i += 3) for (let k = 0; k < 3; k++) { const a = m.index[i + k], b = m.index[i + (k + 1) % 3], q = a < b ? a + "," + b : b + "," + a; e.set(q, (e.get(q) || 0) + 1); }
+        let off = 0, bad = 0; for (let i = 0; i < m.skinWeight.length; i += 4) { const s = m.skinWeight[i] + m.skinWeight[i + 1] + m.skinWeight[i + 2] + m.skinWeight[i + 3]; if (Math.abs(s - 1) > .01) off++; }
+        for (const x of m.position) if (!Number.isFinite(x)) bad++;
+        console.log(JSON.stringify({ open: [...e.values()].filter((n) => n !== 2).length, off, bad, n: m.position.length / 3 }));""")
+    done = subprocess.run([node, str(tmp_path / "t.mjs")], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, done.stderr
+    got = json.loads(done.stdout)
+    assert got["n"] > 300 and (got["open"], got["off"], got["bad"]) == (0, 0, 0)
+
+
+# --- who speaks -------------------------------------------------------------------------------------------------------
+def _v(i, gender, age="young", language=None):
+    return {"voice_id": i, "category": "professional" if language else "premade", "labels": {"gender": gender, "age": age, "language": language}}
+
+
+def test_everyone_has_a_voice_of_their_own():
+    voices = [_v("uzF", "female", language="uz"), _v("f1", "female", "middle_aged"), _v("f2", "female"), _v("m1", "male"), _v("m2", "male", "old")]
+    people = [("", "female"), ("Laylo", "girl"), ("bobo", "old man"), ("", "female"), ("Ali", "male"), ("Laylo", "girl")]
+    assert voice.cast(voices, people, "uz", False) == {"": "uzF", "Laylo": "f2", "bobo": "m2", "Ali": "m1"}
+    assert voice.cast(voices[1:2], people, "uz", True) == dict.fromkeys(("", "Laylo", "bobo", "Ali"), "f1")     # better than silence
+    assert voice.cast([], people, "uz", False) == {}
+
+
+def test_lines_follow_each_other_when_no_time_is_given():
+    second = b"x" * voice.BYTES_PER_SECOND
+    placed, end = voice.lay_out([(None, second), (None, second), (5.0, second), (None, second)])
+    assert [at for at, _ in placed] == [0.4, 1.8, 5.0, 6.4] and end == 7.4
+
+
+def test_a_character_keeps_one_voice_and_the_narrator_another():
+    lines = media_tools._lines({"voice": "male", "voiceover": [
+        {"text": "Bir bor ekan."}, {"text": "Salom, bobo!", "by": "Laylo", "voice": "girl"}, {"text": "Kel, qizim.", "by": "bobo", "voice": "old man"},
+        {"text": "Rahmat!", "by": "Laylo"}, {"text": "Tamom.", "by": "Diktor", "voice": "nobody"}]})
+    assert [(x["by"], x["voice"]) for x in lines] == [("", "male"), ("Laylo", "girl"), ("bobo", "old man"), ("Laylo", "girl"), ("", "male")]
+    note = media_tools.functions({"motion": True, "sound": True}, {})[0]["function"]
+    assert "always have a narrator" in note["description"] and "every event in the order given" in note["description"]
+    assert note["parameters"]["properties"]["voiceover"]["items"]["required"] == ["text"]
+
+
+def test_the_lips_get_the_loudness_of_the_words():
+    r = _renderer()
+    loud = b"".join(struct.pack("<h", int(9000 * math.sin(i / 4) * (i // 2000 % 2))) for i in range(16000))
+    shape = r.envelope(loud)
+    assert len(shape) == 50 and max(shape) > 0.8 and shape[2] == 0 and all(0 <= x <= 1 for x in shape)
+    assert r.envelope(bytes(8000)) == [] and r.envelope(b"") == []
+    b64 = base64.b64encode(b"mp3").decode()
+    job = r.parse({"html": "x", "later": "video_abc12345", "audio": [{"kind": "voice", "at": 0, "by": "Laylo", "pitch": 1.16, "mp3": b64}]})
+    assert job["later"] == "video_abc12345" and job["audio"][0]["by"] == "Laylo"
+    graph = r.audio_filter(job["audio"], 5)
+    assert "asetrate=51156" in graph and "atempo=0.8621" in graph               # higher, not shorter
+    with pytest.raises(r.RenderError):
+        r.parse({"html": "x", "later": "../etc"})
+
+
+def test_somebody_elses_shot_does_not_count():
+    r = _renderer()
+    seen = [(1, [{"name": "a", "seen": True, "tall": 0.4}]), (3, [{"name": "a", "seen": True, "tall": 0.4}]), (5, [{"name": "b", "seen": False, "tall": 0.4}])]
+    assert '"b" is outside the picture at 5.0 s' in r.lost(seen)
+
+
+# --- drawn in the background -------------------------------------------------------------------------------------------
+@pytest.fixture
+def slow(env, setup, monkeypatch):  # noqa: F811
+    """A renderer that takes a story, and answers for it as `state` says."""
+    app, state = FastAPI(), {"jobs": [], "polls": 0, "ready_after": 2, "error": None, "ahead": 0}
+
+    @app.post("/render")
+    async def render(request: Request):
+        state["jobs"].append(await request.json())
+        return JSONResponse({"id": state["jobs"][-1]["later"], "ahead": state["ahead"]}, status_code=202)
+
+    @app.get("/render/{job_id}")
+    async def later(job_id: str):
+        state["polls"] += 1
+        if state["polls"] <= state["ready_after"]:
+            return JSONResponse({"state": "drawing", "done": state["polls"] * 20, "frames": 100}, status_code=202)
+        if state["error"]:
+            return JSONResponse({"error": {"code": "render_failed", "message": state["error"]}}, status_code=422)
+        return Response(CLIP, media_type="video/mp4", headers={"X-Size": "1920x1080", "X-Picture": '""'})
+    monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://motion"))
+    monkeypatch.setattr(media_tools, "COLLECT_EVERY", 0.02)
+    monkeypatch.setattr(media_tools, "CLIP_POLL", 0.02)
+    return state
+
+
+def _told(env, setup, seconds, ask="3D motion video yasab ber: ertak"):  # noqa: F811
+    seen, script, key, _ = setup
+    script += [_reply(calls=[("render_motion_video", {"html": PAGE, "seconds": seconds})]), _reply("Mana.")]
+    assert _messages(env, key, ask).status_code == 200
+    return seen["bodies"][-1]["messages"][-1]["content"]
+
+
+def _until(check, seconds=5):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.03)
+    return False
+
+
+def _job(env):
+    return env.db.one("SELECT * FROM video_jobs WHERE model='motion' ORDER BY created_at DESC LIMIT 1")
+
+
+def test_a_short_scene_is_waited_for(env, setup, slow):  # noqa: F811
+    told = _told(env, setup, 4)
+    assert "motion video is finished" in told and slow["jobs"][0]["later"] == _job(env)["id"]
+    assert (_job(env)["status"], _job(env)["size"], _job(env)["cost"]) == ("completed", "1920x1080", 0)
+
+
+def test_a_story_is_answered_with_its_link_at_once_and_appears_there(env, setup, slow):  # noqa: F811
+    slow["ready_after"] = 10 ** 9
+    told = _told(env, setup, 20)
+    link = re.search(r"\S*/v1/media/\S+", told)[0]
+    path = link[link.index("/v1/media/"):]
+    assert "is being drawn now" in told and "in about 13 minutes" in told and "Do not say it is finished" in told
+    assert _job(env)["status"] == "in_progress"
+    page = env.client.get(path, headers={"accept": "text/html,*/*", "accept-language": "uz,ru;q=0.8"})
+    assert page.status_code == 202 and "Video tayyorlanmoqda" in page.text and 'http-equiv="refresh"' in page.text
+    assert "Видео готовится" in env.client.get(path, headers={"accept": "text/html", "accept-language": "ru-RU,en"}).text
+    assert env.client.get(path, headers={"accept": "video/mp4"}).status_code == 409             # a program gets a plain answer
+    assert _until(lambda: _job(env)["progress"] >= 95)
+    slow["ready_after"] = 0
+    assert _until(lambda: _job(env)["status"] == "completed")
+    assert env.client.get(path, headers={"accept": "text/html"}).content == CLIP
+
+
+def test_a_story_that_fails_says_so(env, setup, slow):  # noqa: F811
+    slow["error"] = "Rendering took longer than 1700 s."
+    assert _told(env, setup, 4).startswith("Error: the video failed: Rendering took longer")
+    assert _job(env)["status"] == "failed" and _job(env)["cost"] == 0
+
+
+def test_a_restart_does_not_lose_a_story(env, setup, slow):  # noqa: F811
+    slow["ready_after"] = 10 ** 9
+    _told(env, setup, 20)
+    job = _job(env)
+    assert videos.adopt_renders(env.db, "new-process") == []                  # its process is alive
+    env.db.conn().execute("UPDATE video_jobs SET owner='gone' WHERE id=?", (job["id"],))
+    videos.recover(env.db)
+    assert _job(env)["status"] == "in_progress"                               # not failed: the renderer still draws it
+    assert [j["id"] for j in videos.adopt_renders(env.db, "new-process")] == [job["id"]]
+    assert _job(env)["owner"] == "new-process"
+    env.db.conn().execute("UPDATE video_jobs SET owner='gone', created_at=created_at-7200 WHERE id=?", (job["id"],))
+    videos.recover(env.db)
+    assert _job(env)["status"] == "failed"                                    # nobody will bring this one
+
+
+def test_a_story_does_not_take_the_place_of_a_paid_clip(env, setup, slow):  # noqa: F811
+    slow["ready_after"] = 10 ** 9
+    _told(env, setup, 20)
+    row = dict(_job(env))
+    env.db.conn().execute("""INSERT INTO video_jobs(id, user_id, key_id, model, public_model, upstream, prompt_chars, status, progress, seconds, size,
+        free, price, hold, created_at) VALUES ('video_paid', ?, ?, 'sable-video', 'sable-video', 'flow', 1, 'queued', 0, '8', '1280x720', 1, 0, 0, ?)""",
+                          (row["user_id"], row["key_id"], row["created_at"]))
+    assert videos.claim(env.db, "me", 1)["id"] == "video_paid"
+
+
+def test_a_renderer_that_is_gone_ends_the_job(env, setup, slow, monkeypatch):  # noqa: F811
+    slow["ready_after"] = 10 ** 9
+    _told(env, setup, 20)
+    monkeypatch.setattr(media_tools, "LOST_AFTER", 0.1)
+
+    def broken():
+        raise httpx.ConnectError("gone")
+    monkeypatch.setattr(media_tools, "_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda request: broken()), base_url="http://motion"))
+    assert _until(lambda: _job(env)["status"] == "failed")
+    assert asyncio.iscoroutinefunction(media_tools.caretaker)

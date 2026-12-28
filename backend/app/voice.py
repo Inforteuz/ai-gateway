@@ -24,6 +24,9 @@ HOST = "https://api.elevenlabs.io"
 MODEL = "eleven_v4"                 # the one that speaks Uzbek, Russian and English
 FORMAT, BYTES_PER_SECOND = "mp3_44100_128", 16_000      # constant bit rate: the size gives the length
 MAX_LINES = 12
+# Who speaks a line: the voice's gender and age, and how much higher it is played (there are no children's voices)
+KINDS = {"female": ("female", "", 1.0), "male": ("male", "", 1.0), "girl": ("female", "young", 1.16), "boy": ("female", "young", 1.08),
+         "old woman": ("female", "old", 0.96), "old man": ("male", "old", 0.96)}
 EFFECT_MODEL = "eleven_text_to_sound_v3"    # v2, still the default there, is switched off on 2027-03-01
 MAX_EFFECTS = 6                     # different sounds in one video; 40 credits a second
 MAX_CHARS = 600                     # of narration in one video; 30 s hold about 360
@@ -139,25 +142,50 @@ def choose(voices: list[dict], gender: str, language: str, stock_only: bool) -> 
     return min(fit, key=rank)["voice_id"] if fit else None
 
 
-async def narrate(settings: dict, lines: list[str], *, gender: str = "female", language: str = "") -> list[bytes]:
-    """One MP3 per line, all in one voice: when a key fails, the next one speaks every line."""
+def cast(voices: list[dict], people: list[tuple[str, str]], language: str, stock_only: bool) -> dict[str, str]:
+    """A voice for everyone who speaks, (name, kind) -> {name: voice id}; "" is the narrator, who chooses first.
+    Two people share a voice only when the account has no other of that gender."""
+    out: dict[str, str] = {}
+    for name, kind in sorted(dict(reversed(people)).items(), key=lambda p: bool(p[0])):
+        gender, age, _ = KINDS[kind]
+        if not name:
+            found = choose(voices, gender, language, stock_only)
+        else:
+            def rank(v: dict) -> tuple:
+                labels = v.get("labels") or {}
+                return (labels.get("gender") != gender, v["voice_id"] in out.values(),
+                        bool(age) and str(labels.get("age") or "").replace("_", " ") != age,
+                        v.get("category") == "premade" or labels.get("language") != language)
+            fit = [v for v in voices if v.get("voice_id") and (v.get("category") == "premade" or not stock_only)]
+            found = min(fit, key=rank)["voice_id"] if fit else None
+        if found:
+            out[name] = found
+    return out
+
+
+async def narrate(settings: dict, lines: list[str], *, gender: str = "female", language: str = "",
+                  speakers: list[tuple[str, str]] | None = None) -> list[bytes]:
+    """One MP3 per line. `speakers`: (name, kind) of each line, "" for the narrator; without it one voice reads all.
+    When a key fails, the next one speaks every line."""
+    people = speakers or [("", gender)] * len(lines)
     last = "no key"
     async with _http() as client:
         for key in _usable(settings):
             for _ in range(2):      # again with a stock voice when the plan refuses the first one
                 stock_only = _id(key) in _stock_only
                 try:
-                    voice = choose(await _voice_list(client, key), gender, language, stock_only)
-                    if voice is None:
+                    voices = cast(await _voice_list(client, key), people, language, stock_only)
+                    if not voices:
                         raise VoiceError("no voices")
                     gate = asyncio.Semaphore(AT_ONCE)
 
-                    async def say(text: str) -> bytes:
+                    async def say(text: str, who: str) -> bytes:
+                        voice = voices[who]
                         body = {"text": text, "model_id": MODEL, **({"language_code": language} if language else {})}
                         async with gate:
                             return await _ask(client, key, f"/v1/text-to-speech/{voice}", body,
                                               ("line", voice, language, text))
-                    done = await asyncio.gather(*(say(t) for t in lines), return_exceptions=True)
+                    done = await asyncio.gather(*(say(t, who) for t, (who, _) in zip(lines, people)), return_exceptions=True)
                     for d in done:
                         if isinstance(d, BaseException):
                             raise d
@@ -216,11 +244,15 @@ def length(sound: bytes) -> float:
     return len(sound) / BYTES_PER_SECOND
 
 
-def lay_out(lines: list[tuple[float, bytes]]) -> tuple[list[tuple[float, bytes]], float]:
-    """Start times that never overlap (a line waits for the one before it), and when the last one ends."""
-    out, end = [], 0.0
-    for at, sound in sorted(lines, key=lambda x: x[0]):
-        start = max(at, end + 0.15 if out else 0.0)
+def lay_out(lines: list[tuple[float | None, bytes]]) -> tuple[list[tuple[float, bytes]], float]:
+    """Start times that never overlap (a line waits for the one before it; one without a time follows it after a
+    breath), and when the last one ends. The lines keep their order when their times allow it."""
+    out, end, before, timed = [], 0.0, 0.0, []
+    for at, sound in lines:
+        before = before if at is None else at
+        timed.append((before, at is None, sound))
+    for at, follows, sound in sorted(timed, key=lambda x: x[0]):
+        start = max(at, end + (0.4 if follows else 0.15) if out else 0.4 if follows else 0.0)
         out.append((round(start, 2), sound))
         end = start + length(sound)
     return out, end

@@ -223,9 +223,9 @@ def test_sound_is_offered_only_with_a_key(env, setup, source):  # noqa: F811
 
 
 def test_odd_voiceovers_are_read(env):
-    assert media_tools._lines({"voiceover": "Salom"}) == [(0.0, "Salom")]
-    assert media_tools._lines({"voiceover": [{"at": "x", "text": "a"}, {"at": float("nan"), "text": "b"}, {"text": " "}, 5]}) \
-        == [(0.0, "a"), (0.0, "b")]
+    assert media_tools._lines({"voiceover": "Salom"}) == [{"at": None, "text": "Salom", "by": "", "voice": "female"}]
+    read = media_tools._lines({"voice": "male", "voiceover": [{"at": "x", "text": "a"}, {"at": float("nan"), "text": "b"}, {"text": " "}, 5]})
+    assert [(x["at"], x["text"], x["voice"]) for x in read] == [(None, "a", "male"), (None, "b", "male")]
 
 
 def test_keys_are_pasted_with_labels_and_never_returned(env):

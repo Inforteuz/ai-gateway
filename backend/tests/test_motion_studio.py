@@ -19,7 +19,7 @@ PAGE = f'<script type="module">import {{ studio }} from "{motion_guide.STUDIO}";
 
 
 def test_the_guide_names_only_what_the_kit_has():
-    returned = KIT[KIT.rindex("return { THREE, scene"):]
+    returned = KIT[KIT.rindex("return { actor: cast.actor"):]
     for name in set(re.findall(r"\bs\.([a-zA-Z]+)\(", motion_guide.GUIDE)) | {"scene", "mat"}:
         assert re.search(rf"\b{name}\b", returned), name
     materials = KIT[KIT.index("const mat = {"):KIT.index("const solid =")]
@@ -117,7 +117,7 @@ console.log(JSON.stringify(out));""")
     assert golden["haze"] == 0.014 and golden["power"] == 12 and golden["at"] == [0.7, 0.3, 0.35]
     assert studio["haze"] == 0 and studio["indoor"] is True
     assert night["haze"] == 0.02
-    assert "haze 0-0.03" in motion_guide.GUIDE
+    assert "leave `light` out" in motion_guide.GUIDE
 
 
 def _node(tmp_path, code: str):
@@ -170,9 +170,10 @@ def test_a_path_through_snow_is_not_brown_earth():
     assert re.search(r'o\.path\.color \|\| \{ snow: "#c3cedb"', KIT)      # the first live winter clip had an orange road
 
 
-def test_the_example_walks_with_the_kit_and_not_by_hand():
+def test_the_example_acts_with_the_kit_and_not_by_hand():
     example = motion_guide.GUIDE.split("```html")[1].split("```")[0]
-    assert "s.travel(" in example and "s.follow(" in example and "Math.sin(t" not in example
+    assert "s.actor(" in example and ".play([" in example and "s.film([" in example and "s.line(" in example
+    assert "Math.sin(t" not in example and "SphereGeometry" not in example
     assert '"walk", "run", "trot", "hop"' in motion_guide.GUIDE
 
 

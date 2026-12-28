@@ -92,7 +92,12 @@ MOTION_SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (1080, 1080)}
 RENDERER_REST = 120.0
 _renderer_rests_until = 0.0
 MAX_HTML = 400_000
-MAX_3D_SECONDS = 10.0      # a page with the 3D kit
+MAX_3D_SECONDS = 24.0      # a page with the 3D kit
+# A story in 3D takes 5 to 15 minutes to draw, longer than a chat answer may last: the renderer looks at the page at
+# once (a broken one goes back to the model), draws it in the background, and the answer carries the link (2026-12-28).
+FRAME_SECONDS = 1.3        # a frame of the kit, for telling how long it takes
+COLLECT_EVERY, COLLECT_FOR = 4.0, 3300.0
+LOST_AFTER = 180.0         # the renderer does not answer for this long: the video is not coming
 _PLAIN_3D = re.compile(r"three(?:\.module|\.core)?(?:\.min)?\.js|npm/three@|/three@|\bfrom\s*['\"]three['\"]|new\s+THREE\.")
 MAX_FRAMES = 900           # the renderer's own limit
 VOICE_TAIL = 0.5           # seconds of picture after the last word
@@ -206,24 +211,30 @@ _SOUND_NOTE = (
     " The page itself is recorded without sound: add sound with `music` and `voiceover`. Give the video sound unless "
     "the user wants it silent: music by default, and a voiceover when the video explains, presents or tells something. "
     "Write the voiceover in the user's language, start each line when its scene appears, and count about 12 characters "
-    "a second so that it fits; a video shorter than its voiceover is made longer (30 seconds at most). Add `effects` "
+    "a second so that it fits; a video shorter than its voiceover is made longer (30 seconds at most, 24 in 3D). When the "
+    "user gives a script or a story, or describes events, always have a narrator tell it, let the characters say their "
+    "own lines (`by`), and show every event in the order given. Add `effects` "
     "for what the viewer sees happen: footsteps, landings, a door, a whoosh with a title, wind or birds behind it all. "
     "Two to five fitting sounds; with them keep the music soft or leave it out.")
 _SOUND_PARAMS = {
     "music": {"type": "string", "description": "Background music in English: mood, genre, instruments, tempo. "
                                                "Do not name artists or songs. Leave out for none."},
-    "voiceover": {"type": "array", "maxItems": voice.MAX_LINES, "description": "The narrator's lines, in order.",
+    "voiceover": {"type": "array", "maxItems": voice.MAX_LINES, "description": "Everything that is spoken, in order: the narrator's lines, and the characters' own.",
                   "items": {"type": "object", "properties": {
-                      "at": {"type": "number", "description": "Second of the video at which the line starts."},
-                      "text": {"type": "string", "description": "The words to speak, numbers written out."}},
-                      "required": ["at", "text"]}},
+                      "text": {"type": "string", "description": "The words to speak, numbers written out."},
+                      "at": {"type": "number", "description": "Second of the video at which the line starts. Left out: right "
+                                                              "after the line before it."},
+                      "by": {"type": "string", "description": "The character who says it: the `name` given to s.actor() in the 3D "
+                                                              "kit, whose lips then move. Leave out for the narrator."},
+                      "voice": {"type": "string", "enum": list(voice.KINDS), "description": "The character's voice."}},
+                      "required": ["text"]}},
     "effects": {"type": "array", "maxItems": voice.MAX_EFFECTS, "description": "Sound effects.",
                 "items": {"type": "object", "properties": {
                     "text": {"type": "string", "description": "The sound in English: what makes it, the material, the place. "
                                                               "For footsteps describe ONE step."},
                     "at": {"type": "number", "description": "Second at which it happens (a sound heard once)."},
                     "seconds": {"type": "number", "description": "Its length, 0.5 to 8 (default 1.5)."},
-                    "on": {"type": "string", "description": "Footsteps: the `name` of a character that s.travel() moves in the "
+                    "on": {"type": "string", "description": "Footsteps: the `name` of a character of the "
                                                             "3D kit. The sound is played at each of its landings by itself."},
                     "ambience": {"type": "boolean", "description": "true: the sound of the place, quiet, through the whole video."}},
                     "required": ["text"]}},
@@ -266,7 +277,8 @@ def functions(media: dict, uses: dict) -> list[dict]:
             "description": (
                 "Render a motion-graphics video (MP4) from one self-contained HTML page with CSS/JS animation: "
                 "animated titles, logos, kinetic typography, charts, explainers, intros, social media posts, and "
-                "free or longer 3D scenes. "
+                "3D stories: a script or described events acted out by ready 3D characters (people, children, robots, animals) "
+                "that walk, talk with moving lips, hug and show feelings, with a narrator and film cuts. "
                 "The page is recorded frame by frame from time 0 for `seconds`, at the chosen aspect ratio "
                 "(lay it out for 1280x720 at 16:9, 720x1280 at 9:16, 1080x1080 at 1:1; it is recorded sharper than that). Animate with CSS animations, the Web "
                 "Animations API, requestAnimationFrame/canvas or GSAP. Libraries may load only from "
@@ -279,7 +291,7 @@ def functions(media: dict, uses: dict) -> list[dict]:
                 "status": _STATUS_PARAM,
                 **(_SOUND_PARAMS if media.get("sound") else {}),
                 "html": {"type": "string", "description": "The complete HTML document."},
-                "seconds": {"type": "number", "description": "Length, 1 to 30 (default 6)."},
+                "seconds": {"type": "number", "description": "Length, 1 to 30, in 3D 1 to 24 (default 6)."},
                 "aspect_ratio": {"type": "string", "enum": list(MOTION_SIZES), "description": "16:9 (default), 9:16 or 1:1"},
                 "fps": {"type": "integer", "enum": [24, 30, 60], "description": "Frames per second (default 30)."}},
                 "required": ["status", "html"]}}})
@@ -410,20 +422,27 @@ async def _generate_video(state, key: dict, ip: str | None, args: dict) -> tuple
             f"a little later."), job_id
 
 
-def _lines(args: dict) -> list[tuple[float, str]]:
-    """The voiceover as (second, words); a bare string or a malformed line is read as well as it can be."""
+def _lines(args: dict) -> list[dict]:
+    """The voiceover as {"at" (None: after the line before), "text", "by" ("" the narrator), "voice"}; a bare string or a
+    malformed line is read as well as it can be."""
+    narrator = args.get("voice") if args.get("voice") in voice.KINDS else "female"
+    kinds: dict[str, str] = {}
     given = args.get("voiceover")
     given = [given] if isinstance(given, (str, dict)) else given if isinstance(given, list) else []
     out = []
     for line in given:
-        at, text = (line.get("at"), line.get("text")) if isinstance(line, dict) else (0, line)
+        line = line if isinstance(line, dict) else {"text": line}
+        at, text, by = line.get("at"), line.get("text"), str(line.get("by") or "").strip()[:60]
+        by = "" if by.lower() in ("narrator", "diktor", "диктор") else by
         if not isinstance(text, str) or not text.strip():
             continue
         try:
-            at = min(max(float(at or 0), 0.0), 30.0)
+            at = None if at is None else min(max(float(at), 0.0), 30.0)
         except (TypeError, ValueError):
-            at = 0.0
-        out.append((at if at == at else 0.0, text.strip()))
+            at = None
+        kind = line.get("voice") if line.get("voice") in voice.KINDS else kinds.get(by)
+        kinds[by] = narrator if not by else kind or "male"      # one voice for a character from the first line to the last
+        out.append({"at": at if at == at else None, "text": text.strip(), "by": by, "voice": kinds[by]})
     return out
 
 
@@ -467,24 +486,26 @@ async def _sound(settings: dict, args: dict, seconds: float, longest: float) -> 
         return [], seconds, []
     if not voice.ready(settings):
         return [], seconds, ["sound"]
-    if len(lines) > voice.MAX_LINES or sum(len(t) for _, t in lines) > voice.MAX_CHARS:
+    if len(lines) > voice.MAX_LINES or sum(len(x["text"]) for x in lines) > voice.MAX_CHARS:
         raise ValueError(f"the voiceover is too long: at most {voice.MAX_LINES} lines and {voice.MAX_CHARS} "
                          "characters in all (about 360 characters fill 30 seconds)")
     tracks, missing = [], []
     if lines:
         language = str(args.get("voice_language") or "").strip().lower()[:2]
         try:
-            spoken = await voice.narrate(settings, [t for _, t in lines], language=language if language.isalpha() else "",
-                                         gender="male" if args.get("voice") == "male" else "female")
+            spoken = await voice.narrate(settings, [x["text"] for x in lines], language=language if language.isalpha() else "",
+                                         speakers=[(x["by"], x["voice"]) for x in lines])
         except voice.VoiceError:
             missing.append("voiceover")
         else:
-            placed, end = voice.lay_out([(at, s) for (at, _), s in zip(lines, spoken)])
+            placed, end = voice.lay_out([(x["at"], s) for x, s in zip(lines, spoken)])
+            whose = {id(s): x for x, s in zip(lines, spoken)}
             if end > longest:
                 raise ValueError(f"the voiceover ends at {end:.1f} s, past the {longest:g} s the video can last. "
                                  "Shorten it or start the lines earlier")
             seconds = max(seconds, min(longest, round(end + VOICE_TAIL, 1)))
-            tracks += [{"kind": "voice", "at": at, "mp3": base64.b64encode(s).decode()} for at, s in placed]
+            tracks += [{"kind": "voice", "at": at, "by": whose[id(s)]["by"], "pitch": voice.KINDS[whose[id(s)]["voice"]][2],
+                        "mp3": base64.b64encode(s).decode()} for at, s in placed]
     if tune:
         try:
             tracks.append({"kind": "music", "at": 0,
@@ -508,6 +529,89 @@ def _made_this_hour(db, user_id: int) -> int:
                      (user_id, now() - 3600))
 
 
+def _without(missing: list[str]) -> str:
+    return (f"\nThe video was made without its {' and '.join(missing)}: that is not available right now. Tell the "
+            "user, and do not render it again for this.") if missing else ""
+
+
+_TASKS: set[asyncio.Task] = set()
+
+
+def _keep(work) -> None:
+    task = asyncio.create_task(work)
+    _TASKS.add(task)                        # a task nobody holds may be collected half way
+    task.add_done_callback(_TASKS.discard)
+
+
+async def _collect(state, base: str, job_id: str, started: int) -> None:
+    """Fetches a clip the renderer draws in the background and ends its job, whatever happens."""
+    error, heard, shown = {"code": "generation_failed", "message": "The video could not be made."}, time.monotonic(), -1
+    while now() - started < COLLECT_FOR and time.monotonic() - heard < LOST_AFTER:
+        try:
+            async with _http() as client:
+                resp = await client.get(f"{base}/render/{job_id}")
+        except httpx.HTTPError:
+            await asyncio.sleep(COLLECT_EVERY)
+            continue
+        heard = time.monotonic()
+        if resp.status_code == 200 and 0 < len(resp.content) <= MAX_CLIP_BYTES:
+            if resp.headers.get("x-picture", '""') != '""':
+                log.warning("motion video sent with a bad picture: %s", resp.headers["x-picture"][:80])
+            await run_in_threadpool(videos.finish_job, state.db, job_id, status_code=200, clip=resp.content,
+                                    size=resp.headers.get("x-size", "")[:12] or None, latency_ms=(now() - started) * 1000)
+            return
+        if resp.status_code != 202:
+            try:
+                error["message"] = str((resp.json().get("error") or {}).get("message") or error["message"])[:300]
+            except (ValueError, AttributeError):
+                pass
+            break
+        done = resp.json()
+        percent = min(99, int(100 * done.get("done", 0) / max(1, done.get("frames", 1))))
+        if percent >= shown + 5:
+            shown = percent
+            await run_in_threadpool(videos.set_progress, state.db, job_id, percent)
+        await asyncio.sleep(COLLECT_EVERY)
+    log.warning("motion video %s failed: %s", job_id, error["message"][:120])
+    await run_in_threadpool(videos.finish_job, state.db, job_id, status_code=502, error=error, label="motion_failed")
+
+
+async def caretaker(app) -> None:
+    """After a restart: the videos the renderer still draws for the process that is gone are fetched by this one."""
+    while True:
+        try:
+            settings = await run_in_threadpool(app.state.db.get_settings)
+            base = (settings.get("motion_base_url") or "").strip().rstrip("/")
+            for job in (await run_in_threadpool(videos.adopt_renders, app.state.db, app.state.instance_id)) if base else []:
+                log.info("motion video %s taken over", job["id"])
+                _keep(_collect(app.state, base, job["id"], job["created_at"]))
+        except Exception as e:
+            log.warning("motion caretaker: %s", type(e).__name__)
+        await asyncio.sleep(videos.RECOVER_EVERY)
+
+
+async def _wait_or_link(state, job_id: str, resp: httpx.Response, frames: float, missing: list[str]) -> str:
+    """A short clip is waited for; a longer one is answered with its link at once, and appears there."""
+    try:
+        ahead = float(resp.json().get("ahead") or 0)
+    except (ValueError, TypeError, AttributeError):
+        ahead = 0.0
+    needs = (frames + ahead) * FRAME_SECONDS
+    deadline = time.monotonic() + (CLIP_WAIT if needs < CLIP_WAIT else 0)
+    while time.monotonic() < deadline:
+        await asyncio.sleep(CLIP_POLL)
+        row = await run_in_threadpool(state.db.one, "SELECT status, error, completed_at FROM video_jobs WHERE id=?", (job_id,))
+        if row is None or row["status"] == "failed":
+            return f"Error: the video failed: {json.loads(row['error'])['message'] if row and row['error'] else 'unknown error'}"
+        if row["status"] == "completed":
+            return _ready(videos.media_link(job_id, row["completed_at"]), "motion video") + _without(missing)
+    minutes = max(2, round(max(needs - (CLIP_WAIT if needs < CLIP_WAIT else 0), 60) / 60 * 1.15) + 1)
+    return (f"The page was checked and is good; the video is being drawn now and will be at this link in about {minutes} "
+            f"minutes: {videos.media_link(job_id, now())}\nThe link can be opened at once: the page shows the video by itself "
+            "when it is ready, and works for 24 hours. Give the user this exact link and the time, and say in one or two "
+            "sentences what the video shows. Do not say it is finished, and do not make it again." + _without(missing))
+
+
 async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[str, str | None]:
     global _renderer_rests_until
     html = args.get("html")
@@ -522,7 +626,8 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
     seconds = min(max(seconds, 1.0), 30.0)
     fps = args.get("fps") if args.get("fps") in (24, 30, 60) else 30
     longest = 30.0
-    if motion_guide.STUDIO in html:         # drawn by the processor, 1 to 2 s a frame
+    story = motion_guide.STUDIO in html
+    if story:                               # drawn by the processor, 1 to 2 s a frame
         fps, longest = 24, MAX_3D_SECONDS
         seconds = min(seconds, longest)
     elif _PLAIN_3D.search(html):
@@ -541,9 +646,10 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         tracks, seconds, missing = await _sound(settings, args, seconds, max(seconds, min(longest, MAX_FRAMES / fps)))
     except ValueError as e:
         return f"Error: {e}, and call again.", None
+    job_id = "video_" + uuid.uuid4().hex[:24]
     try:
         async with _http() as client:
-            resp = await client.post(f"{base}/render", json={"html": html, "seconds": seconds, "fps": fps, "width": width,
+            resp = await client.post(f"{base}/render", json={**({"later": job_id} if story else {}), "html": html, "seconds": seconds, "fps": fps, "width": width,
                                                              "height": height, **({"accept_picture": True} if args.get("last_try") else {}),
                                                              **({"audio": tracks} if tracks else {})})
     except httpx.HTTPError as e:
@@ -553,6 +659,12 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
                 "this tool again for this request. Tell the user the video could not be rendered and to ask again "
                 "in a few minutes, or make it with your own tools if you have them. Do not make a paid "
                 "generate_video clip instead unless the user agrees."), None
+    if resp.status_code == 202:
+        await run_in_threadpool(
+            videos.start_render, state.db, job_id=job_id, user_id=key["user_id"], key_id=key["id"], model="motion",
+            source_chars=len(html), seconds=str(round(seconds)), size=f"{width}x{height}", owner=state.instance_id, ip=ip)
+        _keep(_collect(state, base, job_id, now()))
+        return await _wait_or_link(state, job_id, resp, seconds * fps, missing), job_id
     if resp.status_code == 200 and len(resp.content) > MAX_CLIP_BYTES:
         return "Error: the video came out too large. Use fewer seconds or a lower fps and call again.", None
     if resp.status_code != 200 or not resp.content:
@@ -563,7 +675,6 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         console = "; ".join(str(c) for c in (err.get("console") or [])[:5])
         return (f"Error: the page could not be recorded: {err.get('message') or f'status {resp.status_code}'}"
                 + (f"\nPage errors: {console}" if console else "") + "\nFix the page and call again."), None
-    job_id = "video_" + uuid.uuid4().hex[:24]
     done = await run_in_threadpool(
         videos.store_render, state.db, job_id=job_id, user_id=key["user_id"], key_id=key["id"], model="motion",
         source_chars=len(html), seconds=str(round(seconds)), size=resp.headers.get("x-size", f"{width}x{height}")[:12], clip=resp.content,
@@ -572,8 +683,7 @@ async def _render_motion(state, key: dict, ip: str | None, args: dict) -> tuple[
         return "Error: the video could not be saved.", None
     if tracks and resp.headers.get("x-audio") != "ok":
         missing = ["sound"]
-    note = (f"\nThe video was made without its {' and '.join(missing)}: that is not available right now. Tell the "
-            "user, and do not render it again for this.") if missing else ""
+    note = _without(missing)
     try:
         wrong = str(json.loads(resp.headers.get("x-picture") or '""') or "")
     except ValueError:
