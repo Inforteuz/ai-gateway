@@ -35,7 +35,7 @@ from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, Response
 
-from . import billing, branding, catalog, directions, ext_media, gateway, media_plan, model_gate, playground_media, prompt_boost, video_reserve
+from . import billing, branding, capacity, catalog, directions, ext_media, gateway, media_plan, model_gate, playground_media, prompt_boost, video_omni, video_reserve
 from .common import ApiError, client_ip
 from .db import Database, now
 
@@ -412,7 +412,32 @@ async def _render(state, job: dict) -> dict:
     settings = await run_in_threadpool(state.db.get_settings)
     if job["upstream"] in ext_media.VIDEO_UPSTREAMS:
         return await _render_external(state, settings, job)
-    outcome = await _render_cluster(state, settings, job)
+    # The owner's subscription (2026-12-29): first until a set day, after it the first backup. As a backup it is
+    # asked before the owner's small reserve accounts; the cluster asks those itself, so they are left out of
+    # the cluster's first try and get a second one.
+    asked = capacity.media_first(settings) and video_omni.ready(settings)
+    if asked:
+        try:
+            clip = await _render_omni(state, settings, job, video_omni.FIRST_TIMEOUT)
+        except video_omni.Refused:
+            return _failure(400, "content_refused", "The video model refused this description. Change it and try again. "
+                            "You were not charged.", "omni_400:content_refused")
+        except video_omni.Late:
+            clip = None         # the usual source draws it: slower, but the person gets the clip
+        if clip:
+            return clip
+    backup = not asked and video_omni.ready(settings)
+    outcome = await _render_cluster(state, settings, job, reserve=not backup)
+    if backup and outcome.get("elsewhere"):
+        try:
+            clip = await _render_omni(state, settings, job)
+        except (video_omni.Refused, video_omni.Late):
+            outcome.pop("elsewhere")
+            return outcome
+        if clip:
+            return clip
+        if await run_in_threadpool(_owners, state.db, job["user_id"]):
+            outcome = await _render_cluster(state, settings, job)
     if outcome.pop("elsewhere", False) and video_reserve.ready(settings):
         # The reserve's model wants a detailed English description, whichever model was asked for
         prompt = await enhance_prompt(state, settings, job["prompt"])
@@ -422,8 +447,14 @@ async def _render(state, job: dict) -> dict:
     return outcome
 
 
-async def _render_cluster(state, settings: dict, job: dict) -> dict:
-    """Asks the cluster for the clip."""
+async def _render_omni(state, settings: dict, job: dict, timeout: float = video_omni.TIMEOUT) -> dict | None:
+    prompt = await enhance_prompt(state, settings, job["prompt"])
+    return await video_omni.render(state.ext_http, settings, prompt=prompt, size=job["size"], seconds=int(job["seconds"]),
+                                   image=job["input_image"], timeout=timeout)
+
+
+async def _render_cluster(state, settings: dict, job: dict, reserve: bool = True) -> dict:
+    """Asks the cluster for the clip. `reserve`: the owner's clip may be drawn on the owner's reserve accounts."""
     # Same client and auth as cluster chat requests. The cluster semaphore is not taken: a clip
     # holds its slot for minutes and chat would queue behind it; video_max_concurrent bounds videos.
     client, base, headers, _sem = gateway._target(state, {"provider": "cluster"}, settings)
@@ -435,7 +466,7 @@ async def _render_cluster(state, settings: dict, job: dict) -> dict:
     payload = {"model": job["upstream"], "prompt": prompt, "image": job["input_image"],
                "seconds": int(job["seconds"]), "size": job["size"]}
     timeout = UPSTREAM_TIMEOUT
-    if await run_in_threadpool(_owners, state.db, job["user_id"]):
+    if reserve and await run_in_threadpool(_owners, state.db, job["user_id"]):
         payload["reserve"] = True
         timeout += RESERVE_TIMEOUT
     try:

@@ -82,6 +82,7 @@ def _check_key(row) -> dict:
 # stops the work entirely, while waiting a second or two goes unnoticed.
 RPM_BURST_WAIT = 6
 THIRD_HOP_WITHIN = 120.0   # seconds since the request came in: later than this the client gets the error
+IMAGE_HOP_WITHIN = 240.0   # the same for a picture: the browser accounts alone may take 150 s before they give up
 
 
 async def check_rate(request: Request, key: dict) -> None:
@@ -682,7 +683,8 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
             await _log_rejection(state, key, retry_id, endpoint, ctx, exc2, client_ip(request))
             raise
         # Image Pro drawn by the backup: still a 2K picture (_execute, app/image_upscale.py)
-        pro = {"sf_image_pro": True} if endpoint in routing.IMAGE_ENDPOINTS and capacity.image_pro(model) else {}
+        asked = ctx["requested_model_row"]
+        pro = {"sf_image_pro": True} if endpoint in routing.IMAGE_ENDPOINTS and capacity.image_pro(asked) else {}
         tried = {model["id"], stand_in}
         hop, earlier = 1, None
         while True:
@@ -699,10 +701,11 @@ async def _proxy_attempts(request: Request, endpoint: str, key: dict, request_id
                     # for the model asked for, so the client gets the failure that led here (retryable).
                     raise earlier
                 if endpoint in routing.IMAGE_ENDPOINTS:
-                    model2 = {**model2, "fallback_to": await run_in_threadpool(
-                        capacity.image_last_resort, state.db, model, endpoint) if hop == 1 else None}
+                    backups = await run_in_threadpool(capacity.image_backups, state.db, asked, endpoint)
+                    model2 = {**model2, "fallback_to": next((b for b in backups if b not in tried), None)}
                 last = None
-                if hop == 1 or (hop < MAX_HOPS and time.monotonic() - t0 < THIRD_HOP_WITHIN):
+                within = IMAGE_HOP_WITHIN if endpoint in routing.IMAGE_ENDPOINTS else THIRD_HOP_WITHIN
+                if hop == 1 or (hop < MAX_HOPS and time.monotonic() - t0 < within):
                     last = await run_in_threadpool(_last_resort, state.db, model2, failed, endpoint, ticket.model_id,
                                                    needs_vision=needs_vision, size=context_tokens(body) if hop > 1 else 0,
                                                    tools=wants_tools)
@@ -1122,6 +1125,16 @@ async def _prepare(request: Request, endpoint: str, key: dict, request_id: str, 
             model = {**spill, "public_id": public_id, "fallback_to": source["id"],
                      "price_in_per_1m": source["price_in_per_1m"], "price_out_per_1m": source["price_out_per_1m"]}
             route_meta = {**route_meta, "route_reason": "capacity", "source_model": source["id"]}
+    # Until a set day the owner's subscription draws first (capacity.media_first); its failure goes back to the model
+    if endpoint in routing.IMAGE_ENDPOINTS and not force_model:
+        first = await capacity.image_first(state, db, settings, model, endpoint)
+        if first:
+            source = price_source or model
+            log.info("image first route: %s -> %s (%s)", source["id"], first["id"], request_id)
+            price_source = source
+            model = {**first, "public_id": public_id, "fallback_to": source["id"], "sf_image_pro": capacity.image_pro(source),
+                     "price_in_per_1m": source["price_in_per_1m"], "price_out_per_1m": source["price_out_per_1m"]}
+            route_meta = {**route_meta, "route_reason": "balance", "source_model": source["id"]}
     # Pictures (owner's call 2026-11-28): a 1K browser picture is drawn by OR on its turn
     # (`omni_image_share`) or when the model has no free tab; a failure there goes back to the
     # browser model. Priced as the requested model, shown under its name.
@@ -1629,6 +1642,21 @@ def _guard_answer(data, ticket: Ticket) -> None:
             identity_guard.mask_message(ch["message"], guard)
 
 
+_PICTURE_SHAPES = {"1:1": 1.0, "3:2": 1.5, "4:3": 4 / 3, "16:9": 16 / 9, "2:3": 2 / 3, "3:4": 0.75, "9:16": 9 / 16}
+
+
+def _second_picture(payload: dict, model: dict) -> dict:
+    """The request for `omni_image_backup`. Its model refuses fields it does not know, returns a link unless
+    the picture is asked for inline, and draws a real 2K picture for Image Pro (28 s on 2026-12-29)."""
+    out = {"model": payload["model"], "prompt": payload.get("prompt"), "n": payload.get("n") or 1,
+           "response_format": "b64_json", "resolution": "2k" if model.get("sf_image_pro") else "1k"}
+    size = re.fullmatch(r"(\d{2,5})x(\d{2,5})", str(payload.get("size") or ""))
+    if size and int(size[2]):
+        ratio = int(size[1]) / int(size[2])
+        out["aspect_ratio"] = min(_PICTURE_SHAPES, key=lambda k: abs(math.log(_PICTURE_SHAPES[k] / ratio)) if ratio else 0)
+    return out
+
+
 async def _image_pro_size(resp: httpx.Response) -> httpx.Response:
     """The backup's picture at Image Pro size; a picture that cannot be brought there fails (502)."""
     try:
@@ -1902,6 +1930,8 @@ async def _execute(request: Request, endpoint: str, ticket: Ticket, body: dict, 
             # (2026-12-08 19:44, "Direct response did not start within 30000ms"); 1K takes ~10 s.
             payload["prompt"] = await prompt_boost.enhance(state, settings, str(payload.get("prompt") or ""),
                                                            prompt_boost.IMAGE_SYSTEM)
+        if endpoint == "images/generations" and model["provider"] == "omni" and model["id"] == settings.get("omni_image_backup"):
+            payload = _second_picture(payload, model)
         if model["provider"] == "cluster":
             payload["sf_allow_fallback"] = settings.get("cluster_fallback_enabled") == "1"
             payload["sf_public_model"] = _public_id(model)

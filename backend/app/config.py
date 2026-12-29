@@ -167,6 +167,11 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "omni_cover_local": "1",
     "omni_big_prompt_tokens": "6000",  # chat prompts at least this big go to OR first (BK takes ~30 s on them); 0 = off
     "omni_image_model": "omni-rasm",   # hidden OR row for pictures (its upstream is OR's image model); "" = off
+    # The owner's subscription behind OR (2026-12-29) draws pictures and clips: first until the day named
+    # here (Tashkent time, that day not included), after it only when the usual sources could not draw.
+    "omni_image_backup": "omni-rasm-2",   # hidden OR row for pictures; "" = off
+    "omni_video_model": "",               # OR's clip model (app/video_omni.py); "" = off
+    "omni_media_first_until": "",         # YYYY-MM-DD; "" = a backup only
     # Claude family (owner's call 2026-12-01): the Claude subscription behind OR must not carry
     # much traffic. A hidden Kimi row answers `claude_kimi_share` % of Claude requests, and every
     # request once the subscription has answered `claude_real_hourly_cap` within the last hour.

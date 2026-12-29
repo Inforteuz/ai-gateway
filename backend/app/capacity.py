@@ -16,6 +16,7 @@ import json
 import logging
 import time
 from collections import deque
+from datetime import datetime, timedelta, timezone
 
 from fastapi.concurrency import run_in_threadpool
 
@@ -451,20 +452,50 @@ def omni_image_stand_in(db, model) -> str | None:
     return None
 
 
-def image_last_resort(db, model, endpoint: str) -> str | None:
-    """The second and last stand-in for a new picture, when OR's row failed too (owner's call 2026-12-24): the
-    free-allowance model draws for Image Pro, Image Pro draws for that model. Edits have none: the free model
-    only draws new pictures."""
-    if endpoint != "images/generations":
+TASHKENT = timezone(timedelta(hours=5))
+
+
+def media_first(settings) -> bool:
+    """The subscription behind OR draws before the usual sources until `omni_media_first_until` (owner's call
+    2026-12-29: the subscription is paid to that day). A date that cannot be read means a backup only."""
+    try:
+        until = datetime.strptime(str(settings.get("omni_media_first_until") or "").strip(), "%Y-%m-%d")
+    except ValueError:
+        return False
+    return time.time() < until.replace(tzinfo=TASHKENT).timestamp()
+
+
+async def image_first(state, db, settings, model, endpoint: str) -> dict | None:
+    """The subscription's row when it is to draw this new picture of the platform's own picture models first."""
+    if endpoint != "images/generations" or not (image_pro(model) or image_free.is_model(model)):
         return None
-    if image_pro(model) and image_free.ready(db.get_settings()):
-        provider, upstream = "external", catalog.FREE_IMAGE_UPSTREAM
+    name = (settings.get("omni_image_backup") or "").strip()
+    if not name or not media_first(settings) or not omni_ready(settings):
+        return None
+    row = await run_in_threadpool(db.one, "SELECT * FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
+    return dict(row) if row and route_ready(state, dict(row)) else None
+
+
+def image_backups(db, model, endpoint: str) -> list[str]:
+    """What draws a new picture of `model` after its own source and one stand-in, in order: OR's two rows (the
+    second is the owner's subscription, 2026-12-29), then the free-allowance model for Image Pro and Image Pro
+    for that model (2026-12-24). The caller skips what it tried. Edits have none: these only draw new pictures."""
+    if endpoint != "images/generations":
+        return []
+    s = db.get_settings()
+    if image_pro(model):
+        provider, upstream = ("external", catalog.FREE_IMAGE_UPSTREAM) if image_free.ready(s) else (None, None)
     elif model and image_free.is_model(model):
         provider, upstream = "cluster", catalog.IMAGE_PRO_UPSTREAM
     else:
-        return None
-    return db.scalar("SELECT id FROM models WHERE provider=? AND upstream_name=? AND enabled=1 ORDER BY id LIMIT 1",
-                     (provider, upstream))
+        return []
+    rows = []
+    for name in (_image_row_name(s), (s.get("omni_image_backup") or "").strip()) if omni_ready(s) else ():
+        rows.append(name and db.scalar("SELECT id FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,)))
+    if provider:
+        rows.append(db.scalar("SELECT id FROM models WHERE provider=? AND upstream_name=? AND enabled=1 ORDER BY id LIMIT 1",
+                              (provider, upstream)))
+    return [r for r in rows if r]
 
 
 def cover_state(settings) -> dict:
@@ -527,7 +558,7 @@ def omni_stand_in(db, model) -> str | None:
         return None
     s = db.get_settings()
     name = (s.get("omni_spill_model") or "").strip()
-    if not name or not omni_ready(s) or name in ((model or {}).get("id"), _image_row_name(s)):
+    if not name or not omni_ready(s) or name in ((model or {}).get("id"), _image_row_name(s), s.get("omni_image_backup")):
         return None
     row = db.one("SELECT id FROM models WHERE id=? AND enabled=1 AND provider='omni'", (name,))
     return row["id"] if row else None
